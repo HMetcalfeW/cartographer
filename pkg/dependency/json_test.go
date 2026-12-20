@@ -24,11 +24,91 @@ func TestGenerateJSON(t *testing.T) {
 	assert.Contains(t, jsonStr, `"Deployment/my-deploy"`)
 }
 
-// TestGenerateJSON_EmptyDeps verifies JSON output for an empty dependency map.
+const (
+	smallGraphJSON = `{
+  "nodes": [
+    {
+      "id": "Deployment/web",
+      "group": "workloads"
+    },
+    {
+      "id": "Secret/db-pass",
+      "group": "config"
+    },
+    {
+      "id": "Service/web",
+      "group": "networking"
+    }
+  ],
+  "edges": [
+    {
+      "from": "Deployment/web",
+      "to": "Secret/db-pass",
+      "reason": "secretRef"
+    },
+    {
+      "from": "Service/web",
+      "to": "Deployment/web",
+      "reason": "selector"
+    }
+  ]
+}`
+
+	emptyGraphJSON = `{
+  "nodes": [],
+  "edges": []
+}`
+)
+
+// TestGenerateJSON_EmptyDeps verifies empty input yields empty arrays, never null.
 func TestGenerateJSON_EmptyDeps(t *testing.T) {
-	jsonStr := dependency.GenerateJSON(map[string][]dependency.Edge{})
-	assert.Contains(t, jsonStr, `"nodes"`)
-	assert.Contains(t, jsonStr, `"edges"`)
+	tests := []struct {
+		name string
+		deps map[string][]dependency.Edge
+	}{
+		{"empty map", map[string][]dependency.Edge{}},
+		{"nil map", nil},
+		{"only orphans", map[string][]dependency.Edge{"ConfigMap/standalone": {}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			jsonStr := dependency.GenerateJSON(tt.deps)
+			assert.Equal(t, emptyGraphJSON, jsonStr)
+			assert.Contains(t, jsonStr, `"edges": []`)
+			assert.NotContains(t, jsonStr, "null")
+
+			var graph dependency.JSONGraph
+			require.NoError(t, json.Unmarshal([]byte(jsonStr), &graph))
+			assert.NotNil(t, graph.Nodes)
+			assert.NotNil(t, graph.Edges)
+			assert.Empty(t, graph.Nodes)
+			assert.Empty(t, graph.Edges)
+		})
+	}
+}
+
+// TestGenerateJSON_OrphansOmitted verifies resources with no edges are not
+// emitted, matching the DOT and Mermaid output.
+func TestGenerateJSON_OrphansOmitted(t *testing.T) {
+	deps := map[string][]dependency.Edge{
+		"ConfigMap/standalone": {},
+		"Deployment/web": {
+			{ChildID: "Secret/db-pass", Reason: "secretRef"},
+		},
+	}
+	jsonStr := dependency.GenerateJSON(deps)
+
+	var graph dependency.JSONGraph
+	require.NoError(t, json.Unmarshal([]byte(jsonStr), &graph))
+	require.Len(t, graph.Nodes, 2)
+	ids := []string{graph.Nodes[0].ID, graph.Nodes[1].ID}
+	assert.Equal(t, []string{"Deployment/web", "Secret/db-pass"}, ids)
+	assert.NotContains(t, jsonStr, "ConfigMap/standalone")
+}
+
+// TestGenerateJSON_ExactOutput pins the full JSON output for a small graph.
+func TestGenerateJSON_ExactOutput(t *testing.T) {
+	assert.Equal(t, smallGraphJSON, dependency.GenerateJSON(smallGraphDeps()))
 }
 
 // TestGenerateJSON_StructureValid verifies the JSON is valid and parseable.
@@ -44,20 +124,18 @@ func TestGenerateJSON_StructureValid(t *testing.T) {
 	err := json.Unmarshal([]byte(jsonStr), &graph)
 	require.NoError(t, err, "JSON output must be valid")
 
-	assert.Equal(t, 2, len(graph.Nodes), "should have 2 nodes")
-	assert.Equal(t, 1, len(graph.Edges), "should have 1 edge")
+	assert.Len(t, graph.Nodes, 2, "should have 2 nodes")
+	require.Len(t, graph.Edges, 1, "should have 1 edge")
 	assert.Equal(t, "selector", graph.Edges[0].Reason)
 }
 
-// TestGenerateJSON_DeterministicOrder verifies the output is sorted and stable.
+// TestGenerateJSON_DeterministicOrder verifies output is byte-identical across runs.
 func TestGenerateJSON_DeterministicOrder(t *testing.T) {
-	deps := map[string][]dependency.Edge{
-		"Service/web":    {{ChildID: "Deployment/web", Reason: "selector"}},
-		"Deployment/web": {{ChildID: "Secret/db-pass", Reason: "secretRef"}},
-	}
+	deps := smallGraphDeps()
 	first := dependency.GenerateJSON(deps)
-	second := dependency.GenerateJSON(deps)
-	assert.Equal(t, first, second, "JSON output should be deterministic")
+	for i := range 20 {
+		require.Equal(t, first, dependency.GenerateJSON(deps), "run %d differs", i)
+	}
 }
 
 // TestGenerateJSON_GroupField verifies each node has the correct group assignment.

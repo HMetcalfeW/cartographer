@@ -8,6 +8,26 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// connectedNodeIDs returns the sorted IDs of resources that take part in at
+// least one edge, as a parent with edges or as a child.
+func connectedNodeIDs(deps map[string][]Edge) []string {
+	connected := make(map[string]struct{})
+	for parent, edges := range deps {
+		if len(edges) > 0 {
+			connected[parent] = struct{}{}
+		}
+		for _, e := range edges {
+			connected[e.ChildID] = struct{}{}
+		}
+	}
+	ids := make([]string, 0, len(connected))
+	for id := range connected {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // GenerateDOT produces a DOT graph with resources color-coded by category
 // (Workloads, Networking, Config & Storage, etc.). Nodes are colored with
 // fill colors instead of grouped into subgraph clusters, allowing GraphViz
@@ -19,27 +39,12 @@ func GenerateDOT(deps map[string][]Edge) string {
 	sb.WriteString("  rankdir=\"LR\";\n")
 	sb.WriteString("  node [shape=box, style=filled];\n\n")
 
-	// Collect only nodes that participate in edges.
-	connected := make(map[string]struct{})
-	for parent, edges := range deps {
-		if len(edges) > 0 {
-			connected[parent] = struct{}{}
-		}
-		for _, e := range edges {
-			connected[e.ChildID] = struct{}{}
-		}
-	}
+	nodeIDs := connectedNodeIDs(deps)
 
 	// Emit node declarations with category fill colors.
-	nodeIDs := make([]string, 0, len(connected))
-	for id := range connected {
-		nodeIDs = append(nodeIDs, id)
-	}
-	sort.Strings(nodeIDs)
-
 	for _, node := range nodeIDs {
 		cat := Categories[CategoryForNode(node)]
-		sb.WriteString(fmt.Sprintf("  \"%s\" [fillcolor=\"%s\"];\n", node, cat.Color))
+		fmt.Fprintf(&sb, "  \"%s\" [fillcolor=\"%s\"];\n", node, cat.Color)
 	}
 	sb.WriteString("\n")
 
@@ -53,26 +58,26 @@ func GenerateDOT(deps map[string][]Edge) string {
 	edgeCount := 0
 	for _, parent := range parents {
 		for _, edge := range deps[parent] {
-			sb.WriteString(fmt.Sprintf("  \"%s\" -> \"%s\" [label=\"%s\"];\n", parent, edge.ChildID, edge.Reason))
+			fmt.Fprintf(&sb, "  \"%s\" -> \"%s\" [label=\"%s\"];\n", parent, edge.ChildID, edge.Reason)
 			edgeCount++
 		}
 	}
 
 	log.WithFields(log.Fields{
 		"func":  "GenerateDOT",
-		"nodes": len(connected),
+		"nodes": len(nodeIDs),
 		"edges": edgeCount,
 	}).Debug("Generated DOT graph")
 
 	// Determine which categories are present.
 	activeCats := make(map[string]bool)
-	for id := range connected {
+	for _, id := range nodeIDs {
 		activeCats[CategoryForNode(id)] = true
 	}
 
 	// Legend as a single HTML-table node pushed to the rightmost rank.
 	sb.WriteString("\n")
-	sb.WriteString("  \"legend\" [shape=plaintext, label=<\n")
+	sb.WriteString("  \"legend\" [shape=plaintext, style=\"\", label=<\n")
 	sb.WriteString("    <TABLE BORDER=\"0\" CELLBORDER=\"1\" CELLSPACING=\"0\" CELLPADDING=\"6\">\n")
 	sb.WriteString("    <TR><TD COLSPAN=\"2\"><B>Legend</B></TD></TR>\n")
 	for _, catKey := range CategoryOrder {
@@ -81,7 +86,7 @@ func GenerateDOT(deps map[string][]Edge) string {
 		}
 		cat := Categories[catKey]
 		htmlLabel := strings.ReplaceAll(cat.Label, "&", "&amp;")
-		sb.WriteString(fmt.Sprintf("    <TR><TD BGCOLOR=\"%s\">    </TD><TD>%s</TD></TR>\n", cat.Color, htmlLabel))
+		fmt.Fprintf(&sb, "    <TR><TD BGCOLOR=\"%s\">    </TD><TD>%s</TD></TR>\n", cat.Color, htmlLabel)
 	}
 	sb.WriteString("    </TABLE>\n")
 	sb.WriteString("  >];\n")

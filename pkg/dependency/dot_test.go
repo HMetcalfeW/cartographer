@@ -5,6 +5,7 @@ import (
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestGenerateDOT ensures the DOT output includes reason labels.
@@ -75,41 +76,62 @@ func TestGenerateDOT_ColorCoded(t *testing.T) {
 	assert.Contains(t, dot, `"RoleBinding/bind" -> "Role/reader" [label="roleRef"]`)
 }
 
-// TestGenerateDOT_StructureValid verifies the overall DOT structure.
-func TestGenerateDOT_StructureValid(t *testing.T) {
-	deps := map[string][]dependency.Edge{
-		"Service/web": {
-			{ChildID: "Deployment/web", Reason: "selector"},
-		},
-	}
-	dot := dependency.GenerateDOT(deps)
-	assert.True(t, len(dot) > 0)
-	// Must start with digraph and end with closing brace
-	assert.Contains(t, dot, "digraph G {")
-	assert.Contains(t, dot, `rankdir="LR"`)
-	assert.Contains(t, dot, "style=filled")
-	assert.Contains(t, dot, `[label="selector"]`)
+const (
+	smallGraphDOT = "digraph G {\n" +
+		"  rankdir=\"LR\";\n" +
+		"  node [shape=box, style=filled];\n" +
+		"\n" +
+		"  \"Deployment/web\" [fillcolor=\"#DAEEF3\"];\n" +
+		"  \"Secret/db-pass\" [fillcolor=\"#FFF2CC\"];\n" +
+		"  \"Service/web\" [fillcolor=\"#E2EFDA\"];\n" +
+		"\n" +
+		"  \"Deployment/web\" -> \"Secret/db-pass\" [label=\"secretRef\"];\n" +
+		"  \"Service/web\" -> \"Deployment/web\" [label=\"selector\"];\n" +
+		"\n" +
+		"  \"legend\" [shape=plaintext, style=\"\", label=<\n" +
+		"    <TABLE BORDER=\"0\" CELLBORDER=\"1\" CELLSPACING=\"0\" CELLPADDING=\"6\">\n" +
+		"    <TR><TD COLSPAN=\"2\"><B>Legend</B></TD></TR>\n" +
+		"    <TR><TD BGCOLOR=\"#DAEEF3\">    </TD><TD>Workloads</TD></TR>\n" +
+		"    <TR><TD BGCOLOR=\"#E2EFDA\">    </TD><TD>Networking</TD></TR>\n" +
+		"    <TR><TD BGCOLOR=\"#FFF2CC\">    </TD><TD>Config &amp; Storage</TD></TR>\n" +
+		"    </TABLE>\n" +
+		"  >];\n" +
+		"  { rank=sink; \"legend\"; }\n" +
+		"}\n"
+)
 
-	// Count braces
-	open := 0
-	for _, c := range dot {
-		if c == '{' {
-			open++
-		}
-		if c == '}' {
-			open--
-		}
+// smallGraphDeps contains one orphan, which must not appear in any format.
+func smallGraphDeps() map[string][]dependency.Edge {
+	return map[string][]dependency.Edge{
+		"ConfigMap/orphan": {},
+		"Service/web":      {{ChildID: "Deployment/web", Reason: "selector"}},
+		"Deployment/web":   {{ChildID: "Secret/db-pass", Reason: "secretRef"}},
 	}
-	assert.Equal(t, 0, open, "braces should be balanced")
 }
 
-// TestGenerateDOT_DeterministicOrder verifies node and edge output is sorted.
+// TestGenerateDOT_ExactOutput pins the full DOT output, including the legend
+// node's explicit empty style so its cells are not filled grey.
+func TestGenerateDOT_ExactOutput(t *testing.T) {
+	assert.Equal(t, smallGraphDOT, dependency.GenerateDOT(smallGraphDeps()))
+}
+
+// TestGenerateDOT_LegendOnlyActiveCategories verifies the legend lists only
+// categories present in the graph.
+func TestGenerateDOT_LegendOnlyActiveCategories(t *testing.T) {
+	dot := dependency.GenerateDOT(map[string][]dependency.Edge{
+		"Service/web": {{ChildID: "Deployment/web", Reason: "selector"}},
+	})
+	assert.Contains(t, dot, "<TD>Workloads</TD>")
+	assert.Contains(t, dot, "<TD>Networking</TD>")
+	assert.NotContains(t, dot, "<TD>RBAC</TD>")
+	assert.NotContains(t, dot, "Config &amp; Storage")
+}
+
+// TestGenerateDOT_DeterministicOrder verifies output is byte-identical across runs.
 func TestGenerateDOT_DeterministicOrder(t *testing.T) {
-	deps := map[string][]dependency.Edge{
-		"Service/web":    {{ChildID: "Deployment/web", Reason: "selector"}},
-		"Deployment/web": {{ChildID: "Secret/db-pass", Reason: "secretRef"}},
-	}
+	deps := smallGraphDeps()
 	first := dependency.GenerateDOT(deps)
-	second := dependency.GenerateDOT(deps)
-	assert.Equal(t, first, second, "DOT output should be deterministic")
+	for i := range 20 {
+		require.Equal(t, first, dependency.GenerateDOT(deps), "run %d differs", i)
+	}
 }

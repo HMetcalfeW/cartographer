@@ -1,10 +1,12 @@
 package dependency_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestGenerateMermaid ensures the Mermaid output includes edge labels and node labels.
@@ -38,26 +40,62 @@ func TestGenerateMermaid_StructureValid(t *testing.T) {
 		},
 	}
 	mermaid := dependency.GenerateMermaid(deps)
-	assert.True(t, len(mermaid) > 0)
+	assert.NotEmpty(t, mermaid)
 	assert.Contains(t, mermaid, "graph LR")
-	// Sanitized IDs should not contain slashes
-	assert.Contains(t, mermaid, "Service_web")
-	assert.Contains(t, mermaid, "Deployment_web")
+	assert.NotContains(t, mermaid, "Service_web")
+	assert.NotContains(t, mermaid, "Deployment_web")
 	// Original labels should appear in quotes
 	assert.Contains(t, mermaid, `"Service/web"`)
 	assert.Contains(t, mermaid, `"Deployment/web"`)
 }
 
-// TestGenerateMermaid_SanitizedIDs verifies that slashes and hyphens are replaced.
-func TestGenerateMermaid_SanitizedIDs(t *testing.T) {
+const (
+	smallGraphMermaid = "graph LR\n" +
+		"    n1[\"Deployment/web\"]\n" +
+		"    n2[\"Secret/db-pass\"]\n" +
+		"    n3[\"Service/web\"]\n" +
+		"    n1 --> |secretRef| n2\n" +
+		"    n3 --> |selector| n1\n" +
+		"\n" +
+		"    classDef workloads fill:#DAEEF3,stroke:#333\n" +
+		"    classDef networking fill:#E2EFDA,stroke:#333\n" +
+		"    classDef config fill:#FFF2CC,stroke:#333\n" +
+		"    class n1 workloads\n" +
+		"    class n3 networking\n" +
+		"    class n2 config\n"
+
+	collidingMermaid = "graph LR\n" +
+		"    n1[\"Deployment/web\"]\n" +
+		"    n2[\"Secret/my-app\"]\n" +
+		"    n3[\"Secret/my.app\"]\n" +
+		"    n1 --> |secretRef| n2\n" +
+		"    n1 --> |secretRef| n3\n" +
+		"\n" +
+		"    classDef workloads fill:#DAEEF3,stroke:#333\n" +
+		"    classDef config fill:#FFF2CC,stroke:#333\n" +
+		"    class n1 workloads\n" +
+		"    class n2,n3 config\n"
+)
+
+// TestGenerateMermaid_ExactOutput pins the full Mermaid output for a small graph.
+func TestGenerateMermaid_ExactOutput(t *testing.T) {
+	assert.Equal(t, smallGraphMermaid, dependency.GenerateMermaid(smallGraphDeps()))
+}
+
+// TestGenerateMermaid_NoIDCollisions verifies names that differ only in "-"
+// versus "." stay distinct nodes with their own edges.
+func TestGenerateMermaid_NoIDCollisions(t *testing.T) {
 	deps := map[string][]dependency.Edge{
-		"Deployment/my-app.v2": {
-			{ChildID: "Secret/db-pass", Reason: "secretRef"},
+		"Deployment/web": {
+			{ChildID: "Secret/my-app", Reason: "secretRef"},
+			{ChildID: "Secret/my.app", Reason: "secretRef"},
 		},
 	}
 	mermaid := dependency.GenerateMermaid(deps)
-	assert.Contains(t, mermaid, "Deployment_my_app_v2")
-	assert.Contains(t, mermaid, "Secret_db_pass")
+	assert.Equal(t, collidingMermaid, mermaid)
+	assert.Equal(t, 1, strings.Count(mermaid, `["Secret/my-app"]`))
+	assert.Equal(t, 1, strings.Count(mermaid, `["Secret/my.app"]`))
+	assert.Equal(t, 2, strings.Count(mermaid, "-->"))
 }
 
 // TestGenerateMermaid_ColorCoded verifies classDef directives and class assignments.
@@ -79,16 +117,16 @@ func TestGenerateMermaid_ColorCoded(t *testing.T) {
 	assert.NotContains(t, mermaid, "subgraph")
 
 	// Node declarations
-	assert.Contains(t, mermaid, `Deployment_web["Deployment/web"]`)
-	assert.Contains(t, mermaid, `Service_frontend["Service/frontend"]`)
-	assert.Contains(t, mermaid, `Secret_db_creds["Secret/db-creds"]`)
-	assert.Contains(t, mermaid, `RoleBinding_bind["RoleBinding/bind"]`)
-	assert.Contains(t, mermaid, `Role_reader["Role/reader"]`)
+	assert.Contains(t, mermaid, `n1["Deployment/web"]`)
+	assert.Contains(t, mermaid, `n5["Service/frontend"]`)
+	assert.Contains(t, mermaid, `n4["Secret/db-creds"]`)
+	assert.Contains(t, mermaid, `n3["RoleBinding/bind"]`)
+	assert.Contains(t, mermaid, `n2["Role/reader"]`)
 
 	// Edges
-	assert.Contains(t, mermaid, "Deployment_web --> |secretRef| Secret_db_creds")
-	assert.Contains(t, mermaid, "Service_frontend --> |selector| Deployment_web")
-	assert.Contains(t, mermaid, "RoleBinding_bind --> |roleRef| Role_reader")
+	assert.Contains(t, mermaid, "n1 --> |secretRef| n4")
+	assert.Contains(t, mermaid, "n5 --> |selector| n1")
+	assert.Contains(t, mermaid, "n3 --> |roleRef| n2")
 
 	// classDef directives with category colors
 	assert.Contains(t, mermaid, "classDef workloads fill:#DAEEF3,stroke:#333")
@@ -97,9 +135,9 @@ func TestGenerateMermaid_ColorCoded(t *testing.T) {
 	assert.Contains(t, mermaid, "classDef rbac fill:#E2D9F3,stroke:#333")
 
 	// class assignments
-	assert.Contains(t, mermaid, "class Deployment_web workloads")
-	assert.Contains(t, mermaid, "class Service_frontend networking")
-	assert.Contains(t, mermaid, "class Secret_db_creds config")
+	assert.Contains(t, mermaid, "class n1 workloads")
+	assert.Contains(t, mermaid, "class n5 networking")
+	assert.Contains(t, mermaid, "class n4 config")
 
 	// Categories with no nodes should not have classDef
 	assert.NotContains(t, mermaid, "classDef autoscaling")
@@ -115,18 +153,16 @@ func TestGenerateMermaid_OrphansOmitted(t *testing.T) {
 		},
 	}
 	mermaid := dependency.GenerateMermaid(deps)
-	assert.Contains(t, mermaid, `Deployment_web["Deployment/web"]`)
-	assert.Contains(t, mermaid, `Secret_db_pass["Secret/db-pass"]`)
+	assert.Contains(t, mermaid, `n1["Deployment/web"]`)
+	assert.Contains(t, mermaid, `n2["Secret/db-pass"]`)
 	assert.NotContains(t, mermaid, "ConfigMap/standalone")
 }
 
-// TestGenerateMermaid_DeterministicOrder verifies output is sorted and stable.
+// TestGenerateMermaid_DeterministicOrder verifies output is byte-identical across runs.
 func TestGenerateMermaid_DeterministicOrder(t *testing.T) {
-	deps := map[string][]dependency.Edge{
-		"Service/web":    {{ChildID: "Deployment/web", Reason: "selector"}},
-		"Deployment/web": {{ChildID: "Secret/db-pass", Reason: "secretRef"}},
-	}
+	deps := smallGraphDeps()
 	first := dependency.GenerateMermaid(deps)
-	second := dependency.GenerateMermaid(deps)
-	assert.Equal(t, first, second, "Mermaid output should be deterministic")
+	for i := range 20 {
+		require.Equal(t, first, dependency.GenerateMermaid(deps), "run %d differs", i)
+	}
 }
