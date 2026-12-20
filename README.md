@@ -209,6 +209,8 @@ Cartographer detects dependencies across the following Kubernetes resource types
 | PNG | `--output-format png` | file only | Requires GraphViz installed |
 | SVG | `--output-format svg` | file only | Requires GraphViz installed |
 
+DOT, Mermaid, and JSON include only resources that take part in at least one edge; JSON `nodes` and `edges` are always arrays (empty `[]` when there is nothing to show).
+
 ## Known Limitations
 
 - **No CRD support** — Custom Resource Definitions are parsed but their internal references are not analyzed.

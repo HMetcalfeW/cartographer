@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os/exec"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -37,7 +38,7 @@ func RenderImage(deps map[string][]Edge, format string) ([]byte, error) {
 	dotContent := GenerateDOT(deps)
 
 	cmd := exec.Command(dotPath, "-T"+format)
-	cmd.Stdin = bytes.NewReader([]byte(dotContent))
+	cmd.Stdin = strings.NewReader(dotContent)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

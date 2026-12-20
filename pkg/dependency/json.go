@@ -29,39 +29,30 @@ type JSONEdge struct {
 // GenerateJSON produces an indented JSON string from the dependency map.
 // The output is a graph object with separate "nodes" and "edges" arrays,
 // suitable for consumption by jq, custom visualizers, or CI pipelines.
+// Both arrays are always present (empty, never null), and only resources that
+// take part in at least one edge are listed, matching the DOT and Mermaid output.
 func GenerateJSON(deps map[string][]Edge) string {
-	nodeSet := make(map[string]struct{})
-	var edges []JSONEdge
+	nodeIDs := connectedNodeIDs(deps)
+	nodes := make([]JSONNode, len(nodeIDs))
+	for i, id := range nodeIDs {
+		nodes[i] = JSONNode{ID: id, Group: CategoryForNode(id)}
+	}
 
-	// Sort parent keys for deterministic output.
 	parents := make([]string, 0, len(deps))
 	for p := range deps {
 		parents = append(parents, p)
 	}
 	sort.Strings(parents)
 
+	edges := make([]JSONEdge, 0)
 	for _, parent := range parents {
-		nodeSet[parent] = struct{}{}
 		for _, edge := range deps[parent] {
-			nodeSet[edge.ChildID] = struct{}{}
 			edges = append(edges, JSONEdge{
 				From:   parent,
 				To:     edge.ChildID,
 				Reason: edge.Reason,
 			})
 		}
-	}
-
-	// Build sorted node list.
-	nodeIDs := make([]string, 0, len(nodeSet))
-	for id := range nodeSet {
-		nodeIDs = append(nodeIDs, id)
-	}
-	sort.Strings(nodeIDs)
-
-	nodes := make([]JSONNode, len(nodeIDs))
-	for i, id := range nodeIDs {
-		nodes[i] = JSONNode{ID: id, Group: CategoryForNode(id)}
 	}
 
 	graph := JSONGraph{Nodes: nodes, Edges: edges}
