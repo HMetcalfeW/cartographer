@@ -4,130 +4,129 @@ import (
 	"fmt"
 
 	log "github.com/sirupsen/logrus"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// handleServiceLabelSelector finds Pods or higher-level controllers whose labels match
-// the Service's .spec.selector, and records each matching resource as a child with Reason="selector".
+// handleServiceLabelSelector records each pod source selected by the Service's
+// .spec.selector as a child with Reason="selector". A Service without a
+// selector selects nothing.
 func handleServiceLabelSelector(
 	svc *unstructured.Unstructured,
-	labelIdx LabelIndex,
+	targets []selectorTarget,
 	deps map[string][]Edge,
 ) {
-	localLogger := log.WithField("func", "handleServiceLabelSelector")
-	svcID := ResourceID(svc)
-	spec, found, err := unstructured.NestedMap(svc.Object, "spec")
+	localLogger := log.WithFields(log.Fields{
+		"func": "handleServiceLabelSelector",
+		"kind": svc.GetKind(),
+		"name": svc.GetName(),
+	})
+	raw, found, err := unstructured.NestedFieldNoCopy(svc.Object, "spec", "selector")
 	if err != nil {
-		localLogger.WithError(err).Warn("Could not retrieve .spec from Service")
+		localLogger.WithError(err).Warn("Could not retrieve .spec.selector from Service")
 		return
 	}
-	if !found {
+	if !found || raw == nil {
 		return
 	}
-	selObj, selFound, _ := unstructured.NestedFieldCopy(spec, "selector")
-	if !selFound {
+	selMap, ok := raw.(map[string]any)
+	if !ok {
+		localLogger.Warn("Ignoring Service selector that is not a map")
 		return
 	}
-	selectorMap := MapInterfaceToStringMap(selObj)
+	if len(selMap) == 0 {
+		return
+	}
 
-	for _, target := range labelIdx.Match(selectorMap) {
-		tgtID := ResourceID(target)
-		deps[svcID] = append(deps[svcID], Edge{ChildID: tgtID, Reason: "selector"})
-		localLogger.WithFields(log.Fields{
-			"serviceID": svcID,
-			"targetID":  tgtID,
-		}).Debug("Added service->target dependency")
+	set := make(labels.Set, len(selMap))
+	for k, v := range selMap {
+		s, isStr := v.(string)
+		if !isStr {
+			localLogger.WithField("key", k).Warn("Ignoring Service selector with a non-string value")
+			return
+		}
+		set[k] = s
 	}
+	sel, err := labels.ValidatedSelectorFromSet(set)
+	if err != nil {
+		localLogger.WithError(err).Warn("Ignoring invalid Service selector")
+		return
+	}
+
+	addSelectorEdges(svc, targets, sel, deps, "selector")
 }
 
-// handleNetworkPolicy finds Pods or controllers whose labels match
-// .spec.podSelector (both matchLabels and matchExpressions), and records
-// each link as Reason="podSelector".
-func handleNetworkPolicy(
-	np *unstructured.Unstructured,
-	labelIdx LabelIndex,
+// handleSelector resolves a metav1.LabelSelector at fieldPath (NetworkPolicy
+// .spec.podSelector, PDB .spec.selector) and records each selected pod source
+// as a child with the given reason. Absent and empty selectors follow the
+// Kubernetes semantics of each kind.
+func handleSelector(
+	obj *unstructured.Unstructured,
+	targets []selectorTarget,
 	deps map[string][]Edge,
+	fieldPath []string,
+	reason string,
 ) {
-	localLogger := log.WithField("func", "handleNetworkPolicy")
-	npID := ResourceID(np)
-	spec, found, err := unstructured.NestedMap(np.Object, "spec")
+	localLogger := log.WithFields(log.Fields{
+		"func": "handleSelector",
+		"kind": obj.GetKind(),
+		"name": obj.GetName(),
+	})
+	raw, found, err := unstructured.NestedFieldNoCopy(obj.Object, fieldPath...)
 	if err != nil {
-		localLogger.WithError(err).Warn("Could not retrieve .spec from NetworkPolicy")
+		localLogger.WithError(err).Warn("Could not retrieve selector")
 		return
 	}
-	if !found {
+	if !found || raw == nil {
+		// networking/v1 defaults an absent podSelector to {} (all pods); a nil
+		// PDB selector matches no pods.
+		if obj.GetKind() != "NetworkPolicy" {
+			return
+		}
+		raw = map[string]any{}
+	}
+	selMap, ok := raw.(map[string]any)
+	if !ok {
+		localLogger.Warn("Ignoring selector that is not a map")
 		return
 	}
-
-	// Extract the full podSelector map.
-	podSelector, psFound, _ := unstructured.NestedMap(spec, "podSelector")
-	if !psFound || len(podSelector) == 0 {
-		return
-	}
-
-	// matchLabels (may be empty/absent).
-	mlRaw, _, _ := unstructured.NestedMap(podSelector, "matchLabels")
-	matchLabels := MapInterfaceToStringMap(mlRaw)
-
-	// matchExpressions (may be empty/absent).
-	matchExprs := ExtractMatchExpressions(podSelector)
-
-	if len(matchLabels) == 0 && len(matchExprs) == 0 {
+	// policy/v1beta1 treats an empty PDB selector as matching no pods; policy/v1 matches all.
+	if len(selMap) == 0 && obj.GetKind() == "PodDisruptionBudget" && obj.GetAPIVersion() == "policy/v1beta1" {
 		return
 	}
 
-	for _, obj := range labelIdx.MatchSelector(matchLabels, matchExprs) {
-		tgtID := ResourceID(obj)
-		deps[npID] = append(deps[npID], Edge{ChildID: tgtID, Reason: "podSelector"})
-		localLogger.WithFields(log.Fields{
-			"networkPolicy": npID,
-			"targetID":      tgtID,
-		}).Debug("Added networkpolicy->pod dependency")
+	var ls metav1.LabelSelector
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(selMap, &ls); err != nil {
+		localLogger.WithError(err).Warn("Ignoring selector that does not decode as a LabelSelector")
+		return
 	}
+	sel, err := metav1.LabelSelectorAsSelector(&ls)
+	if err != nil {
+		localLogger.WithError(err).Warn("Ignoring invalid selector")
+		return
+	}
+
+	addSelectorEdges(obj, targets, sel, deps, reason)
 }
 
-// handlePodDisruptionBudget processes .spec.selector (both matchLabels and
-// matchExpressions) to find target objects and creates edges with Reason="pdbSelector".
-func handlePodDisruptionBudget(
-	pdb *unstructured.Unstructured,
-	labelIdx LabelIndex,
+func addSelectorEdges(
+	obj *unstructured.Unstructured,
+	targets []selectorTarget,
+	sel labels.Selector,
 	deps map[string][]Edge,
+	reason string,
 ) {
-	localLogger := log.WithField("func", "handlePodDisruptionBudget")
-	pdbID := ResourceID(pdb)
-	spec, found, err := unstructured.NestedMap(pdb.Object, "spec")
-	if err != nil {
-		localLogger.WithError(err).Warn("Could not retrieve .spec from PDB")
-		return
-	}
-	if !found {
-		return
-	}
-
-	// Extract the full selector map.
-	selector, selFound, _ := unstructured.NestedMap(spec, "selector")
-	if !selFound || len(selector) == 0 {
-		return
-	}
-
-	// matchLabels (may be empty/absent).
-	mlRaw, _, _ := unstructured.NestedMap(selector, "matchLabels")
-	matchLabels := MapInterfaceToStringMap(mlRaw)
-
-	// matchExpressions (may be empty/absent).
-	matchExprs := ExtractMatchExpressions(selector)
-
-	if len(matchLabels) == 0 && len(matchExprs) == 0 {
-		return
-	}
-
-	for _, obj := range labelIdx.MatchSelector(matchLabels, matchExprs) {
-		tgtID := ResourceID(obj)
-		deps[pdbID] = append(deps[pdbID], Edge{ChildID: tgtID, Reason: "pdbSelector"})
-		localLogger.WithFields(log.Fields{
-			"pdb":    pdbID,
-			"target": tgtID,
-		}).Debug("Added pdb->pod/controller dependency")
+	id := ResourceID(obj)
+	for _, tgtID := range matchTargets(targets, sel) {
+		deps[id] = append(deps[id], Edge{ChildID: tgtID, Reason: reason})
+		log.WithFields(log.Fields{
+			"func":     "addSelectorEdges",
+			"parent":   id,
+			"targetID": tgtID,
+			"reason":   reason,
+		}).Debug("Added selector dependency")
 	}
 }
 

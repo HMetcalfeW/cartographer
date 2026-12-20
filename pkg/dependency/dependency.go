@@ -34,17 +34,15 @@ func BuildDependencies(objs []*unstructured.Unstructured) map[string][]Edge {
 		}
 	}
 
-	// Build a label index for O(n) selector lookups, then process all
-	// resource-specific handlers in a single pass.
-	labelIdx := BuildLabelIndex(objs)
+	targets := buildSelectorTargets(objs)
 	for _, obj := range objs {
 		switch obj.GetKind() {
 		case "Service":
-			handleServiceLabelSelector(obj, labelIdx, deps)
+			handleServiceLabelSelector(obj, targets, deps)
 		case "NetworkPolicy":
-			handleNetworkPolicy(obj, labelIdx, deps)
+			handleSelector(obj, targets, deps, networkPolicySelectorPath, "podSelector")
 		case "PodDisruptionBudget":
-			handlePodDisruptionBudget(obj, labelIdx, deps)
+			handleSelector(obj, targets, deps, pdbSelectorPath, "pdbSelector")
 		case "Ingress":
 			handleIngressReferences(obj, deps)
 		case "HorizontalPodAutoscaler":
