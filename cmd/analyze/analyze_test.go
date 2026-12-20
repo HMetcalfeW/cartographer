@@ -922,3 +922,177 @@ func TestAnalyzeCommand_FilterExcludesNames(t *testing.T) {
 		assert.NotEqual(t, "Service/web-svc", node.ID, "web-svc should be excluded by name filter")
 	}
 }
+
+// listInputYAML mimics `kubectl get deploy,cm -o yaml`: a single kind: List
+// whose Deployment references a ConfigMap through envFrom.
+const listInputYAML = `
+apiVersion: v1
+kind: List
+metadata:
+  resourceVersion: ""
+items:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: web
+    spec:
+      selector:
+        matchLabels:
+          app: web
+      template:
+        metadata:
+          labels:
+            app: web
+        spec:
+          containers:
+            - name: web
+              image: nginx
+              envFrom:
+                - configMapRef:
+                    name: web-config
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: web-config
+    data:
+      key: value
+`
+
+// brokenSecondDocYAML has a valid first document and an unparseable second.
+const brokenSecondDocYAML = `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ok
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: [unclosed
+`
+
+func TestAnalyzeCommand_ListInput_JSON(t *testing.T) {
+	inputPath := writeTestInput(t, listInputYAML)
+
+	root := cmd.RootCmd
+	root.SetArgs([]string{"analyze", "--input", inputPath, "--output-format", "json", "--output-file", ""})
+
+	buf := new(bytes.Buffer)
+	root.SetOut(buf)
+	root.SetErr(buf)
+
+	require.NoError(t, root.Execute())
+
+	var graph dependency.JSONGraph
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &graph))
+
+	ids := make([]string, 0, len(graph.Nodes))
+	for _, n := range graph.Nodes {
+		ids = append(ids, n.ID)
+	}
+	assert.ElementsMatch(t, []string{"Deployment/web", "ConfigMap/web-config"}, ids)
+	assert.NotContains(t, ids, "List/")
+
+	require.Len(t, graph.Edges, 1)
+	assert.Equal(t, "Deployment/web", graph.Edges[0].From)
+	assert.Equal(t, "ConfigMap/web-config", graph.Edges[0].To)
+}
+
+func TestAnalyzeCommand_ListInput_DOT(t *testing.T) {
+	inputPath := writeTestInput(t, listInputYAML)
+
+	root := cmd.RootCmd
+	root.SetArgs([]string{"analyze", "--input", inputPath, "--output-format", "dot", "--output-file", ""})
+
+	buf := new(bytes.Buffer)
+	root.SetOut(buf)
+	root.SetErr(buf)
+
+	require.NoError(t, root.Execute())
+
+	output := buf.String()
+	assert.Contains(t, output, `"Deployment/web" -> "ConfigMap/web-config"`)
+	assert.NotContains(t, output, `"List/`)
+}
+
+func TestAnalyzeCommand_ListInput_Mermaid(t *testing.T) {
+	inputPath := writeTestInput(t, listInputYAML)
+
+	root := cmd.RootCmd
+	root.SetArgs([]string{"analyze", "--input", inputPath, "--output-format", "mermaid", "--output-file", ""})
+
+	buf := new(bytes.Buffer)
+	root.SetOut(buf)
+	root.SetErr(buf)
+
+	require.NoError(t, root.Execute())
+
+	output := buf.String()
+	assert.Contains(t, output, "graph LR")
+	assert.Contains(t, output, "Deployment/web")
+	assert.Contains(t, output, "ConfigMap/web-config")
+	assert.Contains(t, output, "-->")
+	assert.NotContains(t, output, "List/")
+}
+
+func TestAnalyzeCommand_ListInput_PNG(t *testing.T) {
+	if !graphvizAvailable() {
+		t.Skip("graphviz not installed, skipping PNG integration test")
+	}
+	inputPath := writeTestInput(t, listInputYAML)
+	outputPath := tempOutputPath(t, "list-*.png")
+
+	root := cmd.RootCmd
+	root.SetArgs([]string{"analyze", "--input", inputPath, "--output-format", "png", "--output-file", outputPath})
+
+	buf := new(bytes.Buffer)
+	root.SetOut(buf)
+	root.SetErr(buf)
+
+	require.NoError(t, root.Execute())
+
+	data, err := os.ReadFile(outputPath)
+	require.NoError(t, err)
+	require.Greater(t, len(data), 4, "PNG file should not be empty")
+	assert.Equal(t, []byte{0x89, 0x50, 0x4E, 0x47}, data[:4])
+}
+
+func TestAnalyzeCommand_ListInput_SVG(t *testing.T) {
+	if !graphvizAvailable() {
+		t.Skip("graphviz not installed, skipping SVG integration test")
+	}
+	inputPath := writeTestInput(t, listInputYAML)
+	outputPath := tempOutputPath(t, "list-*.svg")
+
+	root := cmd.RootCmd
+	root.SetArgs([]string{"analyze", "--input", inputPath, "--output-format", "svg", "--output-file", outputPath})
+
+	buf := new(bytes.Buffer)
+	root.SetOut(buf)
+	root.SetErr(buf)
+
+	require.NoError(t, root.Execute())
+
+	data, err := os.ReadFile(outputPath)
+	require.NoError(t, err)
+	svg := string(data)
+	assert.Contains(t, svg, "<svg")
+	assert.Contains(t, svg, "Deployment/web")
+	// Graphviz escapes "-" as &#45; in SVG titles.
+	assert.Contains(t, svg, "<title>Deployment/web&#45;&gt;ConfigMap/web&#45;config</title>")
+}
+
+func TestAnalyzeCommand_BrokenSecondDocument(t *testing.T) {
+	inputPath := writeTestInput(t, brokenSecondDocYAML)
+
+	root := cmd.RootCmd
+	root.SetArgs([]string{"analyze", "--input", inputPath, "--output-format", "json", "--output-file", ""})
+
+	buf := new(bytes.Buffer)
+	root.SetOut(buf)
+	root.SetErr(buf)
+
+	err := root.Execute()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "document 2")
+}
