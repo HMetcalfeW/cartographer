@@ -13,45 +13,36 @@ import (
 // only create edges to Pods/controllers, not to other resource types.
 func TestServiceSelectorOnlyMatchesPodControllers(t *testing.T) {
 	svc := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Service",
-			"metadata":   map[string]interface{}{"name": "my-svc"},
-			"spec": map[string]interface{}{
-				"selector": map[string]interface{}{"app": "test"},
+			"metadata":   map[string]any{"name": "my-svc"},
+			"spec": map[string]any{
+				"selector": map[string]any{"app": "test"},
 			},
 		},
 	}
 	// A Deployment with matching labels (should be matched)
-	deploy := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "my-deploy",
-				"labels": map[string]interface{}{"app": "test"},
-			},
-		},
-	}
+	deploy := workload("Deployment", "my-deploy", map[string]any{"app": "test"})
 	// A ServiceAccount with matching labels (should NOT be matched)
 	sa := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "ServiceAccount",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name":   "my-sa",
-				"labels": map[string]interface{}{"app": "test"},
+				"labels": map[string]any{"app": "test"},
 			},
 		},
 	}
 	// A ConfigMap with matching labels (should NOT be matched)
 	cm := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "ConfigMap",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name":   "my-cm",
-				"labels": map[string]interface{}{"app": "test"},
+				"labels": map[string]any{"app": "test"},
 			},
 		},
 	}
@@ -68,35 +59,26 @@ func TestServiceSelectorOnlyMatchesPodControllers(t *testing.T) {
 // creates edges to matching Pods/controllers.
 func TestNetworkPolicyMatchesPodControllers(t *testing.T) {
 	np := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "NetworkPolicy",
-			"metadata":   map[string]interface{}{"name": "deny-all"},
-			"spec": map[string]interface{}{
-				"podSelector": map[string]interface{}{
-					"matchLabels": map[string]interface{}{"role": "db"},
+			"metadata":   map[string]any{"name": "deny-all"},
+			"spec": map[string]any{
+				"podSelector": map[string]any{
+					"matchLabels": map[string]any{"role": "db"},
 				},
 			},
 		},
 	}
-	sts := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1",
-			"kind":       "StatefulSet",
-			"metadata": map[string]interface{}{
-				"name":   "postgres",
-				"labels": map[string]interface{}{"role": "db"},
-			},
-		},
-	}
+	sts := workload("StatefulSet", "postgres", map[string]any{"role": "db"})
 	// ConfigMap with matching label — should NOT be matched
 	cm := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "ConfigMap",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name":   "db-config",
-				"labels": map[string]interface{}{"role": "db"},
+				"labels": map[string]any{"role": "db"},
 			},
 		},
 	}
@@ -110,68 +92,53 @@ func TestNetworkPolicyMatchesPodControllers(t *testing.T) {
 }
 
 // TestNetworkPolicyEmptySelector verifies that a NetworkPolicy with an empty
-// podSelector creates no edges.
+// podSelector selects every pod source, as it does in Kubernetes.
 func TestNetworkPolicyEmptySelector(t *testing.T) {
 	np := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "NetworkPolicy",
-			"metadata":   map[string]interface{}{"name": "allow-all"},
-			"spec": map[string]interface{}{
-				"podSelector": map[string]interface{}{},
+			"metadata":   map[string]any{"name": "allow-all"},
+			"spec": map[string]any{
+				"podSelector": map[string]any{},
 			},
 		},
 	}
 	pod := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Pod",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name":   "some-pod",
-				"labels": map[string]interface{}{"app": "web"},
+				"labels": map[string]any{"app": "web"},
 			},
 		},
 	}
 
 	deps := dependency.BuildDependencies([]*unstructured.Unstructured{np, pod})
-	assert.Empty(t, deps["NetworkPolicy/allow-all"], "empty podSelector should match nothing")
+	npEdges := deps["NetworkPolicy/allow-all"]
+	require.Len(t, npEdges, 1, "empty podSelector should match every pod source")
+	assert.Equal(t, "Pod/some-pod", npEdges[0].ChildID)
+	assert.Equal(t, "podSelector", npEdges[0].Reason)
 }
 
 // TestPodDisruptionBudgetSelector verifies PDB selector matching.
 func TestPodDisruptionBudgetSelector(t *testing.T) {
 	pdb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "policy/v1",
 			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]interface{}{"name": "web-pdb"},
-			"spec": map[string]interface{}{
-				"selector": map[string]interface{}{
-					"matchLabels": map[string]interface{}{"app": "web"},
+			"metadata":   map[string]any{"name": "web-pdb"},
+			"spec": map[string]any{
+				"selector": map[string]any{
+					"matchLabels": map[string]any{"app": "web"},
 				},
 			},
 		},
 	}
-	deploy := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "web-deploy",
-				"labels": map[string]interface{}{"app": "web"},
-			},
-		},
-	}
+	deploy := workload("Deployment", "web-deploy", map[string]any{"app": "web"})
 	// Non-matching Deployment
-	other := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "api-deploy",
-				"labels": map[string]interface{}{"app": "api"},
-			},
-		},
-	}
+	other := workload("Deployment", "api-deploy", map[string]any{"app": "api"})
 
 	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb, deploy, other})
 	pdbEdges := deps["PodDisruptionBudget/web-pdb"]
@@ -184,30 +151,30 @@ func TestPodDisruptionBudgetSelector(t *testing.T) {
 // TestIngressReferences verifies Ingress backend and TLS secret edges.
 func TestIngressReferences(t *testing.T) {
 	ing := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "Ingress",
-			"metadata":   map[string]interface{}{"name": "my-ing"},
-			"spec": map[string]interface{}{
-				"rules": []interface{}{
-					map[string]interface{}{
-						"http": map[string]interface{}{
-							"paths": []interface{}{
-								map[string]interface{}{
+			"metadata":   map[string]any{"name": "my-ing"},
+			"spec": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"http": map[string]any{
+							"paths": []any{
+								map[string]any{
 									"path": "/api",
-									"backend": map[string]interface{}{
-										"service": map[string]interface{}{
+									"backend": map[string]any{
+										"service": map[string]any{
 											"name": "api-svc",
-											"port": map[string]interface{}{"number": float64(8080)},
+											"port": map[string]any{"number": float64(8080)},
 										},
 									},
 								},
-								map[string]interface{}{
+								map[string]any{
 									"path": "/web",
-									"backend": map[string]interface{}{
-										"service": map[string]interface{}{
+									"backend": map[string]any{
+										"service": map[string]any{
 											"name": "web-svc",
-											"port": map[string]interface{}{"number": float64(80)},
+											"port": map[string]any{"number": float64(80)},
 										},
 									},
 								},
@@ -215,8 +182,8 @@ func TestIngressReferences(t *testing.T) {
 						},
 					},
 				},
-				"tls": []interface{}{
-					map[string]interface{}{"secretName": "tls-cert"},
+				"tls": []any{
+					map[string]any{"secretName": "tls-cert"},
 				},
 			},
 		},
@@ -245,18 +212,18 @@ func TestIngressReferences(t *testing.T) {
 // TestIngressOlderBackendStyle verifies the older .backend.serviceName format.
 func TestIngressOlderBackendStyle(t *testing.T) {
 	ing := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "extensions/v1beta1",
 			"kind":       "Ingress",
-			"metadata":   map[string]interface{}{"name": "legacy-ing"},
-			"spec": map[string]interface{}{
-				"rules": []interface{}{
-					map[string]interface{}{
-						"http": map[string]interface{}{
-							"paths": []interface{}{
-								map[string]interface{}{
+			"metadata":   map[string]any{"name": "legacy-ing"},
+			"spec": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"http": map[string]any{
+							"paths": []any{
+								map[string]any{
 									"path": "/",
-									"backend": map[string]interface{}{
+									"backend": map[string]any{
 										"serviceName": "legacy-svc",
 									},
 								},
@@ -279,12 +246,12 @@ func TestIngressOlderBackendStyle(t *testing.T) {
 // TestHPAReferences verifies HPA scaleTargetRef edges.
 func TestHPAReferences(t *testing.T) {
 	hpa := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "autoscaling/v2",
 			"kind":       "HorizontalPodAutoscaler",
-			"metadata":   map[string]interface{}{"name": "web-hpa"},
-			"spec": map[string]interface{}{
-				"scaleTargetRef": map[string]interface{}{
+			"metadata":   map[string]any{"name": "web-hpa"},
+			"spec": map[string]any{
+				"scaleTargetRef": map[string]any{
 					"apiVersion": "apps/v1",
 					"kind":       "Deployment",
 					"name":       "web-deploy",
@@ -304,11 +271,11 @@ func TestHPAReferences(t *testing.T) {
 // TestHPAMissingScaleTarget verifies HPA with no scaleTargetRef produces no edges.
 func TestHPAMissingScaleTarget(t *testing.T) {
 	hpa := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "autoscaling/v2",
 			"kind":       "HorizontalPodAutoscaler",
-			"metadata":   map[string]interface{}{"name": "empty-hpa"},
-			"spec":       map[string]interface{}{},
+			"metadata":   map[string]any{"name": "empty-hpa"},
+			"spec":       map[string]any{},
 		},
 	}
 
@@ -319,45 +286,21 @@ func TestHPAMissingScaleTarget(t *testing.T) {
 // TestNetworkPolicyMatchExpressions verifies NetworkPolicy with matchExpressions.
 func TestNetworkPolicyMatchExpressions(t *testing.T) {
 	// Three Deployments with different labels
-	web := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1", "kind": "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "web",
-				"labels": map[string]interface{}{"app": "web", "env": "prod"},
-			},
-		},
-	}
-	api := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1", "kind": "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "api",
-				"labels": map[string]interface{}{"app": "api", "env": "prod"},
-			},
-		},
-	}
-	worker := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1", "kind": "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "worker",
-				"labels": map[string]interface{}{"app": "worker", "env": "staging"},
-			},
-		},
-	}
+	web := workload("Deployment", "web", map[string]any{"app": "web", "env": "prod"})
+	api := workload("Deployment", "api", map[string]any{"app": "api", "env": "prod"})
+	worker := workload("Deployment", "worker", map[string]any{"app": "worker", "env": "staging"})
 
 	// NetworkPolicy with In expression — should match web + api (env=prod)
 	npIn := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "NetworkPolicy",
-			"metadata":   map[string]interface{}{"name": "prod-only"},
-			"spec": map[string]interface{}{
-				"podSelector": map[string]interface{}{
-					"matchExpressions": []interface{}{
-						map[string]interface{}{
-							"key": "env", "operator": "In", "values": []interface{}{"prod"},
+			"metadata":   map[string]any{"name": "prod-only"},
+			"spec": map[string]any{
+				"podSelector": map[string]any{
+					"matchExpressions": []any{
+						map[string]any{
+							"key": "env", "operator": "In", "values": []any{"prod"},
 						},
 					},
 				},
@@ -378,15 +321,15 @@ func TestNetworkPolicyMatchExpressions(t *testing.T) {
 
 	// NetworkPolicy with NotIn — should exclude worker (env=staging)
 	npNotIn := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "NetworkPolicy",
-			"metadata":   map[string]interface{}{"name": "not-staging"},
-			"spec": map[string]interface{}{
-				"podSelector": map[string]interface{}{
-					"matchExpressions": []interface{}{
-						map[string]interface{}{
-							"key": "env", "operator": "NotIn", "values": []interface{}{"staging"},
+			"metadata":   map[string]any{"name": "not-staging"},
+			"spec": map[string]any{
+				"podSelector": map[string]any{
+					"matchExpressions": []any{
+						map[string]any{
+							"key": "env", "operator": "NotIn", "values": []any{"staging"},
 						},
 					},
 				},
@@ -399,16 +342,16 @@ func TestNetworkPolicyMatchExpressions(t *testing.T) {
 
 	// NetworkPolicy with mixed matchLabels + matchExpressions
 	npMixed := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "NetworkPolicy",
-			"metadata":   map[string]interface{}{"name": "prod-web"},
-			"spec": map[string]interface{}{
-				"podSelector": map[string]interface{}{
-					"matchLabels": map[string]interface{}{"env": "prod"},
-					"matchExpressions": []interface{}{
-						map[string]interface{}{
-							"key": "app", "operator": "In", "values": []interface{}{"web"},
+			"metadata":   map[string]any{"name": "prod-web"},
+			"spec": map[string]any{
+				"podSelector": map[string]any{
+					"matchLabels": map[string]any{"env": "prod"},
+					"matchExpressions": []any{
+						map[string]any{
+							"key": "app", "operator": "In", "values": []any{"web"},
 						},
 					},
 				},
@@ -422,14 +365,14 @@ func TestNetworkPolicyMatchExpressions(t *testing.T) {
 
 	// NetworkPolicy with Exists
 	npExists := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "NetworkPolicy",
-			"metadata":   map[string]interface{}{"name": "has-app"},
-			"spec": map[string]interface{}{
-				"podSelector": map[string]interface{}{
-					"matchExpressions": []interface{}{
-						map[string]interface{}{"key": "app", "operator": "Exists"},
+			"metadata":   map[string]any{"name": "has-app"},
+			"spec": map[string]any{
+				"podSelector": map[string]any{
+					"matchExpressions": []any{
+						map[string]any{"key": "app", "operator": "Exists"},
 					},
 				},
 			},
@@ -441,36 +384,20 @@ func TestNetworkPolicyMatchExpressions(t *testing.T) {
 
 // TestPodDisruptionBudgetMatchExpressions verifies PDB with matchExpressions.
 func TestPodDisruptionBudgetMatchExpressions(t *testing.T) {
-	master := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1", "kind": "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "redis-master",
-				"labels": map[string]interface{}{"app": "redis", "component": "master"},
-			},
-		},
-	}
-	replica := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1", "kind": "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "redis-replica",
-				"labels": map[string]interface{}{"app": "redis", "component": "replica"},
-			},
-		},
-	}
+	master := workload("Deployment", "redis-master", map[string]any{"app": "redis", "component": "master"})
+	replica := workload("Deployment", "redis-replica", map[string]any{"app": "redis", "component": "replica"})
 
 	// PDB with matchExpressions only
 	pdb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "policy/v1",
 			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]interface{}{"name": "redis-pdb"},
-			"spec": map[string]interface{}{
-				"selector": map[string]interface{}{
-					"matchExpressions": []interface{}{
-						map[string]interface{}{
-							"key": "app", "operator": "In", "values": []interface{}{"redis"},
+			"metadata":   map[string]any{"name": "redis-pdb"},
+			"spec": map[string]any{
+				"selector": map[string]any{
+					"matchExpressions": []any{
+						map[string]any{
+							"key": "app", "operator": "In", "values": []any{"redis"},
 						},
 					},
 				},
@@ -483,16 +410,16 @@ func TestPodDisruptionBudgetMatchExpressions(t *testing.T) {
 
 	// PDB with combined matchLabels + matchExpressions
 	pdbMixed := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "policy/v1",
 			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]interface{}{"name": "redis-master-pdb"},
-			"spec": map[string]interface{}{
-				"selector": map[string]interface{}{
-					"matchLabels": map[string]interface{}{"app": "redis"},
-					"matchExpressions": []interface{}{
-						map[string]interface{}{
-							"key": "component", "operator": "In", "values": []interface{}{"master"},
+			"metadata":   map[string]any{"name": "redis-master-pdb"},
+			"spec": map[string]any{
+				"selector": map[string]any{
+					"matchLabels": map[string]any{"app": "redis"},
+					"matchExpressions": []any{
+						map[string]any{
+							"key": "component", "operator": "In", "values": []any{"master"},
 						},
 					},
 				},
@@ -505,79 +432,16 @@ func TestPodDisruptionBudgetMatchExpressions(t *testing.T) {
 	assert.Equal(t, "Deployment/redis-master", pdbEdges[0].ChildID)
 }
 
-// TestLabelIndexMatch verifies the label index lookup directly.
-func TestLabelIndexMatch(t *testing.T) {
-	deploy := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "web",
-				"labels": map[string]interface{}{"app": "web", "tier": "frontend"},
-			},
-		},
-	}
-	pod := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "v1",
-			"kind":       "Pod",
-			"metadata": map[string]interface{}{
-				"name":   "worker",
-				"labels": map[string]interface{}{"app": "web", "tier": "backend"},
-			},
-		},
-	}
-	// ServiceAccount should NOT be indexed
-	sa := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "v1",
-			"kind":       "ServiceAccount",
-			"metadata": map[string]interface{}{
-				"name":   "web-sa",
-				"labels": map[string]interface{}{"app": "web"},
-			},
-		},
-	}
-
-	idx := dependency.BuildLabelIndex([]*unstructured.Unstructured{deploy, pod, sa})
-
-	// Single label match
-	matches := idx.Match(map[string]string{"app": "web"})
-	assert.Len(t, matches, 2, "both deploy and pod have app=web")
-
-	// Multi-label match — only deploy has both app=web AND tier=frontend
-	matches = idx.Match(map[string]string{"app": "web", "tier": "frontend"})
-	assert.Len(t, matches, 1)
-	assert.Equal(t, "web", matches[0].GetName())
-
-	// No match
-	matches = idx.Match(map[string]string{"app": "nonexistent"})
-	assert.Empty(t, matches)
-
-	// Empty selector
-	matches = idx.Match(map[string]string{})
-	assert.Empty(t, matches)
-}
-
 // TestServiceMissingSpec verifies that a Service with no .spec produces no edges.
 func TestServiceMissingSpec(t *testing.T) {
 	svc := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Service",
-			"metadata":   map[string]interface{}{"name": "no-spec-svc"},
+			"metadata":   map[string]any{"name": "no-spec-svc"},
 		},
 	}
-	deploy := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "web",
-				"labels": map[string]interface{}{"app": "web"},
-			},
-		},
-	}
+	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
 	deps := dependency.BuildDependencies([]*unstructured.Unstructured{svc, deploy})
 	assert.Empty(t, deps["Service/no-spec-svc"])
 }
@@ -585,27 +449,18 @@ func TestServiceMissingSpec(t *testing.T) {
 // TestServiceMissingSelector verifies that a Service with spec but no selector produces no edges.
 func TestServiceMissingSelector(t *testing.T) {
 	svc := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Service",
-			"metadata":   map[string]interface{}{"name": "no-sel-svc"},
-			"spec": map[string]interface{}{
-				"ports": []interface{}{
-					map[string]interface{}{"port": int64(80)},
+			"metadata":   map[string]any{"name": "no-sel-svc"},
+			"spec": map[string]any{
+				"ports": []any{
+					map[string]any{"port": int64(80)},
 				},
 			},
 		},
 	}
-	deploy := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "web",
-				"labels": map[string]interface{}{"app": "web"},
-			},
-		},
-	}
+	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
 	deps := dependency.BuildDependencies([]*unstructured.Unstructured{svc, deploy})
 	assert.Empty(t, deps["Service/no-sel-svc"])
 }
@@ -613,10 +468,10 @@ func TestServiceMissingSelector(t *testing.T) {
 // TestNetworkPolicyMissingSpec verifies NP with no .spec produces no edges.
 func TestNetworkPolicyMissingSpec(t *testing.T) {
 	np := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "NetworkPolicy",
-			"metadata":   map[string]interface{}{"name": "no-spec"},
+			"metadata":   map[string]any{"name": "no-spec"},
 		},
 	}
 	deps := dependency.BuildDependencies([]*unstructured.Unstructured{np})
@@ -626,52 +481,46 @@ func TestNetworkPolicyMissingSpec(t *testing.T) {
 // TestPDBMissingSpec verifies PDB with no .spec produces no edges.
 func TestPDBMissingSpec(t *testing.T) {
 	pdb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "policy/v1",
 			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]interface{}{"name": "no-spec"},
+			"metadata":   map[string]any{"name": "no-spec"},
 		},
 	}
 	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb})
 	assert.Empty(t, deps["PodDisruptionBudget/no-spec"])
 }
 
-// TestPDBEmptySelector verifies PDB with empty selector map produces no edges.
+// TestPDBEmptySelector verifies a PDB with an empty selector selects every pod source.
 func TestPDBEmptySelector(t *testing.T) {
 	pdb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "policy/v1",
 			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]interface{}{"name": "empty-sel"},
-			"spec": map[string]interface{}{
-				"selector": map[string]interface{}{},
+			"metadata":   map[string]any{"name": "empty-sel"},
+			"spec": map[string]any{
+				"selector": map[string]any{},
 			},
 		},
 	}
-	deploy := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata": map[string]interface{}{
-				"name":   "web",
-				"labels": map[string]interface{}{"app": "web"},
-			},
-		},
-	}
+	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
 	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb, deploy})
-	assert.Empty(t, deps["PodDisruptionBudget/empty-sel"])
+	pdbEdges := deps["PodDisruptionBudget/empty-sel"]
+	require.Len(t, pdbEdges, 1)
+	assert.Equal(t, "Deployment/web", pdbEdges[0].ChildID)
+	assert.Equal(t, "pdbSelector", pdbEdges[0].Reason)
 }
 
 // TestHPAMissingKindOrName verifies HPA with incomplete scaleTargetRef produces no edges.
 func TestHPAMissingKindOrName(t *testing.T) {
 	// Has kind but no name
 	hpaNoName := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "autoscaling/v2",
 			"kind":       "HorizontalPodAutoscaler",
-			"metadata":   map[string]interface{}{"name": "hpa-no-name"},
-			"spec": map[string]interface{}{
-				"scaleTargetRef": map[string]interface{}{
+			"metadata":   map[string]any{"name": "hpa-no-name"},
+			"spec": map[string]any{
+				"scaleTargetRef": map[string]any{
 					"kind": "Deployment",
 				},
 			},
@@ -682,12 +531,12 @@ func TestHPAMissingKindOrName(t *testing.T) {
 
 	// Has name but no kind
 	hpaNoKind := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "autoscaling/v2",
 			"kind":       "HorizontalPodAutoscaler",
-			"metadata":   map[string]interface{}{"name": "hpa-no-kind"},
-			"spec": map[string]interface{}{
-				"scaleTargetRef": map[string]interface{}{
+			"metadata":   map[string]any{"name": "hpa-no-kind"},
+			"spec": map[string]any{
+				"scaleTargetRef": map[string]any{
 					"name": "my-deploy",
 				},
 			},
@@ -700,11 +549,11 @@ func TestHPAMissingKindOrName(t *testing.T) {
 // TestIngressMissingRulesAndTLS verifies Ingress with no rules or TLS produces no edges.
 func TestIngressMissingRulesAndTLS(t *testing.T) {
 	ing := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "Ingress",
-			"metadata":   map[string]interface{}{"name": "empty-ing"},
-			"spec":       map[string]interface{}{},
+			"metadata":   map[string]any{"name": "empty-ing"},
+			"spec":       map[string]any{},
 		},
 	}
 	deps := dependency.BuildDependencies([]*unstructured.Unstructured{ing})
@@ -714,13 +563,13 @@ func TestIngressMissingRulesAndTLS(t *testing.T) {
 // TestIngressRuleWithoutHTTP verifies that a rule without an http block is skipped.
 func TestIngressRuleWithoutHTTP(t *testing.T) {
 	ing := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "Ingress",
-			"metadata":   map[string]interface{}{"name": "no-http-ing"},
-			"spec": map[string]interface{}{
-				"rules": []interface{}{
-					map[string]interface{}{
+			"metadata":   map[string]any{"name": "no-http-ing"},
+			"spec": map[string]any{
+				"rules": []any{
+					map[string]any{
 						"host": "example.com",
 						// no http block
 					},
@@ -736,17 +585,17 @@ func TestIngressRuleWithoutHTTP(t *testing.T) {
 // to the referenced Role and ServiceAccount subjects.
 func TestRoleBindingToRoleAndServiceAccount(t *testing.T) {
 	rb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "rbac.authorization.k8s.io/v1",
 			"kind":       "RoleBinding",
-			"metadata":   map[string]interface{}{"name": "app-binding"},
-			"roleRef": map[string]interface{}{
+			"metadata":   map[string]any{"name": "app-binding"},
+			"roleRef": map[string]any{
 				"apiGroup": "rbac.authorization.k8s.io",
 				"kind":     "Role",
 				"name":     "app-role",
 			},
-			"subjects": []interface{}{
-				map[string]interface{}{
+			"subjects": []any{
+				map[string]any{
 					"kind":      "ServiceAccount",
 					"name":      "app-sa",
 					"namespace": "default",
@@ -771,27 +620,27 @@ func TestRoleBindingToRoleAndServiceAccount(t *testing.T) {
 // with multiple ServiceAccount subjects.
 func TestClusterRoleBindingToClusterRoleAndMultipleSubjects(t *testing.T) {
 	crb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "rbac.authorization.k8s.io/v1",
 			"kind":       "ClusterRoleBinding",
-			"metadata":   map[string]interface{}{"name": "cluster-admin-binding"},
-			"roleRef": map[string]interface{}{
+			"metadata":   map[string]any{"name": "cluster-admin-binding"},
+			"roleRef": map[string]any{
 				"apiGroup": "rbac.authorization.k8s.io",
 				"kind":     "ClusterRole",
 				"name":     "cluster-admin",
 			},
-			"subjects": []interface{}{
-				map[string]interface{}{
+			"subjects": []any{
+				map[string]any{
 					"kind":      "ServiceAccount",
 					"name":      "admin-sa",
 					"namespace": "kube-system",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"kind":      "ServiceAccount",
 					"name":      "monitoring-sa",
 					"namespace": "monitoring",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"kind": "Group",
 					"name": "system:masters",
 				},
@@ -817,12 +666,12 @@ func TestClusterRoleBindingToClusterRoleAndMultipleSubjects(t *testing.T) {
 // extracts subject edges.
 func TestRoleBindingMissingRoleRef(t *testing.T) {
 	rb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "rbac.authorization.k8s.io/v1",
 			"kind":       "RoleBinding",
-			"metadata":   map[string]interface{}{"name": "no-roleref"},
-			"subjects": []interface{}{
-				map[string]interface{}{
+			"metadata":   map[string]any{"name": "no-roleref"},
+			"subjects": []any{
+				map[string]any{
 					"kind": "ServiceAccount",
 					"name": "some-sa",
 				},
@@ -842,11 +691,11 @@ func TestRoleBindingMissingRoleRef(t *testing.T) {
 // still extracts the roleRef edge.
 func TestRoleBindingMissingSubjects(t *testing.T) {
 	rb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "rbac.authorization.k8s.io/v1",
 			"kind":       "RoleBinding",
-			"metadata":   map[string]interface{}{"name": "no-subjects"},
-			"roleRef": map[string]interface{}{
+			"metadata":   map[string]any{"name": "no-subjects"},
+			"roleRef": map[string]any{
 				"apiGroup": "rbac.authorization.k8s.io",
 				"kind":     "Role",
 				"name":     "app-role",
@@ -866,10 +715,10 @@ func TestRoleBindingMissingSubjects(t *testing.T) {
 // produces no edges.
 func TestRoleBindingEmpty(t *testing.T) {
 	rb := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "rbac.authorization.k8s.io/v1",
 			"kind":       "RoleBinding",
-			"metadata":   map[string]interface{}{"name": "empty-rb"},
+			"metadata":   map[string]any{"name": "empty-rb"},
 		},
 	}
 

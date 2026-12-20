@@ -1,6 +1,8 @@
 package dependency_test
 
 import (
+	"encoding/json"
+	"regexp"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
@@ -21,38 +23,38 @@ func init() {
 func TestBuildDependencies(t *testing.T) {
 	// Create a Deployment referencing a Secret, ServiceAccount, etc.
 	deployment := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "apps/v1",
 			"kind":       "Deployment",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-deploy",
-				"ownerReferences": []interface{}{
-					map[string]interface{}{
+				"ownerReferences": []any{
+					map[string]any{
 						"kind": "HelmRelease",
 						"name": "my-release",
 					},
 				},
 			},
-			"spec": map[string]interface{}{
-				"template": map[string]interface{}{
-					"spec": map[string]interface{}{
+			"spec": map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
 						"serviceAccountName": "my-sa",
-						"volumes": []interface{}{
-							map[string]interface{}{
+						"volumes": []any{
+							map[string]any{
 								"name": "secret-vol",
-								"secret": map[string]interface{}{
+								"secret": map[string]any{
 									"secretName": "my-secret",
 								},
 							},
 						},
-						"containers": []interface{}{
-							map[string]interface{}{
+						"containers": []any{
+							map[string]any{
 								"name": "web",
-								"env": []interface{}{
-									map[string]interface{}{
+								"env": []any{
+									map[string]any{
 										"name": "CONFIG",
-										"valueFrom": map[string]interface{}{
-											"configMapKeyRef": map[string]interface{}{
+										"valueFrom": map[string]any{
+											"configMapKeyRef": map[string]any{
 												"name": "my-cm",
 											},
 										},
@@ -68,14 +70,14 @@ func TestBuildDependencies(t *testing.T) {
 
 	// A Service that selects Pods with label app=webapp
 	service := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Service",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-service",
 			},
-			"spec": map[string]interface{}{
-				"selector": map[string]interface{}{
+			"spec": map[string]any{
+				"selector": map[string]any{
 					"app": "webapp",
 				},
 			},
@@ -84,12 +86,12 @@ func TestBuildDependencies(t *testing.T) {
 
 	// A Pod that is selected by the Service
 	pod := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Pod",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-pod",
-				"labels": map[string]interface{}{
+				"labels": map[string]any{
 					"app": "webapp",
 				},
 			},
@@ -98,23 +100,23 @@ func TestBuildDependencies(t *testing.T) {
 
 	// An Ingress referencing this service
 	ing := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
 			"kind":       "Ingress",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-ing",
 			},
-			"spec": map[string]interface{}{
-				"rules": []interface{}{
-					map[string]interface{}{
-						"http": map[string]interface{}{
-							"paths": []interface{}{
-								map[string]interface{}{
+			"spec": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"http": map[string]any{
+							"paths": []any{
+								map[string]any{
 									"path": "/",
-									"backend": map[string]interface{}{
-										"service": map[string]interface{}{
+									"backend": map[string]any{
+										"service": map[string]any{
 											"name": "my-service",
-											"port": map[string]interface{}{
+											"port": map[string]any{
 												"number": float64(80),
 											},
 										},
@@ -124,8 +126,8 @@ func TestBuildDependencies(t *testing.T) {
 						},
 					},
 				},
-				"tls": []interface{}{
-					map[string]interface{}{
+				"tls": []any{
+					map[string]any{
 						"secretName": "tls-secret",
 					},
 				},
@@ -135,14 +137,14 @@ func TestBuildDependencies(t *testing.T) {
 
 	// A HorizontalPodAutoscaler referencing the Deployment
 	hpa := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "autoscaling/v2",
 			"kind":       "HorizontalPodAutoscaler",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-hpa",
 			},
-			"spec": map[string]interface{}{
-				"scaleTargetRef": map[string]interface{}{
+			"spec": map[string]any{
+				"scaleTargetRef": map[string]any{
 					"apiVersion": "apps/v1",
 					"kind":       "Deployment",
 					"name":       "my-deploy",
@@ -153,46 +155,46 @@ func TestBuildDependencies(t *testing.T) {
 
 	// Additional resources
 	helmRelease := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "helm.example.com/v1",
 			"kind":       "HelmRelease",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-release",
 			},
 		},
 	}
 	secret := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Secret",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-secret",
 			},
 		},
 	}
 	cm := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "ConfigMap",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-cm",
 			},
 		},
 	}
 	sa := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "ServiceAccount",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "my-sa",
 			},
 		},
 	}
 	tlsSecret := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Secret",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name": "tls-secret",
 			},
 		},
@@ -463,6 +465,13 @@ metadata:
     app: web
     tier: frontend
     env: prod
+spec:
+  template:
+    metadata:
+      labels:
+        app: web
+        tier: frontend
+        env: prod
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -472,6 +481,13 @@ metadata:
     app: api
     tier: backend
     env: prod
+spec:
+  template:
+    metadata:
+      labels:
+        app: api
+        tier: backend
+        env: prod
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -481,6 +497,13 @@ metadata:
     app: worker
     tier: backend
     env: staging
+spec:
+  template:
+    metadata:
+      labels:
+        app: worker
+        tier: backend
+        env: staging
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -558,6 +581,12 @@ metadata:
   labels:
     app.kubernetes.io/name: redis
     app.kubernetes.io/component: master
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/component: master
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -566,6 +595,12 @@ metadata:
   labels:
     app.kubernetes.io/name: redis
     app.kubernetes.io/component: replica
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/component: replica
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -574,6 +609,12 @@ metadata:
   labels:
     app.kubernetes.io/name: postgres
     app.kubernetes.io/component: primary
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/component: primary
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -897,4 +938,182 @@ subjects:
 	assert.Contains(t, jsonOut, "ClusterRole/monitoring-reader")
 	assert.Contains(t, jsonOut, "roleRef")
 	assert.Contains(t, jsonOut, "subject")
+}
+
+// selectorFormatsYAML models the canonical StatefulSet tutorial (labels only on
+// the pod template), a CronJob, a bare Pod, and a Deployment whose own metadata
+// labels match the selectors but whose pod template labels do not.
+const selectorFormatsYAML = `
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx
+spec:
+  selector:
+    app: nginx
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: web
+spec:
+  serviceName: nginx
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+        - name: nginx
+          image: nginx
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bare
+  labels:
+    app: nginx
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly
+spec:
+  schedule: "0 0 * * *"
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: nginx
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: job
+              image: busybox
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decoy
+  labels:
+    app: nginx
+spec:
+  selector:
+    matchLabels:
+      app: other
+  template:
+    metadata:
+      labels:
+        app: other
+    spec:
+      containers:
+        - name: decoy
+          image: busybox
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-nginx
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [nginx]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: nginx-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: nginx
+`
+
+var (
+	mermaidNodeRe = regexp.MustCompile(`(?m)^\s*(\w+)\["([^"]+)"\]\s*$`)
+	mermaidEdgeRe = regexp.MustCompile(`(?m)^\s*(\w+)\s*-->\s*\|([^|]+)\|\s*(\w+)\s*$`)
+)
+
+// mermaidEdgeLabels resolves Mermaid node IDs through their declared labels so
+// assertions do not depend on the ID scheme. Each edge is "from -[reason]-> to".
+func mermaidEdgeLabels(t *testing.T, out string) []string {
+	t.Helper()
+	labelOf := map[string]string{}
+	for _, m := range mermaidNodeRe.FindAllStringSubmatch(out, -1) {
+		labelOf[m[1]] = m[2]
+	}
+	var edges []string
+	for _, m := range mermaidEdgeRe.FindAllStringSubmatch(out, -1) {
+		from, ok := labelOf[m[1]]
+		require.True(t, ok, "undeclared Mermaid node %s", m[1])
+		to, ok := labelOf[m[3]]
+		require.True(t, ok, "undeclared Mermaid node %s", m[3])
+		edges = append(edges, from+" -["+m[2]+"]-> "+to)
+	}
+	return edges
+}
+
+func TestBuildDependencies_PodTemplateSelectors_AllFormats(t *testing.T) {
+	objs, err := parser.ParseYAML([]byte(selectorFormatsYAML))
+	require.NoError(t, err)
+	require.Len(t, objs, 7)
+
+	deps := dependency.BuildDependencies(objs)
+
+	type edge struct{ from, to, reason string }
+	var want []edge
+	for _, p := range []struct{ from, reason string }{
+		{"Service/nginx", "selector"},
+		{"NetworkPolicy/allow-nginx", "podSelector"},
+		{"PodDisruptionBudget/nginx-pdb", "pdbSelector"},
+	} {
+		for _, to := range []string{"StatefulSet/web", "Pod/bare", "CronJob/nightly"} {
+			want = append(want, edge{p.from, to, p.reason})
+		}
+	}
+
+	t.Run("edges", func(t *testing.T) {
+		for _, e := range want {
+			assert.Contains(t, deps[e.from], dependency.Edge{ChildID: e.to, Reason: e.reason})
+		}
+		for _, parent := range []string{"Service/nginx", "NetworkPolicy/allow-nginx", "PodDisruptionBudget/nginx-pdb"} {
+			assert.Len(t, deps[parent], 3, parent)
+		}
+	})
+
+	t.Run("DOT", func(t *testing.T) {
+		out := dependency.GenerateDOT(deps)
+		for _, e := range want {
+			assert.Contains(t, out, `"`+e.from+`" -> "`+e.to+`"`)
+		}
+		assert.NotContains(t, out, "Deployment/decoy")
+	})
+
+	t.Run("Mermaid", func(t *testing.T) {
+		out := dependency.GenerateMermaid(deps)
+		var wantEdges []string
+		for _, e := range want {
+			wantEdges = append(wantEdges, e.from+" -["+e.reason+"]-> "+e.to)
+		}
+		assert.ElementsMatch(t, wantEdges, mermaidEdgeLabels(t, out))
+		assert.NotContains(t, out, "decoy", "metadata labels must not select a controller")
+	})
+
+	t.Run("JSON", func(t *testing.T) {
+		var graph dependency.JSONGraph
+		require.NoError(t, json.Unmarshal([]byte(dependency.GenerateJSON(deps)), &graph))
+		for _, e := range want {
+			assert.Contains(t, graph.Edges, dependency.JSONEdge{From: e.from, To: e.to, Reason: e.reason})
+		}
+		for _, e := range graph.Edges {
+			assert.NotEqual(t, "Deployment/decoy", e.To, "metadata labels must not select a controller")
+		}
+	})
 }
