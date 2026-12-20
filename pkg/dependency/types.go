@@ -17,14 +17,6 @@ type Edge struct {
 	Reason string
 }
 
-// LabelSelectorRequirement represents a single matchExpressions entry from a
-// Kubernetes LabelSelector. Operator must be one of: In, NotIn, Exists, DoesNotExist.
-type LabelSelectorRequirement struct {
-	Key      string
-	Operator string
-	Values   []string
-}
-
 // IsPodOrController returns true if the object is a Pod or a common controller
 // type that embeds a Pod spec (.spec.template.spec or .spec.jobTemplate...).
 func IsPodOrController(obj *unstructured.Unstructured) bool {
@@ -39,31 +31,6 @@ func IsPodOrController(obj *unstructured.Unstructured) bool {
 // ResourceID builds a string "Kind/Name" from the object's kind and metadata.name.
 func ResourceID(obj *unstructured.Unstructured) string {
 	return fmt.Sprintf("%s/%s", obj.GetKind(), obj.GetName())
-}
-
-// LabelsMatch returns true if all key-value pairs in 'selector' are present in 'labels'.
-func LabelsMatch(selector, labels map[string]string) bool {
-	for k, v := range selector {
-		if lv, found := labels[k]; !found || lv != v {
-			return false
-		}
-	}
-	return true
-}
-
-// MapInterfaceToStringMap attempts to cast an interface{} to map[string]interface{},
-// then converts each value to a string if possible. Useful for label selectors
-// or other fields that store data as map[string]interface{}.
-func MapInterfaceToStringMap(in interface{}) map[string]string {
-	out := make(map[string]string)
-	if inMap, ok := in.(map[string]interface{}); ok {
-		for k, v := range inMap {
-			if vs, isStr := v.(string); isStr {
-				out[k] = vs
-			}
-		}
-	}
-	return out
 }
 
 // deduplicateEdges removes duplicate edges based on ChildID+Reason.
