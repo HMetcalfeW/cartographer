@@ -262,6 +262,13 @@ metadata:
     app.kubernetes.io/name: myapp
     app.kubernetes.io/component: frontend
     env: prod
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: myapp
+        app.kubernetes.io/component: frontend
+        env: prod
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -271,6 +278,13 @@ metadata:
     app.kubernetes.io/name: myapp
     app.kubernetes.io/component: backend
     env: prod
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: myapp
+        app.kubernetes.io/component: backend
+        env: prod
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -280,6 +294,13 @@ metadata:
     app.kubernetes.io/name: myapp
     app.kubernetes.io/component: worker
     env: staging
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: myapp
+        app.kubernetes.io/component: worker
+        env: staging
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
