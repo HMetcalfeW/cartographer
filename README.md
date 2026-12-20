@@ -58,7 +58,7 @@ Cartographer is a lightweight CLI tool written in Go that analyzes and visualize
 
 ### Prerequisites
 
-- **Go 1.25+** (modules enabled)
+- **Go 1.27+** (modules enabled)
 - **Helm** (if using Helm chart ingestion)
 - **Docker** (optional, for containerized builds)
 - **Graphviz** (optional, required for `--output-format png` and `svg`. Install via `brew install graphviz` on macOS)
