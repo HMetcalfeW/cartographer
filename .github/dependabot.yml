@@ -1,0 +1,49 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # These ignores exist only while helm.sh/helm/v3 is a dependency: Helm v3
+    # does not compile against a newer k8s.io minor, and newer kube-openapi and
+    # kustomize releases need structured-merge-diff v7, which k8s.io v0.37 can't
+    # use. Remove them when Helm is removed.
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "sigs.k8s.io/kustomize/*"
+      - dependency-name: "k8s.io/kube-openapi"
+    groups:
+      # Helm pins the k8s.io release it is built against, so they must move together.
+      kubernetes:
+        patterns:
+          - "helm.sh/*"
+          - "k8s.io/*"
+          - "sigs.k8s.io/*"
+      go-modules:
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"

@@ -4,7 +4,7 @@ This document defines the coding standards, testing expectations, and convention
 
 ## Language & Toolchain
 
-- **Go 1.25+** with modules enabled.
+- **Go 1.27+** with modules enabled.
 - **Linter**: `golangci-lint` — all code must pass with zero issues before committing.
 - **Test framework**: `testing` stdlib + `github.com/stretchr/testify` (assert/require).
 - **CLI framework**: Cobra + Viper.
