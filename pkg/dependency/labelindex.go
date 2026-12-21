@@ -9,8 +9,9 @@ import (
 // selectorTarget is a selectable pod source: a Pod, or a controller's pod
 // template, together with the labels its pods will carry.
 type selectorTarget struct {
-	id     string
-	labels labels.Set
+	id        string
+	namespace string
+	labels    labels.Set
 }
 
 var (
@@ -37,6 +38,20 @@ func podLabelPathFor(obj *unstructured.Unstructured) []string {
 	}
 }
 
+// hasPodTemplate reports whether obj really carries the pod template that holds
+// labelPath. Outside the built-in groups a workload kind name alone does not
+// mean the object runs pods. A Pod is its own template, so it always has one,
+// whatever its group.
+func hasPodTemplate(obj *unstructured.Unstructured, labelPath []string) bool {
+	if isBuiltIn(obj) {
+		return true
+	}
+	templatePath := labelPath[:len(labelPath)-len(podLabelPath)]
+	raw, _, _ := unstructured.NestedFieldNoCopy(obj.Object, templatePath...)
+	_, ok := raw.(map[string]any)
+	return ok
+}
+
 // buildSelectorTargets lists the selectable objects in input order, so that
 // matching is deterministic. Pod sources with no labels stay targets, because
 // empty selectors and DoesNotExist/NotIn requirements select them.
@@ -44,10 +59,11 @@ func buildSelectorTargets(objs []*unstructured.Unstructured) []selectorTarget {
 	var targets []selectorTarget
 	for _, obj := range objs {
 		path := podLabelPathFor(obj)
-		if path == nil {
+		if path == nil || !hasPodTemplate(obj, path) {
 			continue
 		}
-		podLabels, found, err := unstructured.NestedStringMap(obj.Object, path...)
+		// An empty "labels:" key is null, which means no labels.
+		podLabels, _, err := unstructured.NestedNullCoercingStringMap(obj.Object, path...)
 		if err != nil {
 			log.WithFields(log.Fields{
 				"func": "buildSelectorTargets",
@@ -56,10 +72,11 @@ func buildSelectorTargets(objs []*unstructured.Unstructured) []selectorTarget {
 			}).WithError(err).Warn("Ignoring pod labels that are not a string map")
 			continue
 		}
-		if !found {
-			podLabels = nil
-		}
-		targets = append(targets, selectorTarget{id: ResourceID(obj), labels: labels.Set(podLabels)})
+		targets = append(targets, selectorTarget{
+			id:        ResourceID(obj),
+			namespace: obj.GetNamespace(),
+			labels:    labels.Set(podLabels),
+		})
 	}
 
 	log.WithFields(log.Fields{
@@ -69,11 +86,15 @@ func buildSelectorTargets(objs []*unstructured.Unstructured) []selectorTarget {
 	return targets
 }
 
-// matchTargets returns the IDs of the targets selected by sel, in input order.
-func matchTargets(targets []selectorTarget, sel labels.Selector) []string {
+// matchTargets returns the IDs of the targets in namespace selected by sel, in
+// input order. An omitted namespace on either side matches any: rendered charts
+// often set it on only some objects, and a lost edge is worse than an uncertain
+// one.
+func matchTargets(targets []selectorTarget, namespace string, sel labels.Selector) []string {
 	var ids []string
 	for _, t := range targets {
-		if sel.Matches(t.labels) {
+		sameNamespace := namespace == "" || t.namespace == "" || t.namespace == namespace
+		if sameNamespace && sel.Matches(t.labels) {
 			ids = append(ids, t.id)
 		}
 	}

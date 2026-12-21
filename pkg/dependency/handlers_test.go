@@ -465,8 +465,9 @@ func TestServiceMissingSelector(t *testing.T) {
 	assert.Empty(t, deps["Service/no-sel-svc"])
 }
 
-// TestNetworkPolicyMissingSpec verifies NP with no .spec produces no edges.
-func TestNetworkPolicyMissingSpec(t *testing.T) {
+// TestNetworkPolicyMissingSpecSelectsAllPods verifies NP with no .spec selects
+// every pod source, because an absent podSelector is defaulted to {}.
+func TestNetworkPolicyMissingSpecSelectsAllPods(t *testing.T) {
 	np := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "networking.k8s.io/v1",
@@ -474,8 +475,10 @@ func TestNetworkPolicyMissingSpec(t *testing.T) {
 			"metadata":   map[string]any{"name": "no-spec"},
 		},
 	}
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{np})
-	assert.Empty(t, deps["NetworkPolicy/no-spec"])
+	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
+	deps := dependency.BuildDependencies([]*unstructured.Unstructured{np, deploy})
+	assert.Equal(t, []dependency.Edge{{ChildID: "Deployment/web", Reason: "podSelector"}},
+		deps["NetworkPolicy/no-spec"])
 }
 
 // TestPDBMissingSpec verifies PDB with no .spec produces no edges.
@@ -487,7 +490,8 @@ func TestPDBMissingSpec(t *testing.T) {
 			"metadata":   map[string]any{"name": "no-spec"},
 		},
 	}
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb})
+	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
+	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb, deploy})
 	assert.Empty(t, deps["PodDisruptionBudget/no-spec"])
 }
 
