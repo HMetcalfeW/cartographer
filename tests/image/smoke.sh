@@ -117,11 +117,12 @@ else
     fail "the image runs as a numeric user that is not root" "its user is '$user'"
 fi
 
-run --entrypoint ls "$IMAGE" /usr/share/licenses/cartographer
-if [ "$(cat "$WORK/out")" = "$(printf 'LICENSE\nNOTICE')" ]; then
-    pass "the image holds LICENSE and NOTICE"
+licenses=/usr/share/licenses/cartographer
+run --entrypoint cat "$IMAGE" "$licenses/LICENSE" "$licenses/NOTICE"
+if [ "$STATUS" -eq 0 ] && grep -qF "Apache License" "$WORK/out" && grep -qF "Kustomize" "$WORK/out"; then
+    pass "its user can read LICENSE and NOTICE"
 else
-    fail "the image holds LICENSE and NOTICE" "exit code $STATUS, output '$(cat "$WORK/out")'"
+    fail "its user can read LICENSE and NOTICE" "exit code $STATUS"
 fi
 
 run "$IMAGE" version
