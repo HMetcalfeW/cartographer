@@ -9,22 +9,29 @@ import (
 )
 
 // rule says that the string at path names an object of the target kind in the
-// namespace of the referring object. Lists on the path are walked element by
-// element.
+// namespace of the referring object, unless a flag below says otherwise. Lists
+// on the path are walked element by element.
 type rule struct {
 	path   []string
 	target schema.GroupKind
 	reason string
 	// canBeOptional is set where the API has an "optional" field next to the name.
 	canBeOptional bool
+	// withNamespace is set where a "namespace" next to the name is the target's.
+	withNamespace bool
+	// typed is set where the reference says what it refers to: the "kind" and
+	// "apiGroup" next to the name must be the target's.
+	typed bool
 }
 
 var (
 	configMapKind      = schema.GroupKind{Kind: "ConfigMap"}
+	pvKind             = schema.GroupKind{Kind: "PersistentVolume"}
 	pvcKind            = schema.GroupKind{Kind: "PersistentVolumeClaim"}
 	secretKind         = schema.GroupKind{Kind: "Secret"}
 	serviceKind        = schema.GroupKind{Kind: "Service"}
 	serviceAccountKind = schema.GroupKind{Kind: "ServiceAccount"}
+	statefulSetKind    = schema.GroupKind{Group: "apps", Kind: "StatefulSet"}
 	priorityClassKind  = schema.GroupKind{Group: "scheduling.k8s.io", Kind: "PriorityClass"}
 	runtimeClassKind   = schema.GroupKind{Group: "node.k8s.io", Kind: "RuntimeClass"}
 	storageClassKind   = schema.GroupKind{Group: "storage.k8s.io", Kind: "StorageClass"}
@@ -66,6 +73,30 @@ var (
 		{path: []string{"spec", "rules", "http", "paths", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
 		{path: []string{"spec", "tls", "secretName"}, target: secretKind, reason: "tlsSecret"},
 	}
+
+	// kindRules is keyed by group and kind, so that a custom kind which reuses
+	// one of these names gets no edges. The paths start at the object.
+	kindRules = map[schema.GroupKind][]rule{
+		statefulSetKind: {
+			{path: []string{"spec", "serviceName"}, target: serviceKind, reason: "serviceName"},
+			{path: []string{"spec", "volumeClaimTemplates", "spec", "storageClassName"}, target: storageClassKind, reason: "storageClass"},
+		},
+		pvcKind: {
+			{path: []string{"spec", "volumeName"}, target: pvKind, reason: "volumeName"},
+			{path: []string{"spec", "storageClassName"}, target: storageClassKind, reason: "storageClass"},
+			{path: []string{"spec", "dataSource", "name"}, target: pvcKind, reason: "dataSource", typed: true},
+			{path: []string{"spec", "dataSourceRef", "name"}, target: pvcKind, reason: "dataSource", withNamespace: true, typed: true},
+		},
+		pvKind: append([]rule{
+			{path: []string{"spec", "storageClassName"}, target: storageClassKind, reason: "storageClass"},
+			{path: []string{"spec", "claimRef", "name"}, target: pvcKind, reason: "claimRef", withNamespace: true},
+		}, csiSecretRules("nodePublishSecretRef", "nodeStageSecretRef", "controllerPublishSecretRef",
+			"controllerExpandSecretRef", "nodeExpandSecretRef")...),
+		serviceAccountKind: {
+			{path: []string{"imagePullSecrets", "name"}, target: secretKind, reason: "imagePullSecret"},
+			{path: []string{"secrets", "name"}, target: secretKind, reason: "secret"},
+		},
+	}
 )
 
 func containerRules(lists ...string) []rule {
@@ -81,8 +112,19 @@ func containerRules(lists ...string) []rule {
 	return rules
 }
 
+// csiSecretRules covers the Secret references of a PersistentVolume's CSI source.
+func csiSecretRules(fields ...string) []rule {
+	rules := make([]rule, 0, len(fields))
+	for _, field := range fields {
+		rules = append(rules, rule{path: []string{"spec", "csi", field, "name"}, target: secretKind, reason: "csiSecret", withNamespace: true})
+	}
+	return rules
+}
+
 // addReferences links src to everything obj names in a field.
 func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
+	b.applyRules(src, obj.Object, kindRules[obj.GroupVersionKind().GroupKind()])
+
 	switch obj.GetKind() {
 	case "Ingress":
 		b.applyRules(src, obj.Object, ingressRules)
@@ -110,11 +152,27 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 func (b *builder) applyRules(src source, root any, rules []rule) {
 	for _, r := range rules {
 		walk(root, r.path, func(holder map[string]any, name string) {
+			if r.typed && !refersTo(holder, r.target) {
+				return
+			}
+			namespace := src.namespace
+			if r.withNamespace {
+				written, _ := holder["namespace"].(string)
+				namespace = cmp.Or(written, namespace)
+			}
 			optional, _ := holder["optional"].(bool)
-			to := b.resolve(reference{gk: r.target, namespace: src.namespace, name: name})
+			to := b.resolve(reference{gk: r.target, namespace: namespace, name: name})
 			b.link(src.ref, to, Reason{Name: r.reason, Optional: r.canBeOptional && optional})
 		})
 	}
+}
+
+// refersTo reports whether the "kind" and "apiGroup" of a typed reference are
+// those of gk. An absent or empty apiGroup means the core group.
+func refersTo(ref map[string]any, gk schema.GroupKind) bool {
+	kind, _ := ref["kind"].(string)
+	group, _ := ref["apiGroup"].(string)
+	return schema.GroupKind{Group: group, Kind: kind} == gk
 }
 
 // walk calls visit with every non-empty string at path and the map holding it.
