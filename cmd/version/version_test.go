@@ -2,6 +2,7 @@ package version_test
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/cmd"
@@ -10,18 +11,14 @@ import (
 )
 
 func TestVersionCommand(t *testing.T) {
-	root := cmd.RootCmd
-	root.SetArgs([]string{"version"})
+	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
 
-	buf := new(bytes.Buffer)
-	root.SetOut(buf)
-	root.SetErr(buf)
+	code := cmd.Main([]string{"version"}, strings.NewReader(""), stdout, stderr)
+	require.Equal(t, 0, code, stderr.String())
 
-	err := root.Execute()
-	require.NoError(t, err)
-
-	output := buf.String()
+	output := stdout.String()
 	assert.Contains(t, output, "cartographer")
 	assert.Contains(t, output, "commit:")
 	assert.Contains(t, output, "built:")
+	assert.Empty(t, stderr.String())
 }
