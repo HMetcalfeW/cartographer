@@ -90,7 +90,6 @@ func TestInput_Graphs(t *testing.T) {
 	}
 }
 
-// The builder knows no groups, so graph and excluded must agree on them here.
 func TestInput_Graphs_KindWithGroup(t *testing.T) {
 	in := loadInput(t, config{}, twoGroupsYAML, "", "--exclude", "Certificate.cert-manager.io")
 
@@ -105,6 +104,20 @@ func TestInput_Graphs_KindWithGroup(t *testing.T) {
 	assert.Len(t, full.Nodes, 4)
 	assert.Len(t, kept, 3)
 	assert.ElementsMatch(t, kept, nodeIDs(in.graph()))
+}
+
+// A pattern that matches nothing is looked up in the full graph too. Build logs
+// what is malformed, so building that one again would repeat the warning.
+func TestInput_FullGraph_WarnsOnce(t *testing.T) {
+	const malformed = "apiVersion: v1\nkind: Service\nmetadata: {name: bad}\nspec: {selector: {app: [x]}}\n"
+
+	for _, args := range [][]string{{"analyze", "--focus", "nope"}, {"why", "nope"}, {"why", "Service/bad"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			_, _, stderr := run(t, malformed, args...)
+
+			assert.Equal(t, 1, strings.Count(stderr, "Ignoring invalid selector"), stderr)
+		})
+	}
 }
 
 func TestInputOptions_Load(t *testing.T) {

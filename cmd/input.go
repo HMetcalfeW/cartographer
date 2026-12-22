@@ -246,27 +246,31 @@ type input struct {
 	exclude          exclusions
 	rules            []dependency.Rule
 	// scopeFrom holds objects of another input whose CRDs count for this one.
+	// Set it before the graph is built.
 	scopeFrom []*unstructured.Unstructured
+
+	full *dependency.Graph // set by fullGraph
 }
 
 // graph is the dependency graph without what is excluded. Names are matched
 // after references are resolved, so an excluded object does not come back as
 // one that the input lacks.
 func (in *input) graph() *dependency.Graph {
-	g := in.build(in.exclude.kinds)
+	g := in.fullGraph()
 	return g.Without(func(n dependency.Node) bool { return in.excluded(g, n.Ref) })
 }
 
-// fullGraph is the dependency graph of everything that was read.
-func (in *input) fullGraph() *dependency.Graph { return in.build(nil) }
-
-func (in *input) build(excludeKinds []string) *dependency.Graph {
-	return dependency.Build(in.objs, dependency.Options{
-		DefaultNamespace: in.defaultNamespace,
-		ExcludeKinds:     excludeKinds,
-		Rules:            in.rules,
-		ScopeFrom:        in.scopeFrom,
-	})
+// fullGraph is the dependency graph of everything that was read. It is built
+// once, because Build logs a warning for each malformed object.
+func (in *input) fullGraph() *dependency.Graph {
+	if in.full == nil {
+		in.full = dependency.Build(in.objs, dependency.Options{
+			DefaultNamespace: in.defaultNamespace,
+			Rules:            in.rules,
+			ScopeFrom:        in.scopeFrom,
+		})
+	}
+	return in.full
 }
 
 // excluded reports whether graph leaves out r, a node of g.
