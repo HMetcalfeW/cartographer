@@ -4,6 +4,7 @@ package dependency
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 
@@ -90,20 +91,30 @@ type Graph struct {
 	Edges []Edge
 	// objects must be copied to any graph derived from this one.
 	objects map[Ref]*unstructured.Unstructured
+	// roots are the nodes of a neighbourhood, which are drawn with or without
+	// an edge.
+	roots map[Ref]bool
 }
 
 // Object returns the first object in the input that became the node r, or nil
 // if r is not declared. Graphs derived from g answer the same.
 func (g *Graph) Object(r Ref) *unstructured.Unstructured { return g.objects[r] }
 
-// Connected returns the nodes that take part in at least one edge, which are
-// the ones the generators draw.
+// Connected returns the nodes that the generators draw: those that take part
+// in at least one edge, and the roots of a Neighborhood.
 func (g *Graph) Connected() []Node {
-	linked := make(map[Ref]bool, len(g.Nodes))
-	for _, e := range g.Edges {
-		linked[e.From], linked[e.To] = true, true
+	drawn := linked(g.Edges)
+	maps.Copy(drawn, g.roots)
+	return slices.DeleteFunc(slices.Clone(g.Nodes), func(n Node) bool { return !drawn[n.Ref] })
+}
+
+// linked returns the ends of edges.
+func linked(edges []Edge) map[Ref]bool {
+	ends := make(map[Ref]bool, len(edges))
+	for _, e := range edges {
+		ends[e.From], ends[e.To] = true, true
 	}
-	return slices.DeleteFunc(slices.Clone(g.Nodes), func(n Node) bool { return !linked[n.Ref] })
+	return ends
 }
 
 func compareRefs(a, b Ref) int { return strings.Compare(a.ID(), b.ID()) }
