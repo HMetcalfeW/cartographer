@@ -30,11 +30,6 @@ update-deps:
 	@go mod tidy
 	@echo "Finished Updating Dependencies."
 
-add-helm-repos:
-	@echo "Adding necessary Helm repos..."
-	@helm repo add bitnami https://charts.bitnami.com/bitnami
-	@echo "Finished Adding necessary Helm repos."
-
 clean:
 	@rm -rf $(BUILD_DIR)
 	@echo "Cleaned build artifacts."
@@ -43,7 +38,7 @@ lint:
 	@golangci-lint run
 	@echo "Linting complete."
 
-test: add-helm-repos
+test:
 	@echo "Running tests with coverage..."
 	@go test -coverprofile=coverage.out ./...
 	@go tool cover -func=coverage.out

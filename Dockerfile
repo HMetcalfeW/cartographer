@@ -16,8 +16,7 @@ RUN CGO_ENABLED=0 go build \
 
 # Final stage
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk --no-cache add ca-certificates helm
+RUN apk --no-cache add ca-certificates
 RUN mkdir /output
 COPY --from=builder /cartographer /usr/local/bin/cartographer
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+ENTRYPOINT ["cartographer"]
