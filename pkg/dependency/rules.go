@@ -24,7 +24,9 @@ type rule struct {
 	typed bool
 }
 
-const admissionGroup = "admissionregistration.k8s.io"
+const (
+	admissionGroup = "admissionregistration.k8s.io"
+)
 
 var (
 	configMapKind        = schema.GroupKind{Kind: "ConfigMap"}
