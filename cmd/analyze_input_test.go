@@ -257,16 +257,19 @@ func TestAnalyzeCommand_ExcludeKindWithGroup(t *testing.T) {
 		present: []string{"Certificate.example.com/internal", "Secret/internal-cert"},
 		absent:  []string{"cert-manager.io", "web-tls"},
 	}
+	// Mermaid writes a group only when the drawing has the kind from two.
+	oneGroupDrawn := resources{present: []string{"internal", "Secret/internal-cert"}, absent: oneGroup.absent}
 	everyGroup := resources{absent: []string{"Certificate", "web-tls"}}
 
 	tests := []struct {
 		name  string
 		entry string
-		want  resources
+		ids   resources
+		drawn resources
 	}{
-		{name: "with its group", entry: "Certificate.cert-manager.io", want: oneGroup},
-		{name: "any case", entry: "certificate.Cert-Manager.io", want: oneGroup},
-		{name: "kind alone", entry: "Certificate", want: everyGroup},
+		{name: "with its group", entry: "Certificate.cert-manager.io", ids: oneGroup, drawn: oneGroupDrawn},
+		{name: "any case", entry: "certificate.Cert-Manager.io", ids: oneGroup, drawn: oneGroupDrawn},
+		{name: "kind alone", entry: "Certificate", ids: everyGroup, drawn: everyGroup},
 	}
 
 	for _, tt := range tests {
@@ -276,7 +279,7 @@ func TestAnalyzeCommand_ExcludeKindWithGroup(t *testing.T) {
 		}
 		for source, args := range sources {
 			t.Run(source+" "+tt.name, func(t *testing.T) {
-				assertEveryFormat(t, twoGroupsYAML, tt.want, tt.want, args...)
+				assertEveryFormat(t, twoGroupsYAML, tt.ids, tt.drawn, args...)
 			})
 		}
 	}
