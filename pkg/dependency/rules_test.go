@@ -1330,3 +1330,37 @@ func TestRules_MeshRouteEveryFormat(t *testing.T) {
 	assertInEveryFormat(t, g, "HTTPRoute/mesh-route", "Service/mesh-svc")
 	assertInNoFormat(t, g, "Gateway/")
 }
+
+func TestPodSpec(t *testing.T) {
+	const spec = "{containers: [{name: c}]}"
+	want := map[string]any{"containers": []any{map[string]any{"name": "c"}}}
+	template := "spec: {template: {spec: " + spec + "}}"
+	tests := []struct {
+		name, kind, body string
+		want             any
+		err              string
+	}{
+		{name: "a Pod", kind: "Pod", body: "spec: " + spec, want: want},
+		{name: "a Deployment", kind: "Deployment", body: template, want: want},
+		{name: "a CronJob", kind: "CronJob", body: "spec: {jobTemplate: {" + template + "}}", want: want},
+		{name: "a kind without one", kind: "ConfigMap", body: "spec: " + spec},
+		{name: "no spec", kind: "Deployment", body: "spec: {}"},
+		{name: "a spec out of reach", kind: "Deployment", body: "spec: {template: hunter2}",
+			err: ".spec.template is a single value, expected a mapping"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obj := parseOne(t, "apiVersion: v1\nkind: "+tt.kind+"\nmetadata: {name: x}\n"+tt.body+"\n")
+
+			got, err := dependency.PodSpec(obj)
+
+			if tt.err != "" {
+				require.EqualError(t, err, tt.err)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

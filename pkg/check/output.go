@@ -22,6 +22,11 @@ type document struct {
 func (r Report) Text() string {
 	var b strings.Builder
 	for _, f := range r.Findings {
+		if f.Reason == reasonUnpinnedImage {
+			fmt.Fprintf(&b, "WARN %s -> %s: image has no fixed tag or digest\n",
+				dependency.PrintableText(f.From), dependency.PrintableText(f.To))
+			continue
+		}
 		fmt.Fprintf(&b, "ERROR %s -> %s (%s): not in input\n",
 			dependency.PrintableText(f.From), dependency.PrintableText(f.To), dependency.PrintableText(f.Reason))
 	}
@@ -33,9 +38,13 @@ func (r Report) Text() string {
 
 func (r Report) summary() string {
 	var parts []string
+	images := r.imageFindings()
 	// With skips, "0 broken references" says that the run passed.
 	if len(r.Findings) > 0 || len(r.Skipped) > 0 {
-		parts = append(parts, counted(len(r.Findings), "broken reference", "broken references"))
+		parts = append(parts, counted(len(r.Findings)-images, "broken reference", "broken references"))
+	}
+	if images > 0 {
+		parts = append(parts, counted(images, "unpinned image", "unpinned images"))
 	}
 	if len(r.Skipped) > 0 {
 		parts = append(parts, fmt.Sprintf("%d skipped (%s)", len(r.Skipped), r.skipCounts()))
@@ -44,6 +53,16 @@ func (r Report) summary() string {
 		parts = append(parts, counted(r.Stale, "baseline entry no longer applies", "baseline entries no longer apply"))
 	}
 	return strings.Join(parts, "; ")
+}
+
+func (r Report) imageFindings() int {
+	n := 0
+	for _, f := range r.Findings {
+		if f.Reason == reasonUnpinnedImage {
+			n++
+		}
+	}
+	return n
 }
 
 func (r Report) skipCounts() string {

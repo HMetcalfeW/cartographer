@@ -222,19 +222,29 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 		b.addBinding(src, obj)
 	}
 
-	path, ok := podSpecPaths[obj.GetKind()]
-	if !ok {
-		return
-	}
-	spec, _, err := unstructured.NestedFieldNoCopy(obj.Object, path...)
+	spec, err := PodSpec(obj)
 	if err != nil {
 		log.WithFields(log.Fields{
 			"func": "addReferences",
 			"id":   src.ref.ID(),
-		}).WithError(shapeError(obj.Object, path...)).Warn("Error retrieving podSpec")
+		}).WithError(err).Warn("Error retrieving podSpec")
 		return
 	}
 	b.applyRules(src, spec, podSpecRules)
+}
+
+// PodSpec returns what obj holds where its kind keeps a pod spec, and nil if
+// there is nothing there or the kind has none. The error quotes no value.
+func PodSpec(obj *unstructured.Unstructured) (any, error) {
+	path, ok := podSpecPaths[obj.GetKind()]
+	if !ok {
+		return nil, nil
+	}
+	spec, _, err := unstructured.NestedFieldNoCopy(obj.Object, path...)
+	if err != nil {
+		return nil, shapeError(obj.Object, path...)
+	}
+	return spec, nil
 }
 
 func (b *builder) applyRules(src source, root any, rules []rule) {

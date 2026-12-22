@@ -26,13 +26,12 @@ type builder struct {
 	excluded         map[string]bool
 	// declared holds the objects in the input. The value is true when no
 	// declaration of the object wrote its namespace.
-	declared map[Ref]bool
-	// firsts holds the first object of each declared Ref, in input order.
-	firsts    []declaration
-	generated map[string]int    // objects seen per generateName prefix
-	byName    map[nameKey][]Ref // declared, whatever the API group and namespace
-	targets   []selectorTarget
-	edges     map[edgeKey][]Reason
+	declared     map[Ref]bool
+	declarations []declaration     // in input order
+	generated    map[string]int    // objects seen per generateName prefix
+	byName       map[nameKey][]Ref // declared, whatever the API group and namespace
+	targets      []selectorTarget
+	edges        map[edgeKey][]Reason
 }
 
 type declaration struct {
@@ -106,6 +105,8 @@ func (b *builder) declare(obj *unstructured.Unstructured) source {
 		}
 	}
 
+	b.declarations = append(b.declarations, declaration{r, obj})
+
 	src := source{ref: r}
 	if r.Namespace != "" {
 		src.namespace = obj.GetNamespace()
@@ -114,7 +115,6 @@ func (b *builder) declare(obj *unstructured.Unstructured) source {
 
 	previous, seen := b.declared[r]
 	if !seen {
-		b.firsts = append(b.firsts, declaration{r, obj})
 		key := nameKey{r.Kind, r.Name}
 		b.byName[key] = append(b.byName[key], r)
 	}
@@ -177,15 +177,14 @@ func (b *builder) graph() *Graph {
 	return g
 }
 
-// objectsByNode maps each declared node to the first object in the input that
-// became it. one is the result of onePerID.
-func (b *builder) objectsByNode(one map[Ref]Ref) map[Ref]*unstructured.Unstructured {
-	objects := make(map[Ref]*unstructured.Unstructured, len(b.firsts))
-	for _, d := range b.firsts {
+// objectsByNode maps each declared node to the objects that became it, in input
+// order. one is the result of onePerID.
+func (b *builder) objectsByNode(one map[Ref]Ref) map[Ref][]*unstructured.Unstructured {
+	objects := make(map[Ref][]*unstructured.Unstructured, len(b.declared))
+	for _, d := range b.declarations {
 		// Excluded objects are not in one.
-		node, ok := one[d.ref]
-		if _, taken := objects[node]; ok && !taken {
-			objects[node] = d.obj
+		if node, ok := one[d.ref]; ok {
+			objects[node] = append(objects[node], d.obj)
 		}
 	}
 	return objects
