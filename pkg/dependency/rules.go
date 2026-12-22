@@ -8,17 +8,32 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// rule says that the string at path names an object of a core kind in the
+// rule says that the string at path names an object of the target kind in the
 // namespace of the referring object. Lists on the path are walked element by
 // element.
 type rule struct {
 	path   []string
-	kind   string
+	target schema.GroupKind
 	reason string
 	// canBeOptional is set where the API has an "optional" field next to the name.
 	canBeOptional bool
 }
 
+var (
+	configMapKind      = schema.GroupKind{Kind: "ConfigMap"}
+	pvcKind            = schema.GroupKind{Kind: "PersistentVolumeClaim"}
+	secretKind         = schema.GroupKind{Kind: "Secret"}
+	serviceKind        = schema.GroupKind{Kind: "Service"}
+	serviceAccountKind = schema.GroupKind{Kind: "ServiceAccount"}
+	priorityClassKind  = schema.GroupKind{Group: "scheduling.k8s.io", Kind: "PriorityClass"}
+	runtimeClassKind   = schema.GroupKind{Group: "node.k8s.io", Kind: "RuntimeClass"}
+	storageClassKind   = schema.GroupKind{Group: "storage.k8s.io", Kind: "StorageClass"}
+)
+
+// Field paths below are derived in part from Kustomize,
+// api/internal/konfig/builtinpluginconsts/namereference.go.
+// Copyright 2019 The Kubernetes Authors.
+// SPDX-License-Identifier: Apache-2.0
 var (
 	// podSpecPaths is keyed by kind alone, because other API groups reuse the
 	// workload kinds with a real pod template (OpenKruise StatefulSet).
@@ -33,17 +48,23 @@ var (
 	}
 
 	podSpecRules = append([]rule{
-		{path: []string{"volumes", "secret", "secretName"}, kind: "Secret", reason: "volume", canBeOptional: true},
-		{path: []string{"volumes", "configMap", "name"}, kind: "ConfigMap", reason: "volume", canBeOptional: true},
-		{path: []string{"volumes", "persistentVolumeClaim", "claimName"}, kind: "PersistentVolumeClaim", reason: "volume"},
-		{path: []string{"serviceAccountName"}, kind: "ServiceAccount", reason: "serviceAccount"},
-		{path: []string{"imagePullSecrets", "name"}, kind: "Secret", reason: "imagePullSecret"},
+		{path: []string{"volumes", "secret", "secretName"}, target: secretKind, reason: "volume", canBeOptional: true},
+		{path: []string{"volumes", "configMap", "name"}, target: configMapKind, reason: "volume", canBeOptional: true},
+		{path: []string{"volumes", "persistentVolumeClaim", "claimName"}, target: pvcKind, reason: "volume"},
+		{path: []string{"volumes", "projected", "sources", "secret", "name"}, target: secretKind, reason: "volume", canBeOptional: true},
+		{path: []string{"volumes", "projected", "sources", "configMap", "name"}, target: configMapKind, reason: "volume", canBeOptional: true},
+		{path: []string{"volumes", "csi", "nodePublishSecretRef", "name"}, target: secretKind, reason: "volume"},
+		{path: []string{"volumes", "ephemeral", "volumeClaimTemplate", "spec", "storageClassName"}, target: storageClassKind, reason: "storageClass"},
+		{path: []string{"serviceAccountName"}, target: serviceAccountKind, reason: "serviceAccount"},
+		{path: []string{"imagePullSecrets", "name"}, target: secretKind, reason: "imagePullSecret"},
+		{path: []string{"priorityClassName"}, target: priorityClassKind, reason: "priorityClass"},
+		{path: []string{"runtimeClassName"}, target: runtimeClassKind, reason: "runtimeClass"},
 	}, containerRules("containers", "initContainers", "ephemeralContainers")...)
 
 	ingressRules = []rule{
-		{path: []string{"spec", "rules", "http", "paths", "backend", "service", "name"}, kind: "Service", reason: "ingressBackend"},
-		{path: []string{"spec", "rules", "http", "paths", "backend", "serviceName"}, kind: "Service", reason: "ingressBackend"},
-		{path: []string{"spec", "tls", "secretName"}, kind: "Secret", reason: "tlsSecret"},
+		{path: []string{"spec", "rules", "http", "paths", "backend", "service", "name"}, target: serviceKind, reason: "ingressBackend"},
+		{path: []string{"spec", "rules", "http", "paths", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
+		{path: []string{"spec", "tls", "secretName"}, target: secretKind, reason: "tlsSecret"},
 	}
 )
 
@@ -51,10 +72,10 @@ func containerRules(lists ...string) []rule {
 	var rules []rule
 	for _, list := range lists {
 		rules = append(rules,
-			rule{path: []string{list, "env", "valueFrom", "secretKeyRef", "name"}, kind: "Secret", reason: "env", canBeOptional: true},
-			rule{path: []string{list, "env", "valueFrom", "configMapKeyRef", "name"}, kind: "ConfigMap", reason: "env", canBeOptional: true},
-			rule{path: []string{list, "envFrom", "secretRef", "name"}, kind: "Secret", reason: "envFrom", canBeOptional: true},
-			rule{path: []string{list, "envFrom", "configMapRef", "name"}, kind: "ConfigMap", reason: "envFrom", canBeOptional: true},
+			rule{path: []string{list, "env", "valueFrom", "secretKeyRef", "name"}, target: secretKind, reason: "env", canBeOptional: true},
+			rule{path: []string{list, "env", "valueFrom", "configMapKeyRef", "name"}, target: configMapKind, reason: "env", canBeOptional: true},
+			rule{path: []string{list, "envFrom", "secretRef", "name"}, target: secretKind, reason: "envFrom", canBeOptional: true},
+			rule{path: []string{list, "envFrom", "configMapRef", "name"}, target: configMapKind, reason: "envFrom", canBeOptional: true},
 		)
 	}
 	return rules
@@ -90,7 +111,7 @@ func (b *builder) applyRules(src source, root any, rules []rule) {
 	for _, r := range rules {
 		walk(root, r.path, func(holder map[string]any, name string) {
 			optional, _ := holder["optional"].(bool)
-			to := b.resolve(reference{gk: schema.GroupKind{Kind: r.kind}, namespace: src.namespace, name: name})
+			to := b.resolve(reference{gk: r.target, namespace: src.namespace, name: name})
 			b.link(src.ref, to, Reason{Name: r.reason, Optional: r.canBeOptional && optional})
 		})
 	}
@@ -180,7 +201,7 @@ func (b *builder) addBinding(src source, binding *unstructured.Unstructured) {
 		}
 		namespace, _ := subject["namespace"].(string)
 		to := b.resolve(reference{
-			gk:         schema.GroupKind{Kind: "ServiceAccount"},
+			gk:         serviceAccountKind,
 			namespace:  cmp.Or(namespace, src.namespace),
 			name:       name,
 			looseGroup: true,

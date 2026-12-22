@@ -195,7 +195,7 @@ Cartographer detects dependencies across the following Kubernetes resource types
 
 | Resource | Dependencies Detected |
 |---|---|
-| Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod, ReplicaSet | Secrets, ConfigMaps, PVCs, ServiceAccounts, imagePullSecrets (via pod spec) |
+| Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod, ReplicaSet | Secrets, ConfigMaps (including projected volume sources), PVCs, ServiceAccounts, imagePullSecrets, CSI node publish Secrets, StorageClasses (ephemeral volume claim templates), PriorityClasses, RuntimeClasses (via pod spec) |
 | Service | Pod/controller targets (via label selector) |
 | Ingress | Backend Services, TLS Secrets |
 | NetworkPolicy | Pod/controller targets (via podSelector with matchLabels + matchExpressions) |
