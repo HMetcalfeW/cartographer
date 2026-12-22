@@ -1,364 +1,495 @@
-![cart-gopher logo](assets/CartographerMain.png)
+<img src="assets/CartographerMain.png" alt="cart-gopher logo" width="180">
 
 # Cartographer
 
-Cartographer is a lightweight CLI tool written in Go that analyzes and visualizes relationships between Kubernetes resources. It ingests Kubernetes manifests—from YAML files, `helm template` output, or a live cluster—and produces dependency graphs in multiple formats (DOT, Mermaid, JSON, PNG, SVG) to help you understand and document your application's architecture.
+[![CI](https://github.com/HMetcalfeW/cartographer/actions/workflows/ci.yml/badge.svg)](https://github.com/HMetcalfeW/cartographer/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/HMetcalfeW/cartographer)](https://github.com/HMetcalfeW/cartographer/releases/latest)
+[![License](https://img.shields.io/github/license/HMetcalfeW/cartographer)](LICENSE)
 
-## Features
+Cartographer reads Kubernetes manifests and shows which objects refer to which, and which of those objects are missing.
 
-- **Kubernetes Manifest Ingestion**  
-  - Parse multi-document YAML files and convert them into structured Kubernetes objects for analysis.
-  - Support for ephemeral containers, environment variable references, volume references (Secrets, ConfigMaps, PVCs), and more.
+This page describes the next release. Homebrew and `go install` still give v0.6.0, which has other flags: [README for v0.6.0](https://github.com/HMetcalfeW/cartographer/blob/v0.6.0/README.md).
 
-- **Helm Charts**
-  - Analyze any chart by piping `helm template` output to `--input /dev/stdin`.
+This picture is made by `cartographer analyze examples/shop.yaml -o mermaid`. The ConfigMap with the dashed border is missing: a CronJob mounts it, and no file declares it.
 
-- **Live Cluster Mode**
-  - Connect to a running Kubernetes cluster via kubeconfig and analyze deployed resources directly from the API server.
-  - `--cluster` flag with optional `-A` / `--all-namespaces` for cross-namespace analysis.
-  - Cluster settings (`kubeconfig`, `context`) configurable via `.cartographer.yaml`.
+```mermaid
+flowchart LR
+    n1["ConfigMap<br/>api-config"]
+    n2["ConfigMap<br/>backup-script"]
+    n3["CronJob<br/>backup"]
+    n4["Deployment<br/>api"]
+    n5["Ingress<br/>shop"]
+    n6["Secret<br/>db-creds"]
+    n7["Service<br/>api"]
+    n3 --> n2
+    n3 --> n6
+    n4 --> n1
+    n4 --> n6
+    n5 --> n7
+    n7 -.-> n4
 
-- **Dependency Analysis with Edge Reasons**  
-  - Detect references such as:
-    - **Owner References** (e.g., Deployment owned by a HelmRelease).
-    - **Pod Spec References** (Secrets, ConfigMaps, PVCs, ServiceAccounts, imagePullSecrets).
-    - **Label Selectors** (Service → Pod, NetworkPolicy → Pod, PodDisruptionBudget → Pod), including full `matchExpressions` support (In, NotIn, Exists, DoesNotExist).
-    - **Ingress** routes (Ingress → Service → TLS Secret).
-    - **HPA** scale targets (HPA → Deployment).
-  - Each edge records a **reason** (e.g., `ownerRef`, `envFrom`, `selector`) to clarify how resources are connected.
-
-- **Multiple Output Formats**
-  - DOT, Mermaid, JSON, PNG, and SVG output formats.
-  - Mermaid renders natively in GitHub READMEs, Notion, and Confluence.
-  - PNG and SVG render directly via built-in GraphViz integration.
-  - JSON output for integration with other tools and CI pipelines.
-  - Diagrams draw one line per pair of resources, styled by the kind of link: solid for a reference, dashed for a selector, dotted for an owner (a thick arrow in Mermaid). SVG shows the reasons on hover.
-
-- **Color-Coded Resource Categories**
-  - Nodes are color-coded by semantic category: Workloads, Networking, Config & Storage, RBAC, Autoscaling & Policy. A resource that is not in the input has a dashed border and no color.
-  - DOT/PNG/SVG output includes a legend table for easy reference.
-  - Mermaid output uses `classDef` styling for category colors.
-  - JSON output includes a `group` field on each node for programmatic filtering.
-
-- **Config-Driven Filtering**
-  - Exclude resources by kind or name via `.cartographer.yaml` — no extra CLI flags needed.
-  - Applies to all input modes (YAML and cluster).
-  - Case-insensitive kind matching (e.g., `configmap` matches `ConfigMap`).
-
-- **Cobra CLI**
-  - Built with [Cobra](https://github.com/spf13/cobra) for intuitive subcommands and flags.
-
-- **Containerized Deployment**
-  - Dockerfile for building and running Cartographer in a containerized environment.
-  - Make targets for multi-platform builds (e.g., Linux, Mac ARM).
-
-## Installation
-
-### Prerequisites
-
-- **Go 1.27+** (modules enabled)
-- **Helm** (optional, to render charts with `helm template`)
-- **Docker** (optional, for containerized builds)
-- **Graphviz** (optional, required for `--output-format png` and `svg`. Install via `brew install graphviz` on macOS)
-
-### Clone the Repository
-
-```bash
-git clone https://github.com/HMetcalfeW/cartographer.git
-cd cartographer
+    classDef workloads fill:#DAEEF3,stroke:#333
+    classDef networking fill:#E2EFDA,stroke:#333
+    classDef config fill:#FFF2CC,stroke:#333
+    classDef missing fill:none,stroke:#333,stroke-dasharray:5 5
+    class n3,n4 workloads
+    class n5,n7 networking
+    class n1,n6 config
+    class n2 missing
 ```
 
-### Install Dependencies
-Cartographer uses Go modules. From the repository root:
+## Install
 
 ```bash
-make deps
+brew install --cask HMetcalfeW/tap/cartographer
 ```
-This fetches all necessary dependencies, including:
-
-Cobra for the CLI
-Kubernetes API packages for unstructured manifest parsing
-
-### Update Dependencies
-Cartographer uses Go modules. From the repository root:
 
 ```bash
-make update-deps
+go install github.com/HMetcalfeW/cartographer@latest
 ```
-This fetches updates all dependencies to the latest version
 
-### Usage
-Cartographer offers a flexible CLI with an analyze subcommand that reads Kubernetes manifests from a file or a live cluster and processes them for dependencies. Here are a few examples:
+You can also download a binary from the [releases page](https://github.com/HMetcalfeW/cartographer/releases). PNG and SVG output need [Graphviz](https://graphviz.org/download/) (`brew install graphviz`).
 
-#### Key Flags
-
-- `--input`: Path to a Kubernetes YAML file, or `/dev/stdin` to read a pipe.
-- `--cluster`: Analyze resources from a live Kubernetes cluster.
-- `-A, --all-namespaces`: Fetch resources from all namespaces (requires `--cluster`).
-- `--namespace`: Namespace to query with `--cluster`; with `--input`, the namespace of objects that name none (`default` if not set).
-- `--output-format`: Output format — `dot` (default), `mermaid`, `json`, `png`, `svg`.
-- `--output-file`: Output file path. Required for `png` and `svg` formats.
-- `--config`: (Optional) Path to a configuration file for advanced settings.
-- `-q, --quiet`: Print errors only.
-- `-v, --verbose`: Print debug messages. Cannot be used with `--quiet`.
-
-> **Note:** `--input` and `--cluster` are mutually exclusive — specify exactly one.
-
-#### Version
-```bash
-cartographer version
-```
-Prints the version, commit hash, and build date.
-
-#### 1. Analyze Kubernetes Manifests from YAML
+**Container image.** `ghcr.io/hmetcalfew/cartographer` is published from the next release on. It has Graphviz and no Helm. Its working directory is `/work`, and it does not run as root. Use `-i` to pipe manifests in, and mount a folder to read or write files:
 
 ```bash
-cartographer analyze --input /path/to/manifest.yaml --output-format dot --output-file test.dot
+docker run --rm -i ghcr.io/hmetcalfew/cartographer analyze - -o png --out - < examples/shop.yaml > shop.png
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/hmetcalfew/cartographer analyze examples/shop.yaml --out shop.svg
 ```
-Cartographer reads the YAML, parses each document into Kubernetes unstructured objects. 
 
-#### 2. Analyze a Local Helm Chart
+On Linux, `--user` is needed to write into a mounted folder, or to read a kubeconfig that only you can read.
 
-Render the chart with `helm template` and pipe the result to Cartographer. The release name, values, chart version and release namespace are `helm template` arguments.
+## Quick start
+
+### Draw a Helm chart
 
 ```bash
-helm template my-release /path/to/chart --values values.yaml \
-  | cartographer analyze --input /dev/stdin --output-format dot --output-file test.dot
+helm template ./chart | cartographer analyze -
+helm template ./chart | cartographer analyze - --out chart.svg
 ```
 
-If the chart's dependencies are not downloaded yet, run `helm dependency build /path/to/chart` first, then the command above. In scripts, use `set -o pipefail` so that a failed render fails the whole pipeline.
+The first command prints a tree. The second writes a picture. If the chart has dependencies that are not downloaded, run `helm dependency build ./chart` first.
 
-#### 3. Analyze a Chart from a Helm Repository
-
-`--repo` fetches the chart without adding the repository to your Helm configuration.
+### Check for broken references in CI
 
 ```bash
-helm template my-release postgresql --repo https://charts.bitnami.com/bitnami --version 16.4.8 --values values.yaml \
-  | cartographer analyze --input /dev/stdin --output-format dot --output-file test.dot
+set -o pipefail
+helm template ./chart | cartographer check -
 ```
 
-#### 4. Analyze a Chart from an OCI Registry
+The exit code is 0 when nothing is found, 1 when something is missing, and 2 on an error. `set -o pipefail` makes the step fail when `helm` fails.
+
+Where you cannot use a pipe, write the chart to a file first, then run `cartographer check rendered.yaml`.
+
+### Show what a pull request changes
+
+This GitHub workflow compares the manifests in `k8s/` before and after a pull request, and keeps one comment up to date:
+
+```yaml
+name: dependency diff
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  diff:
+    # A pull request from a fork has a read-only token, so it gets no comment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: old
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: new
+          persist-credentials: false
+      - name: Compare the manifests
+        run: |
+          docker run --rm -v "$PWD:/work" ghcr.io/hmetcalfew/cartographer \
+            diff old/k8s new/k8s -o markdown > comment.md || [ $? -eq 1 ]
+      - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
+        with:
+          header: cartographer
+          path: comment.md
+```
+
+For a Helm chart, add a step that renders the old and the new chart to two files, and compare the files.
+
+## Commands
+
+The examples use the files in [`examples/`](examples). Run them from a clone of this repository.
+
+### analyze: see the references
 
 ```bash
-helm template my-db oci://registry-1.docker.io/bitnamicharts/postgresql --version 16.4.8 \
-  | cartographer analyze --input /dev/stdin --output-format dot --output-file test.dot
+cartographer analyze examples/shop.yaml
 ```
 
-#### 5. Analyze a Live Kubernetes Cluster
+```text
+shop.yaml (namespace shop) · 6 resources · 6 links
+
+CronJob/backup
+├─ ConfigMap/backup-script (not in input)  volume
+└─ Secret/db-creds                         env
+Ingress/shop
+└─ Service/api                             ingressBackend
+   └─ Deployment/api                       selector
+      ├─ ConfigMap/api-config              envFrom
+      └─ Secret/db-creds (*)               env
+
+(*) shown above
+```
+
+Each object is listed under the object that refers to it. The last column is the reason. A `?` after the reason means that the manifest marks the reference as optional.
+
+On large input, `--focus Deployment/api` shows that object, what it needs and what needs it, one link away. `--depth 2` follows two links. A pattern is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use `*`.
+
+### check: find missing objects
 
 ```bash
-cartographer analyze --cluster --namespace default --output-format json
+cartographer check examples/shop.yaml --images
 ```
 
-#### 6. Analyze All Namespaces in a Live Cluster
-
-```bash
-cartographer analyze --cluster -A --output-format dot --output-file cluster.dot
+```text
+ERROR shop/CronJob/backup -> shop/ConfigMap/backup-script (volume): not in input
+WARN shop/CronJob/backup -> postgres:latest: image has no fixed tag or digest
+1 broken reference; 1 unpinned image
 ```
 
-### Output Format Examples
+The exit code here is 1. When nothing is found and nothing is skipped, `check` prints nothing.
 
-#### Render a PNG directly (requires GraphViz)
-```bash
-helm template my-db oci://registry-1.docker.io/bitnamicharts/postgresql --version 16.4.8 \
-  | cartographer analyze --input /dev/stdin --output-format png --output-file postgresql.png
-```
+`--images` also reports images that have no digest and either no tag or the tag `latest`. It reads containers and init containers of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. It does not read custom kinds such as Rollout. By default, Pods and ReplicaSets that belong to another object are left out.
 
-#### Generate Mermaid (renders in GitHub READMEs, Notion, Confluence)
-```bash
-cartographer analyze --input manifest.yaml --output-format mermaid
-```
+`check` skips a missing object, and counts it in the summary, when:
 
-#### Generate JSON (pipe to jq or integrate with other tools)
-```bash
-cartographer analyze --input manifest.yaml --output-format json | jq '.edges[] | select(.reason == "envFrom")'
-```
-
-#### Generate SVG
-```bash
-helm template my-release postgresql --repo https://charts.bitnami.com/bitnami --version 16.4.8 \
-  | cartographer analyze --input /dev/stdin --output-format svg --output-file postgresql.svg
-```
-
-#### Generate DOT and render manually with GraphViz
-```bash
-helm template metallb oci://registry-1.docker.io/bitnamicharts/metallb \
-  | cartographer analyze --input /dev/stdin --output-format dot --output-file bitnami-metallb.dot
-dot -Tpng bitnami-metallb.dot -o bitnami-metallb.png
-```
-
-#### DOT File Visualized with GraphViz
-![cart-gopher logo](assets/bitnami-metallb.png)
-
-## Supported Resource Types
-
-Cartographer detects dependencies across the following Kubernetes resource types:
-
-| Resource | Dependencies Detected |
+| Skip name | When |
 |---|---|
-| Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod, ReplicaSet | Secrets, ConfigMaps (including projected volume sources), PVCs, ServiceAccounts, imagePullSecrets, CSI node publish Secrets, StorageClasses (ephemeral volume claim templates), PriorityClasses, RuntimeClasses (via pod spec) |
-| StatefulSet (`apps`) | Also the governing Service (via serviceName) and the StorageClasses of its volume claim templates |
-| PersistentVolumeClaim | PersistentVolume (via volumeName), StorageClass, source claim (via dataSource and dataSourceRef) |
-| PersistentVolume | StorageClass, PersistentVolumeClaim (via claimRef), CSI Secrets |
-| ServiceAccount | imagePullSecrets, Secrets (via secrets) |
-| Service | Pod/controller targets (via label selector) |
-| Ingress | Backend Services, TLS Secrets |
-| Ingress (`networking.k8s.io`) | Also the default backend Service, the IngressClass (via ingressClassName) and resource backends (via backend.resource) |
-| Ingress (`extensions`) | Also the default backend Service (via spec.backend) |
-| IngressClass | Its parameters object (via parameters) |
-| Gateway (`gateway.networking.k8s.io`) | GatewayClass (via gatewayClassName), certificate Secrets (via listeners' certificateRefs), infrastructure parametersRef |
-| HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute | Parent Gateways, ListenerSets or mesh Services (via parentRefs), backend Services (via backendRefs) |
-| ListenerSet | Parent Gateway (via parentRef), certificate Secrets (via listeners' certificateRefs) |
-| GatewayClass | Its parameters object (via parametersRef) |
-| ValidatingWebhookConfiguration, MutatingWebhookConfiguration | Webhook Services (via clientConfig.service) |
-| APIService | Backing Service (via spec.service) |
-| CustomResourceDefinition | Conversion webhook Service |
-| ValidatingAdmissionPolicyBinding, MutatingAdmissionPolicyBinding | ValidatingAdmissionPolicy or MutatingAdmissionPolicy (via policyName) |
-| NetworkPolicy | Pod/controller targets (via podSelector with matchLabels + matchExpressions) |
-| PodDisruptionBudget | Pod/controller targets (via selector with matchLabels + matchExpressions) |
-| HorizontalPodAutoscaler | Scale target (via scaleTargetRef), the object of an Object metric (via describedObject) |
-| VerticalPodAutoscaler | Target (via targetRef) |
-| RoleBinding, ClusterRoleBinding | Role/ClusterRole (via roleRef), ServiceAccounts (via subjects) |
-| Any resource | Owner references (ownerRef) |
+| `excluded` | the object, or the one that refers to it, is excluded |
+| `optional` | the reference is optional, or it is the `claimRef` of a PersistentVolume |
+| `unread` | `--cluster` did not read that kind |
+| `external` | it is cluster-scoped and the input has no object of that kind, or the input has nothing in its namespace. A typo in a namespace is skipped too |
+| `assumed` | a cluster normally has it (such as the `default` ServiceAccount or the `cluster-admin` ClusterRole), or `--assume-exists` names it |
+| `annotated` | the referring object has the annotation below |
+| `baselined` | the `--baseline` report lists it |
 
-## Output Formats
+**Annotation.** Put it on the object that has the reference (for a Deployment, on the Deployment, not on its pod template). Each entry is `PATTERN: reason`. Separate entries with `;`. The reason is required.
 
-| Format | Flag | Output | Notes |
-|---|---|---|---|
-| DOT | `--output-format dot` | stdout or file | Default. Use with GraphViz or other DOT renderers |
-| Mermaid | `--output-format mermaid` | stdout or file | Renders natively in GitHub, Notion, Confluence |
-| JSON | `--output-format json` | stdout or file | Structured graph with `nodes` and `edges` arrays |
-| PNG | `--output-format png` | file only | Requires GraphViz installed |
-| SVG | `--output-format svg` | file only | Requires GraphViz installed |
+```yaml
+metadata:
+  annotations:
+    cartographer/ignore-missing: "Secret/api-tls: made by cert-manager"
+```
 
-DOT, Mermaid, and JSON include only resources that take part in at least one edge; JSON `nodes` and `edges` are always arrays (empty `[]` when there is nothing to show).
+**Objects made by something else.** An operator or a script may create an object that no manifest declares. Name it with a pattern:
 
-### Resource IDs
+```bash
+cartographer check examples/shop.yaml --assume-exists 'shop/ConfigMap/backup-*'
+```
 
-| Resource | ID | Example |
+```text
+0 broken references; 1 skipped (1 assumed)
+```
+
+**Baseline.** To accept what is missing today and fail only on new findings, save a report once and pass it later:
+
+```bash
+cartographer check examples/shop.yaml -o json --out baseline.json
+cartographer check examples/shop.yaml --baseline baseline.json
+```
+
+```text
+0 broken references; 1 skipped (1 baselined)
+```
+
+The first command exits 1 because it has a finding. The second exits 0. The summary also says how many baseline entries no longer apply.
+
+### why: what depends on an object
+
+```bash
+cartographer why Secret/db-creds --file examples/shop.yaml
+```
+
+```text
+Secret/db-creds
+├─ CronJob/backup      env
+└─ Deployment/api      env
+   └─ Service/api      selector
+      └─ Ingress/shop  ingressBackend
+```
+
+Without `--file`, `why` reads stdin. `cartographer why Secret/db-creds Ingress/shop --file examples/shop.yaml` prints the shortest chain from the second object to the first. The exit code is 1 when there is no such chain.
+
+### diff: compare two inputs
+
+```bash
+cartographer diff examples/shop.yaml examples/shop-next.yaml
+```
+
+```text
++ link shop/Deployment/api -> shop/ConfigMap/api-settings (envFrom)
+- link shop/Deployment/api -> shop/ConfigMap/api-config (envFrom)
+2 links changed
+```
+
+`diff` compares objects and references, not the rest of a manifest. Each input is a file or a folder, and one of them may be `-`. `-o markdown` writes a pull request comment. The exit code is 0 when nothing changed, 1 when something did, and 2 on an error.
+
+### version and completion
+
+`cartographer version` prints the version, commit and build date. A binary from `go install` prints `dev` and `unknown`.
+
+`cartographer completion` writes a completion script for bash, zsh, fish or PowerShell. To load it in the current bash session:
+
+```bash
+source <(cartographer completion bash)
+```
+
+`cartographer completion bash --help` (or `zsh`, `fish`, `powershell`) says how to load it in every session.
+
+## Reference
+
+### Flags
+
+| Flag | Commands | What it does |
 |---|---|---|
-| Namespaced | `namespace/Kind/name` | `prod/Deployment/web` |
+| `-o`, `--output` | analyze, check, diff | Output format |
+| `--out` | analyze, check, diff | Write to a file |
+| `-f`, `--file` | why | File or folder to read, or `-` for stdin |
+| `--exclude` | all four | Leave out kinds or objects |
+| `--refs` | all four | Add references from a file |
+| `-n`, `--namespace` | all four | Namespace of objects that name none; with `--cluster`, the namespace to read |
+| `--cluster` | analyze, check, why | Read a live cluster |
+| `-A`, `--all-namespaces` | analyze, check, why | With `--cluster`, read all namespaces |
+| `--context` | analyze, check, why | With `--cluster`, the kubeconfig context |
+| `--focus` | analyze | Show only what surrounds the matching objects |
+| `--depth` | analyze | How many links `--focus` follows (default 1) |
+| `--assume-exists` | check | Treat matching objects as present; repeatable |
+| `--baseline` | check | Do not report what an earlier report lists |
+| `--images` | check | Also report unpinned images |
+| `--config` | every command | Config file |
+| `-q`, `--quiet` | every command | Print errors only |
+| `-v`, `--verbose` | every command | Print debug messages |
+| `-h`, `--help` | every command | Print help |
+| `--no-descriptions` | completion | Leave descriptions out of the completion script |
+
+### Input
+
+- **A file, a folder or stdin.** `analyze` and `check` take a path, or `-`, or nothing for stdin. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder it is skipped with a warning (such as a Helm values file).
+- **Helm and Kustomize** are not run by Cartographer. Pipe their output in: `helm template ./chart | cartographer analyze -` or `kustomize build overlays/prod | cartographer check -`. A Helm chart folder is an error. In a Kustomize folder, the files are read as they are written.
+- **A live cluster.** `cartographer analyze --cluster -n prod` reads with your kubeconfig. Without `-n`, it uses the namespace of the context. Cluster-scoped objects are listed only with `-A`, except the ClusterRoleBindings that grant to ServiceAccounts of the namespace. A kind that you may not list is skipped with a warning. Custom resources are not read.
+
+A reference without a namespace means the object in the same namespace. If there is none, it can mean the only object of that kind and name, when it or the referring object has no `metadata.namespace`. An object without a namespace is in `default`, or in the one that `-n` names.
+
+### Output formats
+
+`analyze -o` takes these. Without `-o`, the extension of `--out` picks the format, and without `--out` it is the tree.
+
+| Format | Extensions | Notes |
+|---|---|---|
+| `tree` | `.txt` | Default |
+| `dot` | `.dot`, `.gv` | For Graphviz |
+| `mermaid` | `.mmd`, `.mermaid` | GitHub shows it in Markdown |
+| `json` | `.json` | For other programs |
+| `png` | `.png` | Needs Graphviz and `--out` (`--out -` for stdout) |
+| `svg` | `.svg` | Needs Graphviz and `--out` (`--out -` for stdout) |
+
+`check` writes `text` or `json`. `diff` writes `text`, `json` or `markdown`.
+
+Pictures and JSON hold only objects that have a link. In a picture, a solid line is a reference, a dashed line is a selector, and a dotted line is an owner (a thick arrow in Mermaid). A missing object has a dashed border. Objects are boxed by namespace and by the `app.kubernetes.io/instance` label when there is more than one.
+
+```bash
+cartographer analyze examples/sample-manifests.yaml --out example.png
+```
+
+![References between the objects of a small web application](assets/example.png)
+
+### IDs and JSON
+
+| Object | ID | Example |
+|---|---|---|
+| Namespaced | `namespace/Kind/name` | `shop/Deployment/api` |
 | Cluster-scoped | `Kind/name` | `ClusterRole/view` |
-| Custom kind (API group outside Kubernetes) | `namespace/Kind.group/name` | `prod/Certificate.cert-manager.io/web-tls` |
+| Custom kind | `namespace/Kind.group/name` or `Kind.group/name` | `shop/Certificate.cert-manager.io/web` |
 
-JSON uses these IDs as they are. DOT, Mermaid, PNG and SVG label a resource with its kind and name, abbreviating HorizontalPodAutoscaler, PodDisruptionBudget and PersistentVolumeClaim to HPA, PDB and PVC. They box resources by namespace when there is more than one, and by the `app.kubernetes.io/instance` label when the drawing has at least two values of it.
+The JSON of `analyze` has `schemaVersion` (1), `nodes` and `edges`:
 
-Each JSON node has:
+| Field | Meaning |
+|---|---|
+| `nodes[].id` | ID, as above |
+| `nodes[].kind`, `apiGroup`, `namespace`, `name` | The parts of the object. `apiGroup` is empty for the core group, `namespace` for cluster-scoped objects |
+| `nodes[].category` | `workloads`, `networking`, `config`, `rbac`, `autoscaling` or `other` |
+| `nodes[].declared` | `false` when the object is not in the input |
+| `edges[].from`, `to` | IDs. `from` refers to, selects or owns `to` |
+| `edges[].reason` | See the table of kinds below |
+| `edges[].optional` | `true` when the manifest marks the reference optional |
 
-- `id`: the resource ID.
-- `group`: the color category (`workloads`, `networking`, `config`, `rbac`, `autoscaling` or `other`).
-- `apiGroup`: the Kubernetes API group, empty for the core group.
-- `namespace`: empty for a cluster-scoped kind.
-- `declared`: `false` when the resource is not in the input and is only known because another one refers to it.
+The JSON of `check` has `schemaVersion`, `findings` (`from`, `to`, `reason`) and `skipped` (the same, and `why`: a skip name). For an image, `to` is the image and `reason` is `unpinnedImage`.
 
-Each JSON edge has `from` and `to` (node IDs) and `reason`.
+The JSON of `diff` has `schemaVersion`, `resources.added`, `resources.removed`, `links.added` and `links.removed`. Each link has `from`, `to` and `reason`.
 
-## Known Limitations
+### Exclusions and config file
 
-- **No CRD support** — Custom Resource Definitions are parsed but their internal references are not analyzed.
-- **Custom cluster-scoped kinds show a namespace** — A kind such as cert-manager's `ClusterIssuer` is drawn with a namespace, because manifests do not say that a kind is cluster-scoped.
-- **No Kustomize support** — Only raw YAML files and live clusters are supported as input.
+By default, Pods and ReplicaSets that belong to another object are left out. `--exclude` takes kinds (`Secret`, `Certificate.cert-manager.io`) or `[namespace/]Kind/name` patterns. It replaces that default and the config file's `exclude` keys. `--exclude ''` leaves out nothing.
 
-## Configuration
-Without `--config`, Cartographer reads `.cartographer.yaml` from the working directory, or from `$HOME` if the working directory has none. `cluster.kubeconfig` and `cluster.context` are the exception: a kubeconfig can run a command, so they are read only from the config file directly in `$HOME`, or from a file given with `--config`. In any other file, one in a subdirectory of `$HOME` included, they are ignored. An unknown key or a malformed file is an error, as is a `--config` path that does not exist. This applies to the home file also when a working-directory file is in use: if it exists but cannot be read or parsed, that is an error. A reference config ships with the repo at `.cartographer.yaml`.
-
-### Default Exclusions
-
-Cartographer excludes `ReplicaSet` and `Pod` by default. These are auto-managed by controllers (Deployments create ReplicaSets, which create Pods) and add noise to the graph. To see everything, override with an empty list in your config:
+Cartographer reads `.cartographer.yaml` from the working directory, or else from `$HOME`. `--config` names another file.
 
 ```yaml
+cluster:          # read only from $HOME/.cartographer.yaml or a --config file
+  kubeconfig: ""  # default: $KUBECONFIG, else ~/.kube/config
+  context: ""     # default: the current context
 exclude:
-  kinds: []
+  kinds: [Event]  # replaces the default; [] leaves out no kind
+  names:          # name, Kind/name or namespace/Kind/name
+    - kube-root-ca.crt
+    - "ClusterRoleBinding/system:*"
 ```
 
-### Full Config Reference
+- An unknown key or a file that cannot be parsed is an error. This includes `$HOME/.cartographer.yaml` when another file is in use.
+- `cluster` settings in any other file are ignored with a warning, because a kubeconfig can run a command.
+- Each part of a pattern may use `*`, `?` and `[a-z]`. `\` escapes one of these. Quote a YAML entry that starts with `*` or `[`.
+- Kinds ignore case. Names and namespaces do not. A three-part pattern matches a cluster-scoped object only if its namespace part is `*`.
+- An excluded object is not drawn, also when another object refers to it.
 
-```yaml
-cluster:                    # Read only from $HOME/.cartographer.yaml or a --config file
-  kubeconfig: ""            # Path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)
-  context: ""               # Kube context (default: current-context)
+### Custom resources
 
-exclude:
-  kinds:                    # Resource kinds to exclude from ALL input modes
-    - ReplicaSet            # (default) auto-managed by Deployments
-    - Pod                   # (default) auto-managed by ReplicaSets, Jobs, etc.
-  names:                    # name, Kind/name or namespace/Kind/name, to exclude from ALL input modes
-    - kube-root-ca.crt      # (example) auto-created system ConfigMap
-    - ClusterRoleBinding/system:*  # (example) ClusterRoleBindings whose name starts with system:
-```
-
-The `exclude` stanzas apply to every input mode. Kind matching is case-insensitive (`configmap` matches `ConfigMap`); name and namespace matching is case-sensitive. A `kinds` entry is an exact kind name and takes no globs. A `names` entry is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use globs (`*`, `?`, `[a-z]`), with `\` to escape a glob character, as in `team\[1\]`; single-quote an entry that starts with `*` or `[`, as YAML requires (in double quotes `\[` is invalid YAML, which is an error). A plain `name` matches objects of any kind in any namespace. The kind part is the bare kind, without the `.group` suffix that an ID may show: write `Certificate/web-tls`, not `Certificate.cert-manager.io/web-tls`. A three-part entry matches the namespace shown in the node ID (so `default/Deployment/web` matches a Deployment with no `metadata.namespace` unless `--namespace` names another one), and matches a cluster-scoped object, which has none, only if its namespace part is `*`. An entry with a bad pattern, an empty part or more than three parts is ignored with a warning. A kind listed in `kinds` is not drawn at all, and every edge to or from it is dropped; an object excluded by `names` is still drawn while another resource refers to it by name.
-
-## Repo Maintenance
-
-### Lint
+Cartographer does not know the references inside custom resources. `--refs` reads them from a file with a `nameReference` list, the format of Kustomize's configuration. It may be repeated. [`examples/refs/cert-manager.yaml`](examples/refs/cert-manager.yaml) says where a Certificate names its Issuer:
 
 ```bash
-make lint
-```
-This runs golangci-lint with your configuration, ensuring consistent code style.
-
-### Unit Testing
-
-```bash
-make test
-```
-The tests run with the race detector, which needs cgo and a C compiler. A coverage report is printed at the end, and the command fails if total coverage is under 85%.
-
-### Building
-To build Cartographer as a CLI executable:
-```bash
-make build
-```
-The binary is placed in the build/ directory.
-
-### Docker
-Cartographer can be containerized for easy deployment or CI/CD usage.
-
-#### Build the Image
-```bash
-make docker
+cartographer analyze - --refs examples/refs/cert-manager.yaml <<'EOF'
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: web, namespace: shop}
+spec:
+  secretName: web-tls
+  issuerRef: {name: ca}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: ca, namespace: shop}
+spec: {selfSigned: {}}
+EOF
 ```
 
-#### Analyze a Local Manifest
-Mount your manifest file and an output directory:
-```bash
-docker run --rm \
-  -v /path/to/manifest.yaml:/input/manifest.yaml \
-  -v $(pwd)/output:/output \
-  cartographer:latest analyze --input /input/manifest.yaml --output-file /output/graph.dot
+```text
+stdin (namespace shop) · 2 resources · 1 link
+
+Certificate.cert-manager.io/web
+└─ Issuer.cert-manager.io/ca     issuerRef
 ```
 
-#### Analyze a Helm Chart
-The image does not include Helm. Render the chart on the host and pipe it into the container; `-i` keeps stdin open:
-```bash
-helm template my-release postgresql --repo https://charts.bitnami.com/bitnami --version 16.4.8 \
-  | docker run --rm -i \
-    -v $(pwd)/output:/output \
-    cartographer:latest analyze --input /dev/stdin --output-file /output/postgresql.dot
-```
+- The reason is the last part of the field path, or the part before it when the last part is `name`.
+- `secretName` is not a reference here: cert-manager creates that Secret. When an Ingress uses it, tell `check` with `--assume-exists` or the annotation.
+- A custom cluster-scoped kind, such as `ClusterIssuer`, gets a namespace unless its CustomResourceDefinition is in the input. Then `check` can report it as missing.
+- A `--refs` file adds references only. It does not make selectors match the pods of a custom kind.
+- The file that [Argo Rollouts publishes](https://raw.githubusercontent.com/argoproj/argo-rollouts/master/docs/features/kustomize/rollout-transform-kustomize-v5.yaml) works unchanged.
 
-## Releasing
+### Supported kinds
 
-Cartographer uses [GoReleaser](https://goreleaser.com/) for automated releases. Pushing a version tag triggers the GitHub Actions release pipeline, which runs CI and, if it passes, builds cross-platform binaries, creates a GitHub Release and updates the Homebrew cask. The binaries are not signed or notarized, so the cask removes the macOS quarantine attribute after installing.
+<details>
+<summary>Kinds and reason names</summary>
 
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
+`†`: read from manifests only, not with `--cluster`.
 
-This will:
-1. Build binaries for Linux, macOS, and Windows (amd64 + arm64)
-2. Inject version, commit, and build date via `-ldflags`
-3. Create a GitHub Release with archives and checksums
+| Object | What it refers to | Reasons |
+|---|---|---|
+| Pod, Deployment, DaemonSet, StatefulSet, ReplicaSet, Job, CronJob | Secrets, ConfigMaps (also projected), PVCs, CSI Secrets, ServiceAccount, pull Secrets, PriorityClass, RuntimeClass †, StorageClass of ephemeral volumes | `volume`, `env`, `envFrom`, `serviceAccount`, `imagePullSecret`, `priorityClass`, `runtimeClass`, `storageClass` |
+| StatefulSet | Also its Service and the StorageClasses of its claim templates | `serviceName`, `storageClass` |
+| PersistentVolumeClaim | PersistentVolume, StorageClass, source claim | `volumeName`, `storageClass`, `dataSource` |
+| PersistentVolume | StorageClass, claim, CSI Secrets | `storageClass`, `claimRef`, `csiSecret` |
+| ServiceAccount | Pull Secrets, Secrets | `imagePullSecret`, `secret` |
+| Service | Pods that its selector matches | `selector` |
+| NetworkPolicy | Pods that `spec.podSelector` matches | `podSelector` |
+| PodDisruptionBudget | Pods that its selector matches | `pdbSelector` |
+| Ingress | Backend Services and resources, TLS Secrets, IngressClass | `ingressBackend`, `tlsSecret`, `ingressClass` |
+| IngressClass | Parameters object | `parameters` |
+| Gateway † | GatewayClass, certificate Secrets, parameters object | `gatewayClass`, `certificateRef`, `parametersRef` |
+| HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute † | Parents (such as Gateways), backends (such as Services) | `parentRef`, `backendRef` |
+| ListenerSet † | Gateway, certificate Secrets | `parentRef`, `certificateRef` |
+| GatewayClass † | Parameters object | `parametersRef` |
+| ValidatingWebhookConfiguration, MutatingWebhookConfiguration † | Webhook Services | `webhookService` |
+| APIService † | Its Service | `apiService` |
+| CustomResourceDefinition † | Conversion webhook Service (`apiextensions.k8s.io/v1`) | `conversionWebhook` |
+| ValidatingAdmissionPolicyBinding, MutatingAdmissionPolicyBinding † | The policy | `policy` |
+| HorizontalPodAutoscaler | Scale target, described object of a metric | `scaleTargetRef`, `describedObject` |
+| VerticalPodAutoscaler † | Target | `targetRef` |
+| RoleBinding, ClusterRoleBinding | Role or ClusterRole, ServiceAccounts | `roleRef`, `subject` |
+| Any object | Objects that it owns | `ownerRef` |
 
-Run `cartographer version` to verify the build info.
+</details>
 
-## Contributing
-Contributions are welcome! If you find a bug or have an improvement, feel free to:
+### Limits
 
-1. Open an issue describing your idea or problem.
-2. Submit a pull request with your changes and relevant tests.
+- A name inside ConfigMap data, a command argument, an environment value or a DNS name is not a reference.
+- Selectors match the pod labels of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. They do not match a Rollout or another custom kind with a different name.
+- The `ingress` and `egress` rules of a NetworkPolicy are not read.
+- `check` does not report a selector that matches nothing.
+- Objects that a controller creates later are not in the input.
+
+### Upgrading from v0.6.0
+
+<details>
+<summary>What changed</summary>
+
+**Commands and flags**
+
+| v0.6.0 | Now |
+|---|---|
+| `--input FILE`, `-i FILE` | `analyze FILE` |
+| `--input /dev/stdin` | `analyze -` |
+| `--chart`, `-c`, `--release`, `-l`, `--values`, `--version` | `helm template ... \| cartographer analyze -`. `-v` now means `--verbose` |
+| `--output-format F` | `-o F` |
+| `--output-file FILE` | `--out FILE` |
+
+**Behavior**
+
+- The default output is a tree. It was DOT: use `-o dot`.
+- An object's ID and JSON `id` include the namespace (`default/Deployment/web`, was `Deployment/web`). References stay inside a namespace.
+- Selectors match pod template labels, not the labels of the controller.
+- Only Pods and ReplicaSets that belong to another object are left out. It was all of them.
+- With `--cluster` and no `-n`, the namespace of the context is read. It was `default`.
+- An error exits 2 (was 1). `check`, `diff` and `why` use 1 for their answer.
+- Input that does not parse is an error. It could be skipped before.
+- Progress messages are no longer printed.
+
+**Reason names**
+
+| v0.6.0 | Now |
+|---|---|
+| `secretRef` | `volume`, `env`, `envFrom` or `imagePullSecret` |
+| `configMapRef` | `volume`, `env` or `envFrom` |
+| `pvcRef` | `volume` |
+| `serviceAccountName` | `serviceAccount` |
+
+**JSON**
+
+- New: `schemaVersion`.
+- Nodes: `group` is now `category`. New: `kind`, `apiGroup`, `namespace`, `name`, `declared`.
+- Edges: new `optional`.
+
+**Config file**
+
+- A `log:` section, which the old sample had, is now an error. Delete it. `log.level` is gone.
+- Any unknown key, or a file that cannot be parsed, is an error. It was a warning.
+- Environment variables such as `CLUSTER` no longer set config keys.
+- `.cartographer.json` and `~/.cartographer.yml` are not read.
+- `cluster` settings are read only from the home file or a `--config` file.
+- `exclude.names` takes patterns. `mig-*` matches every object made from `generateName: mig-`. `mig-\*` matches only the first, not `mig-*(2)`.
+- An excluded object that others refer to is no longer drawn.
+
+</details>
+
+## Development
+
+Go 1.27 or later. `make lint` runs golangci-lint. `make test` runs the tests with the race detector, which needs a C compiler, and fails under 85% coverage. `make build` puts binaries in `build/`. `make docker` builds the image.
+
+A pushed version tag runs the release workflow: binaries, a GitHub release, the Homebrew cask and the container image. The binaries are not signed, so the cask removes the macOS quarantine attribute.
+
+Issues and pull requests are welcome. Please include tests.
 
 ## License
-This project is licensed under the Apache 2.0 License. See the LICENSE file for full details.
+
+Apache 2.0. See [LICENSE](LICENSE).
