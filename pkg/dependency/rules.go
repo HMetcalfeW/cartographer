@@ -27,6 +27,12 @@ type rule struct {
 	// anyKind is set where the reference chooses the kind. target is then the
 	// field's default kind and group, and zero where it has none.
 	anyKind bool
+	// fromFile is set for a rule of a refs file. Its path may end at a mapping
+	// that holds the name, or at a list, and a "kind" or group next to the name
+	// must agree with target.
+	fromFile bool
+	// needsKind is set where an earlier rule of a refs file has the same path.
+	needsKind bool
 }
 
 const (
@@ -239,7 +245,11 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 
 func (b *builder) applyRules(src source, root any, rules []rule) {
 	for _, r := range rules {
-		walk(root, r.path, func(holder map[string]any, name string) {
+		find := walk
+		if r.fromFile {
+			find = walkNames
+		}
+		find(root, r.path, func(holder map[string]any, name string) {
 			ref, ok := r.reference(src, holder, name)
 			if !ok {
 				return
@@ -260,6 +270,15 @@ func (r rule) reference(src source, holder map[string]any, name string) (referen
 	if r.anyKind {
 		var ok bool
 		if ref.gk, ref.looseGroup, ok = referredKind(holder, r.target); !ok {
+			return ref, false
+		}
+	}
+	if r.fromFile {
+		if kind := holder["kind"]; r.needsKind && (kind == nil || kind == "") {
+			return ref, false
+		}
+		var ok bool
+		if ref.gk, ref.looseGroup, ok = agreedKind(holder, r.target); !ok {
 			return ref, false
 		}
 	}
@@ -336,19 +355,47 @@ func refersTo(ref map[string]any, gk schema.GroupKind) bool {
 
 // walk calls visit with every non-empty string at path and the map holding it.
 func walk(v any, path []string, visit func(holder map[string]any, value string)) {
+	walkValues(v, path, func(holder map[string]any, value any) {
+		if s, _ := value.(string); s != "" {
+			visit(holder, s)
+		}
+	})
+}
+
+// walkNames is walk where the value at path may also be a mapping with a "name",
+// which then holds the name, or a list of either.
+func walkNames(v any, path []string, visit func(holder map[string]any, name string)) {
+	var named func(holder map[string]any, value any)
+	named = func(holder map[string]any, value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, item := range value {
+				named(holder, item)
+			}
+		case map[string]any:
+			walk(value, []string{"name"}, visit)
+		case string:
+			if value != "" {
+				visit(holder, value)
+			}
+		}
+	}
+	walkValues(v, path, named)
+}
+
+// walkValues calls visit with what is at path and the map holding it.
+func walkValues(v any, path []string, visit func(holder map[string]any, value any)) {
 	switch v := v.(type) {
 	case []any:
 		for _, item := range v {
-			walk(item, path, visit)
+			walkValues(item, path, visit)
 		}
 	case map[string]any:
 		if len(path) > 1 {
-			walk(v[path[0]], path[1:], visit)
+			walkValues(v[path[0]], path[1:], visit)
 			return
 		}
-		if s, _ := v[path[0]].(string); s != "" {
-			visit(v, s)
-		}
+		visit(v, v[path[0]])
 	}
 }
 
@@ -384,7 +431,7 @@ func shapeError(obj map[string]any, path ...string) error {
 			return fmt.Errorf(".%s is %s, expected a mapping", strings.Join(path[:i], "."), shape)
 		}
 		if i == len(path) {
-			return fmt.Errorf(".%s is a mapping with a value that is not a string", strings.Join(path, "."))
+			return fmt.Errorf(".%s is a mapping with a value that is not a string%s", strings.Join(path, "."), quoteAdvice)
 		}
 		value = m[path[i]]
 	}

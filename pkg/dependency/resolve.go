@@ -38,7 +38,7 @@ func (b *builder) resolve(ref reference) Ref {
 	if group, ok := clusterGroups[ref.gk.Kind]; ok && ref.looseGroup && BuiltInGroup(ref.gk.Group) {
 		ref.gk.Group = group
 	}
-	to := newRef(ref.gk, cmp.Or(ref.namespace, b.defaultNamespace), ref.name)
+	to := b.inScope(newRef(ref.gk, cmp.Or(ref.namespace, b.defaultNamespace), ref.name))
 	if ref.clusterWide {
 		return b.resolveClusterWide(to, ref.looseGroup)
 	}
@@ -64,6 +64,11 @@ func (b *builder) resolve(ref reference) Ref {
 	if len(found) == 0 {
 		found = matching(others, unwritten)
 	}
+	// Without its group a kind that a CRD makes cluster-scoped is not known to
+	// be, so to has a namespace that the declared object lacks.
+	if len(found) == 0 {
+		found = matching(others, func(r Ref) bool { return b.customCluster[r.GroupKind] })
+	}
 	if len(found) == 1 {
 		return found[0]
 	}
@@ -71,14 +76,14 @@ func (b *builder) resolve(ref reference) Ref {
 }
 
 // resolveClusterWide returns the target of a reference that means a
-// cluster-scoped object. Without its CRD a custom kind's scope is not known, so
-// the only declared object of to's kind and name is meant if it wrote no
-// namespace.
+// cluster-scoped object. The only declared object of to's kind and name is meant
+// if its CRD says that it is one, or if it wrote no namespace, because without
+// its CRD a custom kind's scope is not known.
 func (b *builder) resolveClusterWide(to Ref, looseGroup bool) Ref {
 	candidates := matching(b.byName[nameKey{to.Kind, to.Name}], func(r Ref) bool {
 		return looseGroup || r.Group == to.Group
 	})
-	if len(candidates) == 1 && b.declared[candidates[0]] {
+	if len(candidates) == 1 && (b.customCluster[candidates[0].GroupKind] || b.declared[candidates[0]]) {
 		return candidates[0]
 	}
 	to.Namespace = ""
