@@ -318,3 +318,298 @@ func TestRules_PodSpecEveryFormat(t *testing.T) {
 		"Secret/csi-secret", "StorageClass/fast", "PriorityClass/high", "RuntimeClass/sandbox")
 	assertInNoFormat(t, g, "token-audience", "token-path", "secrets.example.com")
 }
+
+// Rows 16 to 25a of the reference rule table. Each has a near miss that must
+// give no edge.
+func TestRules_ObjectRows(t *testing.T) {
+	const (
+		sts   = "default/StatefulSet/s -"
+		claim = "default/PersistentVolumeClaim/c -"
+		pv    = "PersistentVolume/v -"
+		sa    = "default/ServiceAccount/a -"
+	)
+	statefulSet := func(spec string) string { return object("apps/v1", "StatefulSet", "s", "", "spec: "+spec) }
+	pvc := func(spec string) string { return object("v1", "PersistentVolumeClaim", "c", "", "spec: "+spec) }
+	volume := func(spec string) string { return object("v1", "PersistentVolume", "v", "", "spec: "+spec) }
+	csi := func(field string) string { return volume("{csi: {" + field + ": {name: x, namespace: vault}}}") }
+	account := func(body string) string { return object("v1", "ServiceAccount", "a", "", body) }
+
+	type row struct{ name, manifest, want, miss string }
+	tests := []row{
+		{"16 serviceName", statefulSet("{serviceName: x}"),
+			sts + "serviceName-> default/Service/x", statefulSet("{service: x}")},
+		{"17 claim template storageClassName",
+			statefulSet("{volumeClaimTemplates: [{spec: {storageClassName: x}}]}"),
+			sts + "storageClass-> StorageClass/x", statefulSet("{volumeClaimTemplates: [{storageClassName: x}]}")},
+		{"18 claim volumeName", pvc("{volumeName: x}"),
+			claim + "volumeName-> PersistentVolume/x", pvc("{volume: x}")},
+		{"19 claim storageClassName", pvc("{storageClassName: x}"),
+			claim + "storageClass-> StorageClass/x", pvc("{selector: {storageClassName: x}}")},
+		{"20 volume storageClassName", volume("{storageClassName: x}"),
+			pv + "storageClass-> StorageClass/x", volume("{csi: {storageClassName: x}}")},
+		{"21 claimRef", volume("{claimRef: {name: x, namespace: shop}}"),
+			pv + "claimRef-> shop/PersistentVolumeClaim/x", volume("{claimRef: {claimName: x, namespace: shop}}")},
+		{"23 ServiceAccount imagePullSecrets", account("imagePullSecrets: [{name: x}]"),
+			sa + "imagePullSecret-> default/Secret/x", account("spec: {imagePullSecrets: [{name: x}]}")},
+		{"24 ServiceAccount secrets", account("secrets: [{name: x}]"),
+			sa + "secret-> default/Secret/x", account("secrets: [x]")},
+		{"25 dataSource", pvc("{dataSource: {kind: PersistentVolumeClaim, name: x}}"),
+			claim + "dataSource-> default/PersistentVolumeClaim/x", pvc("{dataSource: {name: x}}")},
+		{"25a dataSourceRef", pvc("{dataSourceRef: {kind: PersistentVolumeClaim, name: x, namespace: golden}}"),
+			claim + "dataSource-> golden/PersistentVolumeClaim/x", pvc("{dataSourceRef: {name: x, namespace: golden}}")},
+	}
+	for _, field := range []string{
+		"nodePublishSecretRef", "nodeStageSecretRef", "controllerPublishSecretRef",
+		"controllerExpandSecretRef", "nodeExpandSecretRef",
+	} {
+		tests = append(tests, row{"22 csi " + field, csi(field), pv + "csiSecret-> vault/Secret/x",
+			volume("{" + field + ": {name: x, namespace: vault}}")})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{})
+			assert.Equal(t, []string{tt.want}, edgeList(g))
+			assert.Empty(t, buildYAML(t, tt.miss, dependency.Options{}).Edges, "near miss")
+		})
+	}
+}
+
+// An object with every field of rows 16 to 25a, under an API group that is not
+// the row's.
+func TestRules_OtherGroup(t *testing.T) {
+	const spec = `spec: {serviceName: x, volumeName: x, storageClassName: x,
+  volumeClaimTemplates: [{spec: {storageClassName: x}}],
+  claimRef: {name: x}, csi: {nodeStageSecretRef: {name: x}},
+  dataSource: {kind: PersistentVolumeClaim, name: x},
+  dataSourceRef: {kind: PersistentVolumeClaim, name: x}}`
+	const body = spec + "\nsecrets: [{name: x}]\nimagePullSecrets: [{name: x}]"
+	tests := []struct{ apiVersion, kind string }{
+		{"apps.kruise.io/v1beta1", "StatefulSet"},
+		{"v1", "StatefulSet"},
+		{"example.com/v1", "PersistentVolumeClaim"},
+		{"example.com/v1", "PersistentVolume"},
+		{"example.com/v1", "ServiceAccount"},
+		{"apps/v1", "PersistentVolume"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.apiVersion+" "+tt.kind, func(t *testing.T) {
+			g := buildYAML(t, object(tt.apiVersion, tt.kind, "o", "", body), dependency.Options{})
+			assert.Empty(t, g.Edges)
+			assert.Empty(t, nodeIDs(g, false))
+		})
+	}
+}
+
+// Another group's StatefulSet keeps the pod spec edges it had.
+func TestRules_OtherGroupKeepsPodSpec(t *testing.T) {
+	g := buildYAML(t, object("apps.kruise.io/v1beta1", "StatefulSet", "s", "",
+		"spec: {serviceName: x, template: {spec: {serviceAccountName: a}}}"), dependency.Options{})
+
+	assert.Equal(t, []string{"default/StatefulSet.apps.kruise.io/s -serviceAccount-> default/ServiceAccount/a"},
+		edgeList(g))
+}
+
+// A data source is a claim only when its kind and apiGroup say so.
+func TestRules_DataSourceType(t *testing.T) {
+	tests := []struct {
+		name, reference string
+		want            bool
+	}{
+		{"no apiGroup", "{kind: PersistentVolumeClaim, name: x}", true},
+		{"empty apiGroup", `{apiGroup: "", kind: PersistentVolumeClaim, name: x}`, true},
+		{"null apiGroup", "{apiGroup: null, kind: PersistentVolumeClaim, name: x}", true},
+		{"wrong apiGroup", "{apiGroup: example.com, kind: PersistentVolumeClaim, name: x}", false},
+		{"snapshot", "{apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: x}", false},
+		{"snapshot without apiGroup", "{kind: VolumeSnapshot, name: x}", false},
+		{"no kind", "{name: x}", false},
+		{"no name", "{kind: PersistentVolumeClaim}", false},
+	}
+	for _, field := range []string{"dataSource", "dataSourceRef"} {
+		for _, tt := range tests {
+			t.Run(field+" "+tt.name, func(t *testing.T) {
+				g := buildYAML(t, object("v1", "PersistentVolumeClaim", "c", "",
+					"spec: {"+field+": "+tt.reference+"}"), dependency.Options{})
+				var want []string
+				if tt.want {
+					want = []string{"default/PersistentVolumeClaim/c -dataSource-> default/PersistentVolumeClaim/x"}
+				}
+				assert.Equal(t, want, edgeList(g))
+				if !tt.want {
+					assert.Empty(t, nodeIDs(g, false))
+				}
+			})
+		}
+	}
+}
+
+// The API server copies dataSource to dataSourceRef.
+func TestRules_DataSourceBothFields(t *testing.T) {
+	const source = "{kind: PersistentVolumeClaim, name: x}"
+	g := buildYAML(t, object("v1", "PersistentVolumeClaim", "c", "",
+		"spec: {dataSource: "+source+", dataSourceRef: "+source+"}"), dependency.Options{})
+
+	require.Len(t, g.Edges, 1)
+	assert.Equal(t, []dependency.Reason{{Name: "dataSource"}}, g.Edges[0].Reasons)
+}
+
+// A reference found twice is drawn once.
+func TestRules_Duplicates(t *testing.T) {
+	g := buildYAML(t, object("v1", "ServiceAccount", "a", "",
+		"secrets: [{name: x}, {name: x}]\nimagePullSecrets: [{name: x}, {name: x}]")+
+		object("v1", "PersistentVolume", "v", "",
+			"spec: {csi: {nodePublishSecretRef: {name: z, namespace: vault}, "+
+				"nodeStageSecretRef: {name: z, namespace: vault}}}")+
+		object("apps/v1", "StatefulSet", "s", "",
+			"spec: {volumeClaimTemplates: [{spec: {storageClassName: f}}, {spec: {storageClassName: f}}]}"),
+		dependency.Options{})
+
+	assert.Equal(t, []string{
+		"PersistentVolume/v -csiSecret-> vault/Secret/z",
+		"default/ServiceAccount/a -imagePullSecret-> default/Secret/x",
+		"default/ServiceAccount/a -secret-> default/Secret/x",
+		"default/StatefulSet/s -storageClass-> StorageClass/f",
+	}, edgeList(g))
+	assert.Len(t, g.Edges, 3)
+}
+
+// Only the rows with a namespace next to the name follow one.
+func TestRules_StrayNamespaceOnObjectRows(t *testing.T) {
+	const claim = "{kind: PersistentVolumeClaim, name: x, namespace: vault}"
+	tests := []struct {
+		name, manifest, want string
+	}{
+		{"ServiceAccount secrets", object("v1", "ServiceAccount", "a", "prod",
+			"secrets: [{name: x, namespace: vault, kind: Vault}]"),
+			"prod/ServiceAccount/a -secret-> prod/Secret/x"},
+		{"ServiceAccount imagePullSecrets", object("v1", "ServiceAccount", "a", "prod",
+			"imagePullSecrets: [{name: x, namespace: vault}]"),
+			"prod/ServiceAccount/a -imagePullSecret-> prod/Secret/x"},
+		{"dataSource", object("v1", "PersistentVolumeClaim", "c", "prod", "spec: {dataSource: "+claim+"}"),
+			"prod/PersistentVolumeClaim/c -dataSource-> prod/PersistentVolumeClaim/x"},
+		{"dataSourceRef follows it", object("v1", "PersistentVolumeClaim", "c", "prod", "spec: {dataSourceRef: "+claim+"}"),
+			"prod/PersistentVolumeClaim/c -dataSource-> vault/PersistentVolumeClaim/x"},
+		{"dataSourceRef without one", object("v1", "PersistentVolumeClaim", "c", "prod",
+			"spec: {dataSourceRef: {kind: PersistentVolumeClaim, name: x}}"),
+			"prod/PersistentVolumeClaim/c -dataSource-> prod/PersistentVolumeClaim/x"},
+		{"serviceName", object("apps/v1", "StatefulSet", "s", "prod", "spec: {serviceName: x, namespace: vault}"),
+			"prod/StatefulSet/s -serviceName-> prod/Service/x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{})
+			assert.Equal(t, []string{tt.want}, edgeList(g))
+		})
+	}
+}
+
+// None of these fields has an "optional" next to the name in the API.
+func TestRules_StrayOptionalOnObjectRows(t *testing.T) {
+	g := buildYAML(t, object("apps/v1", "StatefulSet", "s", "",
+		"spec: {optional: true, serviceName: x, volumeClaimTemplates: [{spec: {optional: true, storageClassName: s1}}]}")+
+		object("v1", "PersistentVolumeClaim", "c", "",
+			"spec: {optional: true, volumeName: x, storageClassName: s2, "+
+				"dataSource: {optional: true, kind: PersistentVolumeClaim, name: d1}, "+
+				"dataSourceRef: {optional: true, kind: PersistentVolumeClaim, name: d2}}")+
+		object("v1", "PersistentVolume", "v", "",
+			"spec: {optional: true, storageClassName: s3, claimRef: {optional: true, name: x, namespace: shop}, "+
+				"csi: {nodeStageSecretRef: {optional: true, name: x, namespace: shop}}}")+
+		object("v1", "ServiceAccount", "a", "",
+			"secrets: [{optional: true, name: x}]\nimagePullSecrets: [{optional: true, name: pull}]"),
+		dependency.Options{})
+
+	assert.Equal(t, []string{
+		"PersistentVolume/v -storageClass-> StorageClass/s3",
+		"PersistentVolume/v -claimRef-> shop/PersistentVolumeClaim/x",
+		"PersistentVolume/v -csiSecret-> shop/Secret/x",
+		"default/PersistentVolumeClaim/c -volumeName-> PersistentVolume/x",
+		"default/PersistentVolumeClaim/c -storageClass-> StorageClass/s2",
+		"default/PersistentVolumeClaim/c -dataSource-> default/PersistentVolumeClaim/d1",
+		"default/PersistentVolumeClaim/c -dataSource-> default/PersistentVolumeClaim/d2",
+		"default/ServiceAccount/a -imagePullSecret-> default/Secret/pull",
+		"default/ServiceAccount/a -secret-> default/Secret/x",
+		"default/StatefulSet/s -storageClass-> StorageClass/s1",
+		"default/StatefulSet/s -serviceName-> default/Service/x",
+	}, edgeList(g))
+}
+
+// A claimRef or CSI reference without a namespace, on a cluster-scoped source,
+// resolves as any reference without a written namespace does.
+func TestRules_ClaimRefNamespace(t *testing.T) {
+	volume := func(claimRef string) string {
+		return object("v1", "PersistentVolume", "v", "", "spec: {claimRef: "+claimRef+"}")
+	}
+	claim := func(namespace string) string { return object("v1", "PersistentVolumeClaim", "c", namespace) }
+	tests := []struct {
+		name, manifest, want string
+	}{
+		{"another namespace is not the written one", volume("{name: c, namespace: other}") + claim("default"),
+			"other/PersistentVolumeClaim/c"},
+		{"a claim that wrote none", volume("{name: c, namespace: other}") + claim(""),
+			"default/PersistentVolumeClaim/c"},
+		{"no namespace, one declared claim", volume("{name: c}") + claim("prod"),
+			"prod/PersistentVolumeClaim/c"},
+		{"no namespace, two declared claims", volume("{name: c}") + claim("prod") + claim("test"),
+			"default/PersistentVolumeClaim/c"},
+		{"empty namespace", volume(`{name: c, namespace: ""}`) + claim("prod"),
+			"prod/PersistentVolumeClaim/c"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{})
+			assert.Equal(t, []string{"PersistentVolume/v -claimRef-> " + tt.want}, edgeList(g))
+		})
+	}
+}
+
+// An empty string names nothing.
+func TestRules_ObjectRowsEmptyString(t *testing.T) {
+	g := buildYAML(t, object("apps/v1", "StatefulSet", "s", "",
+		`spec: {serviceName: "", volumeClaimTemplates: [{spec: {storageClassName: ""}}]}`)+
+		object("v1", "PersistentVolumeClaim", "c", "",
+			`spec: {volumeName: "", storageClassName: "", dataSource: {kind: PersistentVolumeClaim, name: ""}}`)+
+		object("v1", "PersistentVolume", "v", "",
+			`spec: {storageClassName: "", claimRef: {name: ""}, csi: {nodeStageSecretRef: {name: ""}}}`)+
+		object("v1", "ServiceAccount", "a", "", `secrets: [{name: ""}]`+"\n"+`imagePullSecrets: [{name: ""}]`),
+		dependency.Options{})
+
+	assert.Empty(t, g.Edges)
+	assert.Empty(t, nodeIDs(g, false))
+}
+
+// chainYAML is a bound StatefulSet volume: template, claim, volume and class.
+func chainYAML() string {
+	return object("apps/v1", "StatefulSet", "db", "shop", `spec: {serviceName: db-headless,
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {storageClassName: fast}}],
+  template: {spec: {volumes: [{name: data, persistentVolumeClaim: {claimName: data-db-0}}]}}}`) +
+		object("v1", "Service", "db-headless", "shop", "spec: {clusterIP: None}") +
+		object("v1", "PersistentVolumeClaim", "data-db-0", "shop",
+			"spec: {volumeName: vol-0001, storageClassName: fast}") +
+		object("v1", "PersistentVolume", "vol-0001", "", `spec: {storageClassName: fast,
+  claimRef: {namespace: shop, name: data-db-0},
+  csi: {driver: disk.example.com, volumeHandle: h, nodeStageSecretRef: {namespace: storage, name: stage-key}}}`) +
+		object("storage.k8s.io/v1", "StorageClass", "fast", "")
+}
+
+func TestRules_StorageChainEveryFormat(t *testing.T) {
+	g := buildYAML(t, chainYAML(), dependency.Options{})
+
+	assert.Equal(t, []string{
+		"PersistentVolume/vol-0001 -storageClass-> StorageClass/fast",
+		"PersistentVolume/vol-0001 -claimRef-> shop/PersistentVolumeClaim/data-db-0",
+		"PersistentVolume/vol-0001 -csiSecret-> storage/Secret/stage-key",
+		"shop/PersistentVolumeClaim/data-db-0 -volumeName-> PersistentVolume/vol-0001",
+		"shop/PersistentVolumeClaim/data-db-0 -storageClass-> StorageClass/fast",
+		"shop/StatefulSet/db -storageClass-> StorageClass/fast",
+		"shop/StatefulSet/db -volume-> shop/PersistentVolumeClaim/data-db-0",
+		"shop/StatefulSet/db -serviceName-> shop/Service/db-headless",
+	}, edgeList(g))
+	assertInEveryFormat(t, g, "StatefulSet/db", "Service/db-headless", "PersistentVolumeClaim/data-db-0",
+		"PersistentVolume/vol-0001", "StorageClass/fast", "Secret/stage-key")
+}
+
+func TestRules_ExcludePersistentVolume(t *testing.T) {
+	g := buildYAML(t, chainYAML(), dependency.Options{ExcludeKinds: []string{"PersistentVolume"}})
+
+	assertInEveryFormat(t, g, "PersistentVolumeClaim/data-db-0", "StorageClass/fast")
+	assertInNoFormat(t, g, "vol-0001", "stage-key")
+}
