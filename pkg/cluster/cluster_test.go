@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -224,6 +225,14 @@ func TestBuildRESTConfig_Timeout(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, defaultRequestTimeout, config.Timeout)
 	assert.Equal(t, 60*time.Second, defaultRequestTimeout)
+}
+
+func TestBuildRESTConfig_NoClientRateLimit(t *testing.T) {
+	path := writeKubeconfig(t)
+
+	config, err := buildRESTConfig(path, "")
+	require.NoError(t, err)
+	assert.Equal(t, float32(-1), config.QPS)
 }
 
 func TestApplyDefaultTimeout(t *testing.T) {
@@ -505,30 +514,49 @@ func TestFetchResources_ShortReasonsInSummary(t *testing.T) {
 	assert.NotContains(t, summary, "slow down")
 }
 
-func TestFetchResources_TransportErrorStopsImmediately(t *testing.T) {
+func TestFetchResources_OnlyTransportErrors(t *testing.T) {
 	refused := errors.New("dial tcp 127.0.0.1:6443: connect: connection refused")
 
 	tests := []struct {
-		name    string
-		err     error
-		wantMsg string
+		name       string
+		err        error
+		wantMsg    string
+		wantListed int
 	}{
+		{
+			name: "dial failure stops after the first list",
+			err: &url.Error{
+				Op: "Get", URL: "https://api.example.test:6443/api/v1/pods",
+				Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
+			},
+			wantMsg:    "cannot reach API server api.example.test:6443: dial tcp: connection refused",
+			wantListed: 1,
+		},
+		{
+			name:       "any other network operation continues",
+			err:        &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")},
+			wantMsg:    "cannot reach API server: read tcp: connection reset",
+			wantListed: 19,
+		},
 		{
 			name: "url error reports the host only",
 			err: &url.Error{
 				Op: "Get", URL: "https://api.example.test:6443/api/v1/namespaces/default/pods?limit=500", Err: refused,
 			},
-			wantMsg: "cannot reach API server api.example.test:6443: dial tcp 127.0.0.1:6443: connect: connection refused",
+			wantMsg:    "cannot reach API server api.example.test:6443: dial tcp 127.0.0.1:6443: connect: connection refused",
+			wantListed: 19,
 		},
 		{
-			name:    "plain error",
-			err:     errors.New("connection reset"),
-			wantMsg: "cannot reach API server: connection reset",
+			name:       "plain error",
+			err:        errors.New("connection reset"),
+			wantMsg:    "cannot reach API server: connection reset",
+			wantListed: 19,
 		},
 		{
-			name:    "url error with unparseable URL",
-			err:     &url.Error{Op: "Get", URL: "://bad", Err: refused},
-			wantMsg: "cannot reach API server: dial tcp 127.0.0.1:6443: connect: connection refused",
+			name:       "url error with unparseable URL",
+			err:        &url.Error{Op: "Get", URL: "://bad", Err: refused},
+			wantMsg:    "cannot reach API server: dial tcp 127.0.0.1:6443: connect: connection refused",
+			wantListed: 19,
 		},
 	}
 	for _, tc := range tests {
@@ -546,10 +574,26 @@ func TestFetchResources_TransportErrorStopsImmediately(t *testing.T) {
 			assert.Nil(t, result)
 			assert.Equal(t, tc.wantMsg, err.Error())
 			assert.NotContains(t, err.Error(), "/api/v1")
-			assert.Equal(t, 1, listed, "remaining types must not be tried")
+			assert.Equal(t, tc.wantListed, listed)
 			assert.Empty(t, entriesAt(hook, log.WarnLevel), "no per-type warnings for transport errors")
 		})
 	}
+}
+
+func TestFetchResources_WarningOmitsRequestURL(t *testing.T) {
+	cause := errors.New("EOF")
+	hook := captureLogs(t, log.InfoLevel)
+	client := newFakeClient()
+	failList(client, "secrets", &url.Error{
+		Op: "Get", URL: "https://someone@api.example.test:6443/api/v1/secrets?limit=500", Err: cause,
+	})
+
+	_, err := FetchResources(context.Background(), client, "default", false)
+	require.NoError(t, err)
+
+	warns := entriesAt(hook, log.WarnLevel)
+	require.Len(t, warns, 2)
+	assert.Equal(t, cause, warns[0].Data["error"])
 }
 
 func TestFetchResources_AllTypesFailing(t *testing.T) {
@@ -653,6 +697,98 @@ func TestFetchResources_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T)
 	})
 }
 
+func TestFetchResources_OutcomeTable(t *testing.T) {
+	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, "")
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "", errors.New("forbidden"))
+	transport := &url.Error{
+		Op: "Get", URL: "https://api.example.test:6443/apis/apps/v1/deployments?limit=500", Err: errors.New("EOF"),
+	}
+
+	tests := []struct {
+		name string
+		// every is the error for each type that perType does not name; nil lists it.
+		every    error
+		perType  map[string]error
+		wantErr  []string
+		wantIs   error
+		wantWarn []string
+	}{
+		{
+			name:    "one listed type turns every failure into a warning, in table order",
+			perType: map[string]error{"secrets": transport, "pods": serviceUnavailable(), "jobs": notFound},
+			wantWarn: []string{
+				"Failed to list resource type",
+				"Failed to list resource type",
+				"Graph is incomplete, skipped resource types: [pods (503), secrets (unreachable)]",
+			},
+		},
+		{
+			name:     "all types not served",
+			every:    notFound,
+			wantWarn: []string{"no supported resource types are served by this cluster"},
+		},
+		{
+			name:    "status and transport failures with nothing listed",
+			every:   transport,
+			perType: map[string]error{"statefulsets": serviceUnavailable(), "secrets": forbidden, "jobs": notFound},
+			wantErr: []string{
+				"failed to list any resource type (18 failed): failed to list statefulsets: backend down",
+			},
+		},
+		{
+			name:    "only transport failures and not served",
+			every:   transport,
+			perType: map[string]error{"deployments": notFound},
+			wantErr: []string{"cannot reach API server api.example.test:6443: EOF"},
+			wantIs:  transport.Err,
+		},
+		{
+			name:    "forbidden ClusterRoleBindings do not count as a status failure",
+			every:   transport,
+			perType: map[string]error{"clusterrolebindings": forbidden},
+			wantErr: []string{"cannot reach API server api.example.test:6443: EOF"},
+		},
+		{
+			name:    "forbidden ClusterRoleBindings are not in the failure count",
+			every:   serviceUnavailable(),
+			perType: map[string]error{"clusterrolebindings": forbidden},
+			wantErr: []string{"(18 failed)"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hook := captureLogs(t, log.InfoLevel)
+			client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
+			client.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if err, ok := tc.perType[a.GetResource().Resource]; ok {
+					return true, nil, err
+				}
+				return tc.every != nil, nil, tc.every
+			})
+
+			result, err := FetchResources(context.Background(), client, "default", false)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				assert.Nil(t, result)
+				for _, want := range tc.wantErr {
+					assert.Contains(t, err.Error(), want)
+				}
+			}
+			if tc.wantIs != nil {
+				assert.ErrorIs(t, err, tc.wantIs)
+			}
+
+			var warns []string
+			for _, e := range entriesAt(hook, log.WarnLevel) {
+				warns = append(warns, e.Message)
+			}
+			assert.Equal(t, tc.wantWarn, warns)
+		})
+	}
+}
+
 func TestFetchResources_Pagination(t *testing.T) {
 	client := newFakeClient()
 	var seen []metav1.ListOptions
@@ -687,12 +823,40 @@ func TestFetchResources_Pagination(t *testing.T) {
 	assert.Equal(t, "page-2", seen[1].Continue)
 }
 
-func TestFetchResources_PaginationErrorOnLaterPage(t *testing.T) {
+func TestFetchResources_ExpiredContinueTokenFallsBackToFullList(t *testing.T) {
 	client := newFakeClient(makeObj("v1", "Service", "default", "web-svc"))
 	client.PrependReactor("list", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		opts := a.(k8stesting.ListActionImpl).ListOptions
 		if opts.Continue != "" {
 			return true, nil, apierrors.NewResourceExpired("continue token expired")
+		}
+		page := &unstructured.UnstructuredList{}
+		page.SetAPIVersion("apps/v1")
+		page.SetKind("DeploymentList")
+		page.Items = []unstructured.Unstructured{*makeObj("apps/v1", "Deployment", "default", "first")}
+		if opts.Limit == 0 {
+			page.Items = append(page.Items, *makeObj("apps/v1", "Deployment", "default", "second"))
+		} else {
+			page.SetContinue("page-2")
+		}
+		return true, page, nil
+	})
+
+	result, err := FetchResources(context.Background(), client, "default", false)
+	require.NoError(t, err)
+	assert.Len(t, result, 3, "the full list replaces the pages read so far")
+	names := namesOf(result)
+	assert.True(t, names["web-svc"])
+	assert.True(t, names["first"])
+	assert.True(t, names["second"])
+}
+
+func TestFetchResources_OtherErrorOnLaterPageSkipsTypeWhole(t *testing.T) {
+	hook := captureLogs(t, log.InfoLevel)
+	client := newFakeClient(makeObj("v1", "Service", "default", "web-svc"))
+	client.PrependReactor("list", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.(k8stesting.ListActionImpl).ListOptions.Continue != "" {
+			return true, nil, serviceUnavailable()
 		}
 		page := &unstructured.UnstructuredList{}
 		page.SetAPIVersion("apps/v1")
@@ -704,9 +868,11 @@ func TestFetchResources_PaginationErrorOnLaterPage(t *testing.T) {
 
 	result, err := FetchResources(context.Background(), client, "default", false)
 	require.NoError(t, err)
-	names := namesOf(result)
-	assert.True(t, names["web-svc"])
-	assert.False(t, names["first"], "a type that fails mid-list is skipped whole")
+	assert.Equal(t, map[string]bool{"web-svc": true}, namesOf(result))
+
+	warns := entriesAt(hook, log.WarnLevel)
+	require.Len(t, warns, 2)
+	assert.Contains(t, warns[1].Message, "deployments (503)")
 }
 
 func TestFetchResources_ContextCancellation(t *testing.T) {
@@ -739,7 +905,6 @@ func TestFetchResources_ContextCancellation(t *testing.T) {
 		require.Error(t, err)
 		assert.Nil(t, result)
 		assert.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, 3, listed, "no further types are listed after cancellation")
 	})
 
 	t.Run("deadline exceeded", func(t *testing.T) {

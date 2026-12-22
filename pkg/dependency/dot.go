@@ -8,6 +8,13 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+var dotEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// dotQuote writes s as a quoted DOT string. RBAC names may contain quotes.
+func dotQuote(s string) string {
+	return `"` + dotEscaper.Replace(s) + `"`
+}
+
 // connectedNodeIDs returns the sorted IDs of resources that take part in at
 // least one edge, as a parent with edges or as a child.
 func connectedNodeIDs(deps map[string][]Edge) []string {
@@ -44,7 +51,7 @@ func GenerateDOT(deps map[string][]Edge) string {
 	// Emit node declarations with category fill colors.
 	for _, node := range nodeIDs {
 		cat := Categories[CategoryForNode(node)]
-		fmt.Fprintf(&sb, "  \"%s\" [fillcolor=\"%s\"];\n", node, cat.Color)
+		fmt.Fprintf(&sb, "  %s [fillcolor=\"%s\"];\n", dotQuote(node), cat.Color)
 	}
 	sb.WriteString("\n")
 
@@ -58,7 +65,7 @@ func GenerateDOT(deps map[string][]Edge) string {
 	edgeCount := 0
 	for _, parent := range parents {
 		for _, edge := range deps[parent] {
-			fmt.Fprintf(&sb, "  \"%s\" -> \"%s\" [label=\"%s\"];\n", parent, edge.ChildID, edge.Reason)
+			fmt.Fprintf(&sb, "  %s -> %s [label=\"%s\"];\n", dotQuote(parent), dotQuote(edge.ChildID), edge.Reason)
 			edgeCount++
 		}
 	}

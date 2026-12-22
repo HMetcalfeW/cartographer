@@ -53,7 +53,6 @@ This document defines the coding standards, testing expectations, and convention
 - `cmd/analyze/` — The `analyze` subcommand.
 - `cmd/version/` — The `version` subcommand. Version injected via `-ldflags` at build time.
 - `pkg/dependency/` — Core dependency analysis engine: graph building, handlers, output generation.
-- `pkg/helm/` — Helm SDK integration for chart rendering.
 - `pkg/parser/` — YAML parsing into Kubernetes unstructured objects.
 
 ### Adding New Dependency Handlers
@@ -66,6 +65,7 @@ When adding support for a new Kubernetes resource type:
 6. Update the "Supported Resource Types" table in `README.md`.
 
 ### Label Selector Matching
+- Selectors match within a namespace, and an omitted namespace on either side matches any.
 - Selectors match pod labels: `buildSelectorTargets` reads `spec.template.metadata.labels` (`spec.jobTemplate.spec.template...` for CronJob, `metadata.labels` for Pod), never the controller's own labels.
 - Services use flat `map[string]string` selectors — build a `labels.Selector` with `labels.ValidatedSelectorFromSet`.
 - NetworkPolicy and PDB use full `metav1.LabelSelector` — use `handleSelector`, which converts with the unstructured converter and `metav1.LabelSelectorAsSelector`. Do not hand-roll matchLabels or matchExpressions matching.

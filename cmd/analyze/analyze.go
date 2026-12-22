@@ -13,7 +13,6 @@ import (
 	"github.com/HMetcalfeW/cartographer/pkg/cluster"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/HMetcalfeW/cartographer/pkg/filter"
-	"github.com/HMetcalfeW/cartographer/pkg/helm"
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
 )
 
@@ -25,13 +24,9 @@ var AnalyzeCmd = &cobra.Command{
 	Short: "Analyze Kubernetes manifests and generate a dependency graph",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		inputPath, _ := cmd.Flags().GetString("input")
-		chartPath, _ := cmd.Flags().GetString("chart")
 		clusterMode, _ := cmd.Flags().GetBool("cluster")
 		allNamespaces, _ := cmd.Flags().GetBool("all-namespaces")
-		valuesFile, _ := cmd.Flags().GetString("values")
-		version, _ := cmd.Flags().GetString("version")
 		namespace, _ := cmd.Flags().GetString("namespace")
-		releaseName, _ := cmd.Flags().GetString("release")
 		outputFormat, _ := cmd.Flags().GetString("output-format")
 		outputFile, _ := cmd.Flags().GetString("output-file")
 
@@ -40,17 +35,14 @@ var AnalyzeCmd = &cobra.Command{
 		if inputPath != "" {
 			sources++
 		}
-		if chartPath != "" {
-			sources++
-		}
 		if clusterMode {
 			sources++
 		}
 		if sources == 0 {
-			return fmt.Errorf("no input source provided; specify --input, --chart, or --cluster")
+			return fmt.Errorf("no input source provided; specify --input or --cluster")
 		}
 		if sources > 1 {
-			return fmt.Errorf("--input, --chart, and --cluster are mutually exclusive")
+			return fmt.Errorf("--input and --cluster are mutually exclusive")
 		}
 
 		// -A only valid with --cluster.
@@ -64,9 +56,7 @@ var AnalyzeCmd = &cobra.Command{
 
 		// Determine input source label for logging.
 		source := "file"
-		if chartPath != "" {
-			source = "chart"
-		} else if clusterMode {
+		if clusterMode {
 			source = "cluster"
 		}
 		logger := log.WithFields(log.Fields{
@@ -94,7 +84,7 @@ var AnalyzeCmd = &cobra.Command{
 			}
 
 		default:
-			k8sManifests, err := loadManifests(inputPath, chartPath, valuesFile, releaseName, version, namespace)
+			k8sManifests, err := loadManifests(inputPath)
 			if err != nil {
 				return err
 			}
@@ -125,29 +115,17 @@ var AnalyzeCmd = &cobra.Command{
 	},
 }
 
-// loadManifests reads YAML from a file or renders a Helm chart.
-func loadManifests(inputPath, chartPath, valuesFile, releaseName, version, namespace string) ([]byte, error) {
-	if inputPath != "" {
-		log.WithFields(log.Fields{
-			"func": "loadManifests",
-			"path": inputPath,
-		}).Debug("Reading YAML file")
-		data, err := os.ReadFile(inputPath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read input file: %w", err)
-		}
-		return data, nil
-	}
-
+// loadManifests reads YAML from a file.
+func loadManifests(inputPath string) ([]byte, error) {
 	log.WithFields(log.Fields{
-		"func":  "loadManifests",
-		"chart": chartPath,
-	}).Debug("Rendering Helm chart")
-	rendered, err := helm.RenderChart(chartPath, valuesFile, releaseName, version, namespace)
+		"func": "loadManifests",
+		"path": inputPath,
+	}).Debug("Reading YAML file")
+	data, err := os.ReadFile(inputPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read input file: %w", err)
 	}
-	return []byte(rendered), nil
+	return data, nil
 }
 
 // writeOutput dispatches to the appropriate output format handler.
@@ -207,13 +185,9 @@ func writeTextOutput(cmd *cobra.Command, content, outputFile, label string) erro
 
 func init() {
 	AnalyzeCmd.Flags().StringP("input", "i", "", "Path to Kubernetes YAML file")
-	AnalyzeCmd.Flags().StringP("chart", "c", "", "Chart reference or local path to a Helm chart (e.g. bitnami/postgres)")
 	AnalyzeCmd.Flags().Bool("cluster", false, "Analyze resources from a live Kubernetes cluster")
 	AnalyzeCmd.Flags().BoolP("all-namespaces", "A", false, "Fetch resources from all namespaces (requires --cluster)")
-	AnalyzeCmd.Flags().StringP("values", "v", "", "Path to a values file for the Helm chart")
-	AnalyzeCmd.Flags().StringP("release", "l", "cartographer-release", "Release name for the Helm chart")
-	AnalyzeCmd.Flags().String("version", "", "Chart version to pull (optional if remote charts specify a version)")
-	AnalyzeCmd.Flags().String("namespace", "", "Namespace to inject into the Helm rendered release or cluster scope")
+	AnalyzeCmd.Flags().String("namespace", "", "Namespace to query with --cluster")
 	AnalyzeCmd.Flags().String("output-format", "dot", "Output format: dot, mermaid, json, png, svg (default: dot)")
 	AnalyzeCmd.Flags().String("output-file", "", "Output file path (required for png/svg formats)")
 }

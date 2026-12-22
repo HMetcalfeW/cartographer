@@ -4,19 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/pager"
 )
 
 const (
@@ -144,6 +149,9 @@ func buildRESTConfig(kubeconfigPath, contextName string) (*rest.Config, error) {
 		return nil, fmt.Errorf("failed to build kubeconfig: %w", err)
 	}
 	applyDefaultTimeout(config)
+	// A run is one short burst of lists, which client-go's default of 5 per
+	// second only delays; the server's priority and fairness still applies.
+	config.QPS = -1
 	return config, nil
 }
 
@@ -161,42 +169,33 @@ func applyDefaultTimeout(config *rest.Config) {
 // namespace's ServiceAccounts are kept, since a binding is an edge source and
 // would otherwise be invisible.
 //
-// A resource type that is not served (404), forbidden (403) or fails with
-// another API status error is logged and skipped so the rest of the graph is
-// still built. An error is returned when the context ends, when the API server
-// cannot be reached, or when no resource type could be listed at all.
+// The first type is listed alone, then the rest concurrently; results keep the
+// order of supportedResources.
+// A type that is not served (404) or fails is logged and skipped so the rest of
+// the graph is still built. An error is returned when the context ends, or when
+// types failed and none could be listed.
 func FetchResources(
 	ctx context.Context,
 	client dynamic.Interface,
 	namespace string,
 	allNamespaces bool,
 ) ([]*unstructured.Unstructured, error) {
+	outcomes := listTypes(ctx, client, namespace, allNamespaces)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	var (
 		result []*unstructured.Unstructured
 		sum    listSummary
 	)
-
-	for _, rt := range supportedResources {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if rt.clusterScoped && !allNamespaces && !rt.namespaceSubjects {
+	for _, o := range outcomes {
+		if o.err != nil {
+			sum.record(o.rt, scopeNamespace(o.rt, namespace, allNamespaces), allNamespaces, o.err)
 			continue
 		}
-
-		items, err := fetchResourceType(ctx, client, rt, namespace, allNamespaces)
-		if err == nil {
-			sum.succeeded++
-			result = append(result, items...)
-			continue
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		if !isStatusError(err) {
-			return nil, unreachableError(err)
-		}
-		sum.record(rt, scopeNamespace(rt, namespace, allNamespaces), allNamespaces, err)
+		sum.succeeded++
+		result = append(result, o.items...)
 	}
 
 	if err := sum.finish(); err != nil {
@@ -206,13 +205,74 @@ func FetchResources(
 	return result, nil
 }
 
+// listOutcome is what listing one resource type produced.
+type listOutcome struct {
+	rt    resourceType
+	items []*unstructured.Unstructured
+	err   error
+}
+
+// listTypes lists the types that apply to the mode, the first alone and then the
+// rest at once, and returns the outcomes in table order.
+func listTypes(
+	ctx context.Context,
+	client dynamic.Interface,
+	namespace string,
+	allNamespaces bool,
+) []listOutcome {
+	var outcomes []listOutcome
+	for _, rt := range supportedResources {
+		if rt.clusterScoped && !allNamespaces && !rt.namespaceSubjects {
+			continue
+		}
+		outcomes = append(outcomes, listOutcome{rt: rt})
+	}
+
+	list := func(o *listOutcome) {
+		o.items, o.err = fetchResourceType(ctx, client, o.rt, namespace, allNamespaces)
+	}
+	list(&outcomes[0])
+	if failsEveryList(outcomes[0].err) {
+		return outcomes[:1]
+	}
+
+	var wg sync.WaitGroup
+	for i := 1; i < len(outcomes); i++ {
+		o := &outcomes[i]
+		wg.Go(func() { list(o) })
+	}
+	wg.Wait()
+	return outcomes
+}
+
+// failsEveryList reports whether err would recur for every other type, so that
+// listing them only repeats the cost: client-go does not cache a failed
+// credential plugin run and would run it once per type, and a server or proxy
+// that cannot be dialled would be waited for again. Go reports the proxy case as
+// "proxyconnect", wrapping the dial error. The plugin failure has no type, only
+// client-go's message prefix.
+func failsEveryList(err error) bool {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
+		return true
+	}
+	var urlErr *url.Error
+	return errors.As(err, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "getting credentials:")
+}
+
 // listSummary tallies the outcome of every list call so FetchResources can
 // decide whether a partial graph is still worth returning.
 type listSummary struct {
 	succeeded int
-	notFound  int
-	skipped   []string
-	firstErr  error
+	failed    []listFailure
+}
+
+// listFailure is held back until the outcome is known: per-type warnings are
+// only useful when the rest of the graph is returned.
+type listFailure struct {
+	rt        resourceType
+	namespace string
+	err       error
 }
 
 func (s *listSummary) record(rt resourceType, namespace string, allNamespaces bool, err error) {
@@ -220,53 +280,74 @@ func (s *listSummary) record(rt resourceType, namespace string, allNamespaces bo
 
 	switch {
 	case apierrors.IsNotFound(err):
-		s.notFound++
 		log.WithFields(fields).Debug("Resource type not served")
-		return
 	case apierrors.IsForbidden(err) && rt.namespaceSubjects && !allNamespaces:
 		// Namespace-limited users cannot list at cluster scope; that is expected.
 		log.WithFields(fields).Infof(
 			"Cannot list %s at cluster scope; cluster-level grants to this namespace's ServiceAccounts are not shown",
 			rt.gvr.Resource,
 		)
-		return
-	case apierrors.IsForbidden(err):
-		fields["namespace"] = namespace
-		log.WithFields(fields).Warn("Not permitted to list resource type")
-		s.fail(rt, "forbidden", err)
-		return
+	default:
+		s.failed = append(s.failed, listFailure{rt: rt, namespace: namespace, err: err})
 	}
-
-	fields["error"] = err
-	log.WithFields(fields).Warn("Failed to list resource type")
-	var status apierrors.APIStatus
-	errors.As(err, &status)
-	s.fail(rt, strconv.Itoa(int(status.Status().Code)), err)
 }
 
-func (s *listSummary) fail(rt resourceType, reason string, err error) {
-	s.skipped = append(s.skipped, fmt.Sprintf("%s (%s)", rt.gvr.Resource, reason))
-	if s.firstErr == nil {
-		s.firstErr = fmt.Errorf("failed to list %s: %w", rt.gvr.Resource, err)
+// warn logs the failure and returns its short reason for the summary.
+func (f listFailure) warn() string {
+	fields := log.Fields{"func": "listFailure.warn", "gvr": f.rt.gvr.String()}
+
+	if apierrors.IsForbidden(f.err) {
+		fields["namespace"] = f.namespace
+		log.WithFields(fields).Warn("Not permitted to list resource type")
+		return "forbidden"
 	}
+
+	fields["error"] = f.err
+	// url.Error repeats the request URL, which can hold a username.
+	var urlErr *url.Error
+	if errors.As(f.err, &urlErr) {
+		fields["error"] = urlErr.Err
+	}
+	log.WithFields(fields).Warn("Failed to list resource type")
+	var status apierrors.APIStatus
+	if !errors.As(f.err, &status) {
+		return "unreachable"
+	}
+	return strconv.Itoa(int(status.Status().Code))
 }
 
 func (s *listSummary) finish() error {
 	fields := log.Fields{"func": "FetchResources"}
 
-	if s.succeeded == 0 && s.firstErr != nil {
-		return fmt.Errorf("failed to list any resource type (%d failed): %w", len(s.skipped), s.firstErr)
+	if s.succeeded == 0 && len(s.failed) > 0 {
+		return s.totalFailure()
 	}
-	if s.succeeded == 0 && len(s.skipped) == 0 {
+	if s.succeeded == 0 {
 		log.WithFields(fields).Warn("no supported resource types are served by this cluster")
 	}
-	if len(s.skipped) > 0 {
-		fields["skipped"] = len(s.skipped)
-		log.WithFields(fields).Warnf(
-			"Graph is incomplete, skipped resource types: [%s]", strings.Join(s.skipped, ", "),
-		)
+	if len(s.failed) == 0 {
+		return nil
 	}
+
+	skipped := make([]string, len(s.failed))
+	for i, f := range s.failed {
+		skipped[i] = fmt.Sprintf("%s (%s)", f.rt.gvr.Resource, f.warn())
+	}
+	fields["skipped"] = len(skipped)
+	log.WithFields(fields).Warnf("Graph is incomplete, skipped resource types: [%s]", strings.Join(skipped, ", "))
 	return nil
+}
+
+// totalFailure is the error for a run that listed nothing. Any API status error
+// shows the server was reached, so it wins over transport failures.
+func (s *listSummary) totalFailure() error {
+	for _, f := range s.failed {
+		if isStatusError(f.err) {
+			return fmt.Errorf("failed to list any resource type (%d failed): failed to list %s: %w",
+				len(s.failed), f.rt.gvr.Resource, f.err)
+		}
+	}
+	return unreachableError(s.failed[0].err)
 }
 
 func isStatusError(err error) bool {
@@ -296,6 +377,8 @@ func scopeNamespace(rt resourceType, namespace string, allNamespaces bool) strin
 	return namespace
 }
 
+// fetchResourceType returns every object of one type. The pager falls back to a
+// full list when a continue token expires between pages.
 func fetchResourceType(
 	ctx context.Context,
 	client dynamic.Interface,
@@ -310,25 +393,24 @@ func fetchResourceType(
 		ri = client.Resource(rt.gvr)
 	}
 
-	var result []*unstructured.Unstructured
-	opts := metav1.ListOptions{Limit: listPageSize}
-	for {
-		list, err := ri.List(ctx, opts)
-		if err != nil {
-			return nil, err
-		}
-		for i := range list.Items {
-			item := &list.Items[i]
-			if rt.namespaceSubjects && !allNamespaces && !grantsToNamespace(item, namespace) {
-				continue
-			}
-			result = append(result, item)
-		}
-		if list.GetContinue() == "" {
-			return result, nil
-		}
-		opts.Continue = list.GetContinue()
+	page := func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
+		return ri.List(ctx, opts)
 	}
+	list, _, err := pager.New(page).List(ctx, metav1.ListOptions{Limit: listPageSize})
+	if err != nil {
+		return nil, err
+	}
+
+	var result []*unstructured.Unstructured
+	err = meta.EachListItem(list, func(o runtime.Object) error {
+		item := o.(*unstructured.Unstructured)
+		if rt.namespaceSubjects && !allNamespaces && !grantsToNamespace(item, namespace) {
+			return nil
+		}
+		result = append(result, item)
+		return nil
+	})
+	return result, err
 }
 
 // grantsToNamespace reports whether obj has a ServiceAccount subject in

@@ -10,9 +10,31 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// gatherSelectorEdges resolves the label selector of a Service, NetworkPolicy
+// or PodDisruptionBudget. A custom resource of the same kind has its own
+// selector semantics, so it gets no selector edges.
+func gatherSelectorEdges(
+	obj *unstructured.Unstructured,
+	targets []selectorTarget,
+	deps map[string][]Edge,
+) {
+	if !isBuiltIn(obj) {
+		return
+	}
+	switch obj.GetKind() {
+	case "Service":
+		handleServiceLabelSelector(obj, targets, deps)
+	case "NetworkPolicy":
+		handleSelector(obj, targets, deps, networkPolicySelectorPath, "podSelector")
+	case "PodDisruptionBudget":
+		handleSelector(obj, targets, deps, pdbSelectorPath, "pdbSelector")
+	}
+}
+
 // handleServiceLabelSelector records each pod source selected by the Service's
 // .spec.selector as a child with Reason="selector". A Service without a
-// selector selects nothing.
+// selector selects nothing, and neither does an ExternalName Service, whose
+// selector Kubernetes ignores.
 func handleServiceLabelSelector(
 	svc *unstructured.Unstructured,
 	targets []selectorTarget,
@@ -23,6 +45,9 @@ func handleServiceLabelSelector(
 		"kind": svc.GetKind(),
 		"name": svc.GetName(),
 	})
+	if svcType, _, _ := unstructured.NestedString(svc.Object, "spec", "type"); svcType == "ExternalName" {
+		return
+	}
 	raw, found, err := unstructured.NestedFieldNoCopy(svc.Object, "spec", "selector")
 	if err != nil {
 		localLogger.WithError(err).Warn("Could not retrieve .spec.selector from Service")
@@ -119,7 +144,7 @@ func addSelectorEdges(
 	reason string,
 ) {
 	id := ResourceID(obj)
-	for _, tgtID := range matchTargets(targets, sel) {
+	for _, tgtID := range matchTargets(targets, obj.GetNamespace(), sel) {
 		deps[id] = append(deps[id], Edge{ChildID: tgtID, Reason: reason})
 		log.WithFields(log.Fields{
 			"func":     "addSelectorEdges",
