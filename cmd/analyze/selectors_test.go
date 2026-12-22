@@ -73,6 +73,7 @@ var (
 		{From: "Service/nginx", To: "StatefulSet/web", Reason: "selector"},
 		{From: "NetworkPolicy/default-deny", To: "StatefulSet/web", Reason: "podSelector"},
 		{From: "NetworkPolicy/default-deny", To: "Job/migrate", Reason: "podSelector"},
+		{From: "StatefulSet/web", To: "Service/nginx", Reason: "serviceName"},
 	}
 
 	selectorMermaidNodeRe = regexp.MustCompile(`(?m)^\s*(\w+)\["([^"]+)"\]\s*$`)
