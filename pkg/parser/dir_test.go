@@ -1,0 +1,421 @@
+package parser_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/HMetcalfeW/cartographer/pkg/parser"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/yaml"
+)
+
+const (
+	kustomizeSkip = "files are read as written; for the built result run kustomize build"
+	helmHint      = "; if this is a Helm template, render the chart first: helm template <chart> | cartographer analyze -"
+	valuesYAML    = "replicaCount: 2\nimage:\n  repository: nginx\n"
+)
+
+func configMap(name string) string {
+	return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\n"
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	require.NoError(t, os.Symlink(target, link))
+}
+
+func objectNames(objs []*unstructured.Unstructured) []string {
+	var names []string
+	for _, o := range objs {
+		names = append(names, o.GetName())
+	}
+	return names
+}
+
+func under(dir string, skipped ...parser.Skipped) []parser.Skipped {
+	var out []parser.Skipped
+	for _, s := range skipped {
+		out = append(out, parser.Skipped{Path: filepath.Join(dir, s.Path), Reason: s.Reason})
+	}
+	return out
+}
+
+func TestParseDir(t *testing.T) {
+	tests := []struct {
+		name    string
+		files   map[string]string
+		want    []string
+		skipped []parser.Skipped
+	}{
+		{
+			name: "nested directories in lexical order",
+			files: map[string]string{
+				"z.yaml":     configMap("z"),
+				"b/c/d.yaml": configMap("bcd"),
+				"b/a.yaml":   configMap("ba"),
+				"a.yaml":     configMap("a"),
+				"c.yaml":     configMap("c"),
+			},
+			want: []string{"a", "ba", "bcd", "c", "z"},
+		},
+		{
+			name: "json, yml and upper-case extensions",
+			files: map[string]string{
+				"a.json": `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"json"}}`,
+				"b.yml":  configMap("yml"),
+				"c.YAML": configMap("upper"),
+				"d.Json": `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"mixed"}}`,
+			},
+			want: []string{"json", "yml", "upper", "mixed"},
+		},
+		{
+			name: "multi-document file, List and generateName",
+			files: map[string]string{
+				"a.yaml": configMap("one") + "---\n" + configMap("two"),
+				"b.yaml": "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Pod\n  metadata:\n    name: item\n",
+				"c.yaml": "apiVersion: batch/v1\nkind: Job\nmetadata:\n  generateName: gen-\n",
+			},
+			want: []string{"one", "two", "item", "gen-*"},
+		},
+		{
+			name: "values.yaml beside a manifest",
+			files: map[string]string{
+				"cm.yaml":     configMap("cm"),
+				"values.yaml": valuesYAML,
+			},
+			want:    []string{"cm"},
+			skipped: []parser.Skipped{{Path: "values.yaml", Reason: "document 1: missing kind"}},
+		},
+		{
+			name: "documents that are not objects",
+			files: map[string]string{
+				"a.yaml": "- one\n- two\n---\njust text\n---\n" + configMap("kept") + "---\n42\n",
+				"b.yaml": "kind: Deployment\nmetadata:\n  name: a\n",
+				"c.yaml": "apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\n",
+				"d.yaml": "apiVersion: v1\n",
+				"e.json": `[{"name":"a"}]`,
+				"f.json": `{"name":"pkg","version":"1.0.0"}`,
+				"g.yaml": "kind: List\nitems: []\n",
+			},
+			want: []string{"kept"},
+			skipped: []parser.Skipped{
+				{Path: "a.yaml", Reason: "document 1: expected a mapping, got a list"},
+				{Path: "a.yaml", Reason: "document 2: expected a mapping, got a single value"},
+				{Path: "a.yaml", Reason: "document 4: expected a mapping, got a single value"},
+				{Path: "b.yaml", Reason: "document 1: Deployment is missing apiVersion"},
+				{Path: "c.yaml", Reason: "document 1: Cluster is missing metadata.name"},
+				{Path: "d.yaml", Reason: "document 1: missing kind"},
+				{Path: "e.json", Reason: "document 1: expected a mapping, got a list"},
+				{Path: "f.json", Reason: "document 1: missing kind"},
+				{Path: "g.yaml", Reason: "document 1: List is missing apiVersion"},
+			},
+		},
+		{
+			// A list's entries are not mapping keys, so repeats lose nothing.
+			name: "list that repeats the words kind and metadata",
+			files: map[string]string{
+				"a.yaml": configMap("a"),
+				"b.yaml": "- kind\n- x\n- kind\n- metadata\n- y\n- metadata\n",
+			},
+			want:    []string{"a"},
+			skipped: []parser.Skipped{{Path: "b.yaml", Reason: "document 1: expected a mapping, got a list"}},
+		},
+		{
+			name: "empty documents and files are not recorded",
+			files: map[string]string{
+				"a.yaml": "---\n# comment\n---\n{}\n---\n" + configMap("a"),
+				"b.yaml": "",
+				"c.yaml": "# only a comment\n",
+			},
+			want: []string{"a"},
+		},
+		{
+			name: "dot files and directories are not read",
+			files: map[string]string{
+				".hidden.yaml":        "invalid: [",
+				".git/config.yaml":    "invalid: [",
+				"sub/.cache/a.yaml":   "invalid: [",
+				"sub/.a.yaml":         "invalid: [",
+				"sub/b.yaml":          configMap("b"),
+				".cartographer.yaml":  valuesYAML,
+				"visible/.keep/c.yml": configMap("c"),
+			},
+			want: []string{"b"},
+		},
+		{
+			name: "other files are ignored without a notice",
+			files: map[string]string{
+				"README.md":       "invalid: [",
+				"Kustomization":   "invalid: [",
+				"yaml":            "invalid: [",
+				"a.yaml.bak":      "invalid: [",
+				"dir.yaml/b.yaml": configMap("b"),
+			},
+			want: []string{"b"},
+		},
+		{
+			name: "kustomization files at any depth are not parsed",
+			files: map[string]string{
+				"a.yaml":                     configMap("a"),
+				"kustomization.yaml":         "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n",
+				"overlay/kustomization.yml":  "invalid: [",
+				"overlay/kustomization.json": `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"json"}}`,
+			},
+			want: []string{"a", "json"},
+			skipped: []parser.Skipped{
+				{Path: "kustomization.yaml", Reason: kustomizeSkip},
+				{Path: "overlay/kustomization.yml", Reason: kustomizeSkip},
+			},
+		},
+		{
+			name: "Chart.yaml below the root is not the chart error",
+			files: map[string]string{
+				"a.yaml":            configMap("a"),
+				"charts/Chart.yaml": "apiVersion: v2\nname: sub\n",
+			},
+			want:    []string{"a"},
+			skipped: []parser.Skipped{{Path: "charts/Chart.yaml", Reason: "document 1: missing kind"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, tt.files)
+
+			objs, skipped, err := parser.ParseDir(dir)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, objectNames(objs))
+			assert.Equal(t, under(dir, tt.skipped...), skipped)
+		})
+	}
+}
+
+func TestParseDir_RelativeRoot(t *testing.T) {
+	tests := []struct {
+		name, workdir, dir, skipped string
+	}{
+		{name: "dot", workdir: ".", dir: ".", skipped: "values.yaml"},
+		{name: "dot dot", workdir: "sub", dir: "..", skipped: "../values.yaml"},
+		{name: "trailing separator", workdir: ".", dir: "./", skipped: "values.yaml"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"sub/a.yaml": configMap("a"), "values.yaml": valuesYAML})
+			t.Chdir(filepath.Join(dir, tt.workdir))
+
+			objs, skipped, err := parser.ParseDir(tt.dir)
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{"a"}, objectNames(objs))
+			assert.Equal(t, []parser.Skipped{{Path: tt.skipped, Reason: "document 1: missing kind"}}, skipped)
+		})
+	}
+}
+
+func TestParseDir_Symlinks(t *testing.T) {
+	t.Run("root is a symlink and paths are reported through it", func(t *testing.T) {
+		target, parent := t.TempDir(), t.TempDir()
+		writeFiles(t, target, map[string]string{"a.yaml": configMap("a"), "values.yaml": valuesYAML})
+		link := filepath.Join(parent, "link")
+		symlink(t, target, link)
+
+		objs, skipped, err := parser.ParseDir(link)
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a"}, objectNames(objs))
+		assert.Equal(t, under(link, parser.Skipped{Path: "values.yaml", Reason: "document 1: missing kind"}), skipped)
+	})
+
+	t.Run("file is read and directory is not entered", func(t *testing.T) {
+		outside, dir := t.TempDir(), t.TempDir()
+		writeFiles(t, outside, map[string]string{"file.yaml": configMap("linked"), "more/b.yaml": configMap("b")})
+		writeFiles(t, dir, map[string]string{"z.yaml": configMap("z")})
+		symlink(t, filepath.Join(outside, "file.yaml"), filepath.Join(dir, "a.yaml"))
+		symlink(t, filepath.Join(outside, "more"), filepath.Join(dir, "more"))
+		symlink(t, filepath.Join(outside, "file.yaml"), filepath.Join(dir, "notes.txt"))
+		symlink(t, filepath.Join(outside, "gone"), filepath.Join(dir, "gone.txt"))
+		symlink(t, filepath.Join(outside, "gone"), filepath.Join(dir, ".#z.yaml"))
+
+		objs, skipped, err := parser.ParseDir(dir)
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"linked", "z"}, objectNames(objs))
+		assert.Equal(t, under(dir, parser.Skipped{Path: "more", Reason: "symlink to a directory"}), skipped)
+	})
+
+	t.Run("broken symlink with a matching extension is an error", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"a.yaml": configMap("a")})
+		symlink(t, filepath.Join(dir, "gone"), filepath.Join(dir, "b.yaml"))
+
+		objs, skipped, err := parser.ParseDir(dir)
+
+		require.ErrorIs(t, err, os.ErrNotExist)
+		assert.Contains(t, err.Error(), filepath.Join(dir, "b.yaml")+": broken symlink")
+		assert.Nil(t, objs)
+		assert.Nil(t, skipped)
+	})
+}
+
+func TestParseDir_FileErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		hint    bool
+	}{
+		{name: "invalid YAML", content: "kind: [\n"},
+		{name: "invalid JSON", content: `{"kind": ]`},
+		{name: "template expression", content: "metadata:\n  name: {{ .Release.Name }}\n", hint: true},
+		{name: "template action first", content: "{{- if .Values.on }}\n" + configMap("a") + "{{- end }}\n", hint: true},
+		{name: "bad List item", content: "apiVersion: v1\nkind: List\nitems:\n- kind: Pod\n"},
+		{name: "scalar List item with braces", content: "apiVersion: v1\nkind: List\nitems:\n- '{{ x }}'\n"},
+		{name: "List items not a list", content: "apiVersion: v1\nkind: List\nitems: nope\n"},
+		{name: "object lost to a missing separator", content: configMap("a") + configMap("b")},
+		{name: "object lost after a skipped document", content: "kind: a\n...\n" + configMap("b")},
+		{name: "repeated key in a document that is not an object", content: "metadata: a\nmetadata: b\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			// values.yaml is skipped before the error, which must still drop the entry.
+			writeFiles(t, dir, map[string]string{"a.yaml": configMap("fine"), "b/values.yaml": valuesYAML, "sub/bad.yaml": tt.content})
+
+			objs, skipped, err := parser.ParseDir(dir)
+
+			require.Error(t, err)
+			assert.Nil(t, objs)
+			assert.Nil(t, skipped)
+			assert.Contains(t, err.Error(), filepath.Join(dir, "sub", "bad.yaml")+": document ")
+			if tt.hint {
+				assert.Contains(t, err.Error(), helmHint)
+			} else {
+				assert.NotContains(t, err.Error(), "helm template")
+			}
+		})
+	}
+}
+
+func TestParseYAML_DecoderErrorStaysWrapped(t *testing.T) {
+	_, err := parser.ParseYAML([]byte("kind: [\n"))
+
+	var syntax yaml.YAMLSyntaxError
+	assert.ErrorAs(t, err, &syntax)
+}
+
+func TestParseDir_ListItemErrorMatchesParseYAML(t *testing.T) {
+	content := configMap("a") + "---\napiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Pod\n"
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"a.yaml": content})
+
+	_, want := parser.ParseYAML([]byte(content))
+	require.EqualError(t, want, "document 2: List item 1: Pod is missing metadata.name")
+	_, _, err := parser.ParseDir(dir)
+
+	assert.EqualError(t, err, filepath.Join(dir, "a.yaml")+": "+want.Error())
+}
+
+func TestParseDir_NoObjects(t *testing.T) {
+	tests := []struct {
+		name    string
+		files   map[string]string
+		skipped []parser.Skipped
+	}{
+		{name: "empty directory"},
+		{
+			name:    "only documents to skip",
+			files:   map[string]string{"values.yaml": valuesYAML},
+			skipped: []parser.Skipped{{Path: "values.yaml", Reason: "document 1: missing kind"}},
+		},
+		{name: "only ignored files", files: map[string]string{"README.md": "# hi", ".a.yaml": configMap("a")}},
+		{name: "only an empty List", files: map[string]string{"a.yaml": "apiVersion: v1\nkind: List\nitems: []\n"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, tt.files)
+
+			objs, skipped, err := parser.ParseDir(dir)
+
+			require.EqualError(t, err, "no Kubernetes objects found under "+dir)
+			assert.Nil(t, objs)
+			assert.Equal(t, under(dir, tt.skipped...), skipped)
+		})
+	}
+}
+
+func TestParseDir_HelmChart(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"Chart.yaml":        "apiVersion: v2\nname: c\n",
+		"AAA.yaml":          "invalid: [",
+		"templates/cm.yaml": "{{ .Values.x }}",
+	})
+	link := filepath.Join(t.TempDir(), "link")
+	symlink(t, dir, link)
+
+	for _, path := range []string{dir, link} {
+		_, _, err := parser.ParseDir(path)
+
+		assert.EqualError(t, err, path+" is a Helm chart; render it first: helm template "+path+" | cartographer analyze -")
+	}
+}
+
+func TestParseDir_NotADirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"a.yaml": configMap("a")})
+	symlink(t, filepath.Join(dir, "a.yaml"), filepath.Join(dir, "link"))
+
+	for name, path := range map[string]string{
+		"file":            filepath.Join(dir, "a.yaml"),
+		"symlink to file": filepath.Join(dir, "link"),
+		"missing path":    filepath.Join(dir, "nope"),
+		"empty path":      "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			objs, skipped, err := parser.ParseDir(path)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), path)
+			assert.Nil(t, objs)
+			assert.Nil(t, skipped)
+		})
+	}
+}
+
+func TestParseDir_Unreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	for name, path := range map[string]string{"file": "sub/a.yaml", "directory": "sub"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"b.yaml": configMap("b"), "sub/a.yaml": configMap("a")})
+			locked := filepath.Join(dir, path)
+			require.NoError(t, os.Chmod(locked, 0))
+			t.Cleanup(func() { assert.NoError(t, os.Chmod(locked, 0o700)) })
+
+			_, _, err := parser.ParseDir(dir)
+
+			require.ErrorIs(t, err, os.ErrPermission)
+			assert.Contains(t, err.Error(), path)
+		})
+	}
+}

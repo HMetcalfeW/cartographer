@@ -8,7 +8,7 @@ This document defines the coding standards, testing expectations, and convention
 - **Linter**: `golangci-lint` — all code must pass with zero issues before committing.
 - **Test framework**: `testing` stdlib + `github.com/stretchr/testify` (assert/require).
 - **CLI framework**: Cobra.
-- **CI**: GitHub Actions runs lint, test, and build on every push and PR.
+- **CI**: GitHub Actions runs lint, test, and build on every PR to `main` and every push to `main`.
 
 ## Code Style
 
@@ -24,7 +24,7 @@ This document defines the coding standards, testing expectations, and convention
 ### Coverage
 - **Target**: 85%+ overall, no exported function below 80%.
 - Run `go test -coverprofile=coverage.out ./...` and `go tool cover -func=coverage.out` to verify.
-- CI enforces lint, test, and build on every push.
+- CI enforces lint, test, and build on every PR; `make test` fails under 85% total coverage.
 
 ### Test Structure
 - **Unit tests** go in `_test.go` files alongside the code they test, in the same package (for internal functions) or `_test` package (for black-box testing of exported APIs).

@@ -6,8 +6,10 @@ repos:
         entry: make lint
         language: system
         types: [go]
+        pass_filenames: false
       - id: make-test
         name: make test
         entry: make test
         language: system
         types: [go]
+        pass_filenames: false

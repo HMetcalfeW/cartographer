@@ -18,8 +18,8 @@ func dotQuote(s string) string {
 // (Workloads, Networking, Config & Storage, etc.). Nodes are colored with
 // fill colors instead of grouped into subgraph clusters, allowing GraphViz
 // to freely optimize node placement for minimal edge crossings.
-// Only nodes that participate in at least one edge are emitted. Node names
-// carry the namespace only when the graph spans more than one.
+// Only the nodes that Connected returns are emitted. Node names carry the
+// namespace only when the graph spans more than one.
 func GenerateDOT(g *Graph) string {
 	var sb strings.Builder
 	sb.WriteString("digraph G {\n")
