@@ -17,7 +17,8 @@ var (
 	// backslash escape for the quote that delimits it. A backtick starts
 	// Markdown and "%%{" a directive. Mermaid looks for "$$" math and ":fa-"
 	// icons after it has decoded the entities, so those two are written as
-	// visible escapes. A written "\n" still breaks the line, which is harmless.
+	// visible escapes. Some versions break the line at a written "\n", which is
+	// harmless.
 	mermaidEscaper = strings.NewReplacer(
 		`"`, "#quot;",
 		"#", "#35;",
