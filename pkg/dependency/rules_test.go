@@ -1,6 +1,7 @@
 package dependency_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -944,4 +945,302 @@ func TestRules_AdmissionAndConversionEveryFormat(t *testing.T) {
 		"MutatingWebhookConfiguration/injector", "Service/inject-hook",
 		"MutatingAdmissionPolicyBinding/add-labels", "MutatingAdmissionPolicy/set-labels",
 		"ValidatingAdmissionPolicyBinding/check-labels", "ValidatingAdmissionPolicy/need-labels")
+}
+
+// gatewayObject writes a Gateway API document.
+func gatewayObject(kind, name, namespace, spec string) string {
+	return object("gateway.networking.k8s.io/v1", kind, name, namespace, "spec: "+spec)
+}
+
+// Rows 35 to 46 of the reference rule table. Each has a near miss that must
+// give no edge.
+func TestRules_TypedReferenceRows(t *testing.T) {
+	const (
+		gateway     = "default/Gateway/g -"
+		ingress     = "default/Ingress/i -"
+		listenerSet = "default/ListenerSet/l -"
+		hpa         = "default/HorizontalPodAutoscaler/h -"
+	)
+	gw := func(spec string) string { return gatewayObject("Gateway", "g", "", spec) }
+	ls := func(spec string) string { return gatewayObject("ListenerSet", "l", "", spec) }
+	class := func(spec string) string { return gatewayObject("GatewayClass", "c", "", spec) }
+	net := func(kind, name, spec string) string {
+		return object("networking.k8s.io/v1", kind, name, "", "spec: "+spec)
+	}
+	autoscaler := func(spec string) string {
+		return object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "", "spec: "+spec)
+	}
+	vpa := func(spec string) string {
+		return object("autoscaling.k8s.io/v1", "VerticalPodAutoscaler", "v", "", "spec: "+spec)
+	}
+	const (
+		params = "{group: example.com, kind: Config, name: x}"
+		bucket = "{apiGroup: example.com, kind: Bucket, name: x}"
+		target = "{apiVersion: apps/v1, kind: Deployment, name: x}"
+	)
+
+	type row struct{ name, manifest, want, miss string }
+	tests := []row{
+		{"35 gatewayClassName", gw("{gatewayClassName: x}"),
+			gateway + "gatewayClass-> GatewayClass/x", gw("{gatewayClass: x}")},
+		{"36 Gateway certificateRefs", gw("{listeners: [{tls: {certificateRefs: [{name: x}]}}]}"),
+			gateway + "certificateRef-> default/Secret/x", gw("{listeners: [{certificateRefs: [{name: x}]}]}")},
+		{"39 GatewayClass parametersRef", class("{parametersRef: " + params + "}"),
+			"GatewayClass/c -parametersRef-> Config.example.com/x", class("{parameters: " + params + "}")},
+		{"39 parametersRef with namespace",
+			class("{parametersRef: {group: example.com, kind: Config, name: x, namespace: ops}}"),
+			"GatewayClass/c -parametersRef-> ops/Config.example.com/x", class("{parametersRef: {name: x}}")},
+		{"40 infrastructure parametersRef", gw("{infrastructure: {parametersRef: " + params + "}}"),
+			gateway + "parametersRef-> default/Config.example.com/x", gw("{parametersRef: " + params + "}")},
+		{"41 rule resource backend", net("Ingress", "i", "{rules: [{http: {paths: [{backend: {resource: "+bucket+"}}]}}]}"),
+			ingress + "ingressBackend-> default/Bucket.example.com/x",
+			net("Ingress", "i", "{rules: [{http: {paths: [{resource: "+bucket+"}]}}]}")},
+		{"41 default resource backend", net("Ingress", "i", "{defaultBackend: {resource: "+bucket+"}}"),
+			ingress + "ingressBackend-> default/Bucket.example.com/x", net("Ingress", "i", "{backend: {resource: "+bucket+"}}")},
+		{"42 IngressClass parameters", net("IngressClass", "c", "{parameters: "+bucket+"}"),
+			"IngressClass/c -parameters-> Bucket.example.com/x", net("IngressClass", "c", "{parametersRef: "+bucket+"}")},
+		{"42 parameters in a namespace",
+			net("IngressClass", "c", "{parameters: {apiGroup: example.com, kind: Bucket, name: x, namespace: ops, scope: Namespace}}"),
+			"IngressClass/c -parameters-> ops/Bucket.example.com/x",
+			net("IngressClass", "c", "{parameters: {apiGroup: example.com, kind: Bucket, name: x, scope: Namespace}}")},
+		{"43 describedObject", autoscaler("{metrics: [{type: Object, object: {describedObject: " + target + "}}]}"),
+			hpa + "describedObject-> default/Deployment/x", autoscaler("{metrics: [{describedObject: " + target + "}]}")},
+		{"44 VPA targetRef", vpa("{targetRef: " + target + "}"),
+			"default/VerticalPodAutoscaler/v -targetRef-> default/Deployment/x",
+			vpa("{scaleTargetRef: " + target + "}")},
+		{"45 ListenerSet parentRef", ls("{parentRef: {name: x, namespace: ops}}"),
+			listenerSet + "parentRef-> ops/Gateway/x", ls("{parentRefs: [{name: x}]}")},
+		{"46 ListenerSet certificateRefs", ls("{listeners: [{tls: {certificateRefs: [{name: x, namespace: ops}]}}]}"),
+			listenerSet + "certificateRef-> ops/Secret/x", ls("{listeners: [{tls: {certificateRef: {name: x}}}]}")},
+	}
+	for _, kind := range []string{"HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute", "UDPRoute"} {
+		route := func(spec string) string { return gatewayObject(kind, "r", "", spec) }
+		from := "default/" + kind + "/r -"
+		tests = append(tests,
+			row{"37 " + kind + " parentRefs", route("{parentRefs: [{name: x}]}"),
+				from + "parentRef-> default/Gateway/x", route("{parentRef: {name: x}}")},
+			row{"38 " + kind + " backendRefs", route("{rules: [{backendRefs: [{name: x}]}]}"),
+				from + "backendRef-> default/Service/x", route("{backendRefs: [{name: x}]}")})
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{})
+			assert.Equal(t, []string{tt.want}, edgeList(g))
+			assert.Empty(t, buildYAML(t, tt.miss, dependency.Options{}).Edges, "near miss")
+		})
+	}
+}
+
+// What a reference leaves out comes from the row, and what it writes wins.
+func TestRules_TypedReferenceDefaults(t *testing.T) {
+	route := func(spec string) string { return gatewayObject("HTTPRoute", "r", "prod", spec) }
+	parent := func(ref string) string { return route("{parentRefs: [" + ref + "]}") }
+	backend := func(ref string) string { return route("{rules: [{backendRefs: [" + ref + "]}]}") }
+	class := func(ref string) string { return gatewayObject("GatewayClass", "c", "", "{parametersRef: "+ref+"}") }
+	ingressClass := func(ref string) string {
+		return object("networking.k8s.io/v1", "IngressClass", "c", "", "spec: {parameters: "+ref+"}")
+	}
+	vpa := func(ref string) string {
+		return object("autoscaling.k8s.io/v1", "VerticalPodAutoscaler", "v", "prod", "spec: {targetRef: "+ref+"}")
+	}
+	config := func(apiVersion, namespace string) string { return object(apiVersion, "Config", "x", namespace) }
+	istioGateway := object("networking.istio.io/v1", "Gateway", "x", "prod")
+	knativeService := object("serving.knative.dev/v1", "Service", "x", "prod")
+	const (
+		params   = "{group: example.com, kind: Config, name: x}"
+		from     = "prod/HTTPRoute/r -"
+		fromVPA  = "prod/VerticalPodAutoscaler/v -targetRef-> "
+		fromGC   = "GatewayClass/c -parametersRef-> "
+		fromIC   = "IngressClass/c -parameters-> "
+		custom   = "Config.example.com/x"
+		declared = "default/Config.example.com/x"
+	)
+	tests := []struct {
+		name, manifest string
+		want           []string
+		phantom        []string
+	}{
+		{"backendRefs without kind is a Service", backend("{name: x}") + object("v1", "Service", "x", "prod"),
+			[]string{from + "backendRef-> prod/Service/x"}, nil},
+		{"backendRefs of another kind", backend("{group: example.com, kind: Bucket, name: x}") +
+			object("v1", "Service", "x", "prod"),
+			[]string{from + "backendRef-> prod/Bucket.example.com/x"}, []string{"prod/Bucket.example.com/x"}},
+		{"backendRefs of a custom Service", backend("{group: serving.knative.dev, kind: Service, name: x}") +
+			object("v1", "Service", "x", "prod"),
+			[]string{from + "backendRef-> prod/Service.serving.knative.dev/x"},
+			[]string{"prod/Service.serving.knative.dev/x"}},
+		{"parentRefs across namespaces", parent("{name: x, namespace: infra}") +
+			gatewayObject("Gateway", "x", "infra", "{}") + gatewayObject("Gateway", "x", "prod", "{}"),
+			[]string{from + "parentRef-> infra/Gateway/x"}, nil},
+		{"parentRefs of kind ListenerSet", parent("{kind: ListenerSet, name: x}") +
+			gatewayObject("ListenerSet", "x", "prod", "{}"),
+			[]string{from + "parentRef-> prod/ListenerSet/x"}, nil},
+		{"parentRefs of kind Service", parent(`{group: "", kind: Service, name: x}`) +
+			object("v1", "Service", "x", "prod"),
+			[]string{from + "parentRef-> prod/Service/x"}, nil},
+		{"parentRefs of an undeclared Service", parent(`{group: "", kind: Service, name: x}`),
+			[]string{from + "parentRef-> prod/Service/x"}, []string{"prod/Service/x"}},
+		{"parentRefs does not reach an Istio Gateway", parent("{name: x}") + istioGateway,
+			[]string{from + "parentRef-> prod/Gateway/x"}, []string{"prod/Gateway/x"}},
+		{"parentRefs beside an Istio Gateway", parent("{name: x}") + istioGateway +
+			gatewayObject("Gateway", "x", "prod", "{}"), []string{from + "parentRef-> prod/Gateway/x"}, nil},
+		{"backendRefs does not reach a Knative Service", backend("{name: x}") + knativeService,
+			[]string{from + "backendRef-> prod/Service/x"}, []string{"prod/Service/x"}},
+		{"backendRefs beside a Knative Service", backend("{name: x}") + knativeService +
+			object("v1", "Service", "x", "prod"), []string{from + "backendRef-> prod/Service/x"}, nil},
+		{"parentRefs of kind Service without group", parent("{kind: Service, name: x}") +
+			object("v1", "Service", "x", "prod"), []string{from + "parentRef-> prod/Service/x"}, nil},
+		{"parentRefs of kind Service without group, no namespace written",
+			parent("{kind: Service, name: x}") + object("v1", "Service", "x", ""),
+			[]string{from + "parentRef-> default/Service/x"}, nil},
+		{"backendRefs of a kind without group", backend("{kind: Bucket, name: x}") +
+			object("example.com/v1", "Bucket", "x", "prod"),
+			[]string{from + "backendRef-> prod/Bucket/x"}, []string{"prod/Bucket/x"}},
+		{"core group Gateway", parent(`{group: "", kind: Gateway, name: x}`) +
+			gatewayObject("Gateway", "x", "prod", "{}"), nil, nil},
+		{"core group Gateway, undeclared", parent(`{group: "", kind: Gateway, name: x}`), nil, nil},
+		{"core group and no kind", parent(`{group: "", name: x}`), nil, nil},
+		{"core group ListenerSet", parent(`{group: "", kind: ListenerSet, name: x}`), nil, nil},
+		{"certificateRefs in another built-in group",
+			gatewayObject("Gateway", "g", "prod", "{listeners: [{tls: {certificateRefs: [{group: apps, name: x}]}}]}") +
+				object("v1", "Secret", "x", "prod"), nil, nil},
+		{"certificateRefs links a Secret", gatewayObject("Gateway", "g", "prod",
+			`{listeners: [{tls: {certificateRefs: [{group: "", kind: Secret, name: x}]}}]}`) +
+			object("v1", "Secret", "x", "prod"),
+			[]string{"prod/Gateway/g -certificateRef-> prod/Secret/x"}, nil},
+		{"VPA targets a Deployment", vpa("{apiVersion: apps/v1, kind: Deployment, name: web}") + deployment("prod"),
+			[]string{fromVPA + "prod/Deployment/web"}, nil},
+		{"no apiVersion finds a custom kind", vpa("{kind: Rollout, name: x}") +
+			object("argoproj.io/v1alpha1", "Rollout", "x", "prod"),
+			[]string{fromVPA + "prod/Rollout.argoproj.io/x"}, nil},
+		{"apiVersion v1 is the core group", vpa("{apiVersion: v1, kind: Rollout, name: x}") +
+			object("argoproj.io/v1alpha1", "Rollout", "x", "prod"),
+			[]string{fromVPA + "prod/Rollout/x"}, []string{"prod/Rollout/x"}},
+		{"parametersRef without a namespace", class(params), []string{fromGC + custom}, []string{custom}},
+		{"parametersRef reaches an object without a namespace", class(params) + config("example.com/v1", ""),
+			[]string{fromGC + declared}, nil},
+		{"parametersRef passes over a written namespace", class(params) + config("example.com/v1", "default"),
+			[]string{fromGC + custom}, []string{custom}},
+		{"parametersRef passes over another group", class(params) + config("other.example.com/v1", ""),
+			[]string{fromGC + custom}, []string{custom}},
+		{"parametersRef with one declaration of two", class(params) + config("example.com/v1", "") +
+			config("example.com/v1", "ops"), []string{fromGC + custom}, []string{custom}},
+		{"parameters without apiGroup reaches the only declared one",
+			ingressClass("{kind: Config, name: x}") + config("example.com/v1", ""),
+			[]string{fromIC + declared}, nil},
+		{"parameters without apiGroup, two groups", ingressClass("{kind: Config, name: x}") +
+			config("example.com/v1", "") + config("other.example.com/v1", ""),
+			[]string{fromIC + "Config/x"}, []string{"Config/x"}},
+		{"parameters of a built-in cluster-scoped kind",
+			ingressClass("{apiGroup: storage.k8s.io, kind: StorageClass, name: x}") +
+				object("storage.k8s.io/v1", "StorageClass", "x", ""),
+			[]string{fromIC + "StorageClass/x"}, nil},
+		{"parameters of scope Cluster", ingressClass("{apiGroup: example.com, kind: Config, name: x, scope: Cluster}"),
+			[]string{fromIC + custom}, []string{custom}},
+		{"parametersRef without kind", class("{group: example.com, name: x}"), nil, nil},
+		{"parameters without kind", ingressClass("{apiGroup: example.com, name: x}"), nil, nil},
+		{"targetRef without kind", vpa("{apiVersion: apps/v1, name: web}") + deployment("prod"), nil, nil},
+		{"Gateway of another group", object("networking.istio.io/v1", "Gateway", "g", "prod",
+			"spec: {gatewayClassName: x, listeners: [{tls: {certificateRefs: [{name: x}]}}], "+
+				"infrastructure: {parametersRef: "+params+"}}"), nil, nil},
+		{"route of another group", object("example.com/v1", "HTTPRoute", "r", "prod",
+			"spec: {parentRefs: [{name: x}], rules: [{backendRefs: [{name: x}]}]}"), nil, nil},
+		{"Ingress of another group", object("extensions/v1beta1", "Ingress", "i", "prod",
+			"spec: {defaultBackend: {resource: {apiGroup: example.com, kind: Config, name: x}}}"), nil, nil},
+		{"HPA and VPA of another group", object("example.com/v1", "HorizontalPodAutoscaler", "h", "prod",
+			"spec: {metrics: [{object: {describedObject: {kind: Deployment, name: x}}}]}") +
+			object("example.com/v1", "VerticalPodAutoscaler", "v", "prod", "spec: {targetRef: {kind: Deployment, name: x}}"),
+			nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{})
+			assert.Equal(t, tt.want, edgeList(g))
+			assert.Equal(t, tt.phantom, nodeIDs(g, false))
+		})
+	}
+}
+
+// Input of the wrong shape, and empty names, link nothing.
+func TestRules_TypedReferenceMalformed(t *testing.T) {
+	entries := []struct{ name, ref string }{
+		{"null", "null"},
+		{"string", "x"},
+		{"list of junk", "[null, 7, x]"},
+		{"empty map", "{}"},
+		{"name empty", `{kind: Deployment, name: ""}`},
+		{"name number", "{kind: Deployment, name: 7}"},
+		{"name null", "{kind: Deployment, name: null}"},
+		{"kind number", "{kind: 7, name: x}"},
+		{"kind map", "{kind: {name: Service}, name: x}"},
+		{"group number", "{group: 7, kind: Deployment, name: x}"},
+		{"apiGroup list", "{apiGroup: [apps], kind: Deployment, name: x}"},
+		{"apiVersion number", "{apiVersion: 7, kind: Deployment, name: x}"},
+	}
+	sources := []struct{ apiVersion, kind, spec string }{
+		{"gateway.networking.k8s.io/v1", "Gateway", "{gatewayClassName: REF, listeners: [{tls: {certificateRefs: [REF]}}]}"},
+		{"gateway.networking.k8s.io/v1", "HTTPRoute", "{parentRefs: [REF], rules: [{backendRefs: [REF]}]}"},
+		{"gateway.networking.k8s.io/v1", "ListenerSet", "{parentRef: REF}"},
+		{"gateway.networking.k8s.io/v1", "GatewayClass", "{parametersRef: REF}"},
+		{"networking.k8s.io/v1", "Ingress", "{defaultBackend: {resource: REF}}"},
+		{"networking.k8s.io/v1", "IngressClass", "{parameters: REF}"},
+		{"autoscaling/v2", "HorizontalPodAutoscaler", "{metrics: [{object: {describedObject: REF}}]}"},
+		{"autoscaling.k8s.io/v1", "VerticalPodAutoscaler", "{targetRef: REF}"},
+	}
+	for _, source := range sources {
+		for _, tt := range entries {
+			t.Run(source.kind+" "+tt.name, func(t *testing.T) {
+				// A string is a name only for gatewayClassName.
+				spec := strings.ReplaceAll(source.spec, "gatewayClassName: REF, ", "")
+				spec = strings.ReplaceAll(spec, "REF", tt.ref)
+				g := buildYAML(t, object(source.apiVersion, source.kind, "o", "", "spec: "+spec), dependency.Options{})
+				assert.Empty(t, g.Edges)
+				assert.Empty(t, nodeIDs(g, false))
+			})
+		}
+	}
+	t.Run("gatewayClassName", func(t *testing.T) {
+		for _, value := range []string{`""`, "null", "7", "{name: x}"} {
+			g := buildYAML(t, gatewayObject("Gateway", "g", "", "{gatewayClassName: "+value+"}"), dependency.Options{})
+			assert.Empty(t, g.Edges, value)
+		}
+	})
+}
+
+// A broken entry does not hide the ones next to it.
+func TestRules_TypedReferenceNextToJunk(t *testing.T) {
+	g := buildYAML(t, gatewayObject("HTTPRoute", "r", "", "{rules: [null, x, {backendRefs: x},\n"+
+		"  {backendRefs: [null, x, {kind: 7, name: a}, {name: 7}, {name: b, namespace: 7, kind: null, group: null}]}]}"),
+		dependency.Options{})
+
+	assert.Equal(t, []string{"default/HTTPRoute/r -backendRef-> default/Service/b"}, edgeList(g))
+}
+
+func TestRules_GatewayEveryFormat(t *testing.T) {
+	g := buildYAML(t, gatewayObject("Gateway", "public", "infra",
+		"{gatewayClassName: edge, listeners: [{name: https, tls: {certificateRefs: [{name: public-tls}]}}]}")+
+		gatewayObject("HTTPRoute", "shop-route", "shop",
+			"{parentRefs: [{name: public, namespace: infra}], rules: [{backendRefs: [{name: cart, port: 80}]}]}")+
+		object("v1", "Service", "cart", "shop")+
+		object("v1", "Secret", "public-tls", "infra"), dependency.Options{})
+
+	assert.Equal(t, []string{
+		"infra/Gateway/public -gatewayClass-> GatewayClass/edge",
+		"infra/Gateway/public -certificateRef-> infra/Secret/public-tls",
+		"shop/HTTPRoute/shop-route -parentRef-> infra/Gateway/public",
+		"shop/HTTPRoute/shop-route -backendRef-> shop/Service/cart",
+	}, edgeList(g))
+	assertInEveryFormat(t, g, "Gateway/public", "GatewayClass/edge", "HTTPRoute/shop-route",
+		"Service/cart", "Secret/public-tls")
+}
+
+func TestRules_MeshRouteEveryFormat(t *testing.T) {
+	g := buildYAML(t, gatewayObject("HTTPRoute", "mesh-route", "",
+		`{parentRefs: [{group: "", kind: Service, name: mesh-svc}]}`)+
+		object("v1", "Service", "mesh-svc", ""), dependency.Options{})
+
+	assert.Equal(t, []string{"default/HTTPRoute/mesh-route -parentRef-> default/Service/mesh-svc"}, edgeList(g))
+	assertInEveryFormat(t, g, "HTTPRoute/mesh-route", "Service/mesh-svc")
+	assertInNoFormat(t, g, "Gateway/")
 }

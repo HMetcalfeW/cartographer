@@ -22,10 +22,14 @@ type rule struct {
 	// typed is set where the reference says what it refers to: the "kind" and
 	// "apiGroup" next to the name must be the target's.
 	typed bool
+	// anyKind is set where the reference chooses the kind. target is then the
+	// field's default kind and group, and zero where it has none.
+	anyKind bool
 }
 
 const (
 	admissionGroup = "admissionregistration.k8s.io"
+	gatewayGroup   = "gateway.networking.k8s.io"
 )
 
 var (
@@ -42,6 +46,19 @@ var (
 	ingressClassKind     = schema.GroupKind{Group: "networking.k8s.io", Kind: "IngressClass"}
 	mutatingPolicyKind   = schema.GroupKind{Group: admissionGroup, Kind: "MutatingAdmissionPolicy"}
 	validatingPolicyKind = schema.GroupKind{Group: admissionGroup, Kind: "ValidatingAdmissionPolicy"}
+	gatewayKind          = schema.GroupKind{Group: gatewayGroup, Kind: "Gateway"}
+	gatewayClassKind     = schema.GroupKind{Group: gatewayGroup, Kind: "GatewayClass"}
+	listenerSetKind      = schema.GroupKind{Group: gatewayGroup, Kind: "ListenerSet"}
+
+	// homeGroups holds the group of each kind that routes and listeners usually
+	// name. One written without a group means this one, whatever the field's
+	// default, and one in another built-in group names nothing.
+	homeGroups = map[string]string{
+		"Gateway":     gatewayGroup,
+		"ListenerSet": gatewayGroup,
+		"Secret":      "",
+		"Service":     "",
+	}
 )
 
 // Field paths below are derived in part from Kustomize,
@@ -85,6 +102,13 @@ var (
 		{path: []string{"webhooks", "clientConfig", "service", "name"}, target: serviceKind, reason: "webhookService", withNamespace: true},
 	}
 
+	certificateRule = rule{path: []string{"spec", "listeners", "tls", "certificateRefs", "name"}, target: secretKind, reason: "certificateRef", withNamespace: true, anyKind: true}
+
+	routeRules = []rule{
+		{path: []string{"spec", "parentRefs", "name"}, target: gatewayKind, reason: "parentRef", withNamespace: true, anyKind: true},
+		{path: []string{"spec", "rules", "backendRefs", "name"}, target: serviceKind, reason: "backendRef", withNamespace: true, anyKind: true},
+	}
+
 	// kindRules is keyed by group and kind, so that a custom kind which reuses
 	// one of these names gets no edges. The paths start at the object.
 	kindRules = map[schema.GroupKind][]rule{
@@ -111,6 +135,34 @@ var (
 			{path: []string{"spec", "ingressClassName"}, target: ingressClassKind, reason: "ingressClass"},
 			{path: []string{"spec", "defaultBackend", "service", "name"}, target: serviceKind, reason: "ingressBackend"},
 			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
+			{path: []string{"spec", "rules", "http", "paths", "backend", "resource", "name"}, reason: "ingressBackend", anyKind: true},
+			{path: []string{"spec", "defaultBackend", "resource", "name"}, reason: "ingressBackend", anyKind: true},
+		},
+		ingressClassKind: {
+			{path: []string{"spec", "parameters", "name"}, reason: "parameters", withNamespace: true, anyKind: true},
+		},
+		gatewayKind: {
+			{path: []string{"spec", "gatewayClassName"}, target: gatewayClassKind, reason: "gatewayClass"},
+			{path: []string{"spec", "infrastructure", "parametersRef", "name"}, reason: "parametersRef", anyKind: true},
+			certificateRule,
+		},
+		gatewayClassKind: {
+			{path: []string{"spec", "parametersRef", "name"}, reason: "parametersRef", withNamespace: true, anyKind: true},
+		},
+		listenerSetKind: {
+			{path: []string{"spec", "parentRef", "name"}, target: gatewayKind, reason: "parentRef", withNamespace: true, anyKind: true},
+			certificateRule,
+		},
+		{Group: gatewayGroup, Kind: "HTTPRoute"}: routeRules,
+		{Group: gatewayGroup, Kind: "GRPCRoute"}: routeRules,
+		{Group: gatewayGroup, Kind: "TLSRoute"}:  routeRules,
+		{Group: gatewayGroup, Kind: "TCPRoute"}:  routeRules,
+		{Group: gatewayGroup, Kind: "UDPRoute"}:  routeRules,
+		{Group: "autoscaling", Kind: "HorizontalPodAutoscaler"}: {
+			{path: []string{"spec", "metrics", "object", "describedObject", "name"}, reason: "describedObject", anyKind: true},
+		},
+		{Group: "autoscaling.k8s.io", Kind: "VerticalPodAutoscaler"}: {
+			{path: []string{"spec", "targetRef", "name"}, reason: "targetRef", anyKind: true},
 		},
 		{Group: "extensions", Kind: "Ingress"}: {
 			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
@@ -185,18 +237,89 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 func (b *builder) applyRules(src source, root any, rules []rule) {
 	for _, r := range rules {
 		walk(root, r.path, func(holder map[string]any, name string) {
-			if r.typed && !refersTo(holder, r.target) {
+			ref, ok := r.reference(src, holder, name)
+			if !ok {
 				return
 			}
-			namespace := src.namespace
-			if r.withNamespace {
-				written, _ := holder["namespace"].(string)
-				namespace = cmp.Or(written, namespace)
-			}
 			optional, _ := holder["optional"].(bool)
-			to := b.resolve(reference{gk: r.target, namespace: namespace, name: name})
-			b.link(src.ref, to, Reason{Name: r.reason, Optional: r.canBeOptional && optional})
+			b.link(src.ref, b.resolve(ref), Reason{Name: r.reason, Optional: r.canBeOptional && optional})
 		})
+	}
+}
+
+// reference returns what the name in holder means under r, and false if it
+// means nothing.
+func (r rule) reference(src source, holder map[string]any, name string) (reference, bool) {
+	ref := reference{gk: r.target, namespace: src.namespace, name: name, referrer: src.ref}
+	if r.typed && !refersTo(holder, r.target) {
+		return ref, false
+	}
+	if r.anyKind {
+		var ok bool
+		if ref.gk, ref.looseGroup, ok = referredKind(holder, r.target); !ok {
+			return ref, false
+		}
+	}
+	if !r.withNamespace {
+		return ref, true
+	}
+	written, _ := holder["namespace"].(string)
+	ref.namespace = cmp.Or(written, ref.namespace)
+	// A source without a namespace of its own means a cluster-scoped target
+	// when its reference writes none, unless "scope" says one is needed.
+	if r.anyKind && written == "" && src.ref.Namespace == "" {
+		ref.clusterWide = true
+		return ref, holder["scope"] != "Namespace"
+	}
+	return ref, true
+}
+
+// referredKind returns the kind that a reference says it refers to, with what
+// it leaves out taken from homeGroups or fallback. loose is true when neither it
+// nor its field says which group is meant. ok is false when no kind is known or
+// what is written cannot be right.
+func referredKind(ref map[string]any, fallback schema.GroupKind) (gk schema.GroupKind, loose, ok bool) {
+	gk = fallback
+	switch kind := ref["kind"].(type) {
+	case nil:
+	case string:
+		gk.Kind = cmp.Or(kind, gk.Kind)
+	default:
+		return gk, false, false
+	}
+	group, written, ok := writtenGroup(ref)
+	if !ok || gk.Kind == "" {
+		return gk, false, false
+	}
+	home, known := homeGroups[gk.Kind]
+	if !written {
+		if known {
+			gk.Group = home
+		}
+		return gk, fallback.Kind == "", true
+	}
+	gk.Group = group
+	// An ID leaves out a built-in group, so this would be drawn as the real one.
+	return gk, false, !known || group == home || !builtInGroup(group)
+}
+
+// writtenGroup returns the API group that a reference writes. An empty "group"
+// or "apiGroup" is written, and means the core group. ok is false for a value
+// that is not a string.
+func writtenGroup(ref map[string]any) (group string, written, ok bool) {
+	for _, field := range []string{"group", "apiGroup"} {
+		if value := ref[field]; value != nil {
+			group, ok = value.(string)
+			return group, true, ok
+		}
+	}
+	switch version := ref["apiVersion"].(type) {
+	case nil:
+		return "", false, true
+	case string:
+		return schema.FromAPIVersionAndKind(version, "").Group, version != "", true
+	default:
+		return "", false, false
 	}
 }
 

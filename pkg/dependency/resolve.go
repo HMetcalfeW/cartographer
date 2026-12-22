@@ -15,10 +15,13 @@ type reference struct {
 	namespace string
 	name      string
 	// looseGroup marks a kind read from the input next to an API group that may
-	// be missing or out of date (owners, HPA targets, roleRef and subjects).
+	// be missing or out of date (owners, HPA targets, roleRef, subjects and
+	// typed references in a field that has no default).
 	looseGroup bool
 	// referrer is the object that holds a loose reference.
 	referrer Ref
+	// clusterWide marks a reference that means a cluster-scoped object.
+	clusterWide bool
 }
 
 // resolve returns the object that ref means: the declared one in its namespace;
@@ -35,6 +38,9 @@ func (b *builder) resolve(ref reference) Ref {
 		ref.gk.Group = group
 	}
 	to := newRef(ref.gk, cmp.Or(ref.namespace, b.defaultNamespace), ref.name)
+	if ref.clusterWide {
+		return b.resolveClusterWide(to, ref.looseGroup)
+	}
 	if b.isDeclared(to) {
 		return to
 	}
@@ -60,6 +66,21 @@ func (b *builder) resolve(ref reference) Ref {
 	if len(found) == 1 {
 		return found[0]
 	}
+	return to
+}
+
+// resolveClusterWide returns the target of a reference that means a
+// cluster-scoped object. Without its CRD a custom kind's scope is not known, so
+// the only declared object of to's kind and name is meant if it wrote no
+// namespace.
+func (b *builder) resolveClusterWide(to Ref, looseGroup bool) Ref {
+	candidates := matching(b.byName[nameKey{to.Kind, to.Name}], func(r Ref) bool {
+		return looseGroup || r.Group == to.Group
+	})
+	if len(candidates) == 1 && b.declared[candidates[0]] {
+		return candidates[0]
+	}
+	to.Namespace = ""
 	return to
 }
 
