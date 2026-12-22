@@ -60,7 +60,7 @@ error.`,
 	flags := cmd.Flags()
 	// Not a StringSlice, which drops what follows a line break.
 	flags.StringArrayVar(&opts.assumeExists, "assume-exists", nil,
-		"[namespace/]Kind/name globs of objects to treat as present; repeatable")
+		"[namespace/]Kind/name globs of objects to treat as present, such as 'Secret/*'; repeatable")
 	flags.StringVar(&opts.baseline, "baseline", "", "Earlier JSON report whose findings are not reported again")
 	flags.StringVarP(&opts.format, "output", "o", formatText, "Report format: text or json")
 	flags.StringVar(&opts.out, "out", "", "File to write the report to instead of stdout")
@@ -122,7 +122,14 @@ func (o *checkOptions) validate(path string) ([]dependency.Pattern, error) {
 	if err := o.input.validate(path); err != nil {
 		return nil, err
 	}
-	patterns, err := parsePatterns(splitList(o.assumeExists))
+	entries := splitList(o.assumeExists)
+	for _, entry := range entries {
+		// Alone it would be a name, while --exclude reads it as a kind.
+		if !strings.Contains(entry, "/") {
+			return nil, usagef("--assume-exists: %q has no \"/\": write Kind/name, for example Secret/*", entry)
+		}
+	}
+	patterns, err := parsePatterns(entries)
 	if err != nil {
 		return nil, usagef("--assume-exists: %w", err)
 	}
@@ -133,20 +140,6 @@ func (o *checkOptions) validate(path string) ([]dependency.Pattern, error) {
 		return nil, usagef("--baseline takes a file, not stdin")
 	}
 	return patterns, nil
-}
-
-// splitList splits each value at commas and line breaks.
-func splitList(values []string) []string {
-	separator := func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }
-	var entries []string
-	for _, value := range values {
-		for _, entry := range strings.FieldsFunc(value, separator) {
-			if entry = strings.TrimSpace(entry); entry != "" {
-				entries = append(entries, entry)
-			}
-		}
-	}
-	return entries
 }
 
 func readBaseline(path string) ([]check.Finding, error) {

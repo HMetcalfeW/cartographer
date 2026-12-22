@@ -78,6 +78,24 @@ kind: ClusterRoleBinding
 metadata: {name: bind}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: acme-reader}
 `
+	reservedVolume = `
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: data}
+spec:
+  claimRef: {namespace: shop, name: data-db-0}
+`
+	unclaimedVolume = `
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: other}
+`
+	boundClaim = `
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: logs, namespace: shop}
+spec: {volumeName: absent}
+`
 	otherClusterRole = `
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -89,6 +107,8 @@ var (
 	missingSecret = check.Finding{From: "shop/Deployment/api", To: "shop/Secret/api-creds", Reason: "envFrom"}
 	missingRole   = check.Finding{From: "ClusterRoleBinding/bind", To: "ClusterRole/acme-reader", Reason: "roleRef"}
 	missingUser   = check.Finding{From: "shop/RoleBinding/read", To: "monitoring/ServiceAccount/scraper", Reason: "subject"}
+	missingClaim  = check.Finding{From: "PersistentVolume/data", To: "shop/PersistentVolumeClaim/data-db-0", Reason: "claimRef"}
+	missingVolume = check.Finding{From: "shop/PersistentVolumeClaim/logs", To: "PersistentVolume/absent", Reason: "volumeName"}
 )
 
 func docs(manifests ...string) string { return strings.Join(manifests, "\n---\n") }
@@ -243,6 +263,11 @@ func TestRun_Escapes(t *testing.T) {
 
 		{"optional", []string{optionalDeployment}, check.Options{}, missingSecret, "optional"},
 		{"optional in one use only", []string{requiredToo}, check.Options{}, missingSecret, ""},
+
+		{"claimRef in a namespace of the input", []string{reservedVolume, apiSecret}, check.Options{}, missingClaim, "optional"},
+		{"claimRef before unread and external", []string{reservedVolume}, check.Options{Read: unreadKind("PersistentVolumeClaim")}, missingClaim, "optional"},
+		{"excluded before claimRef", []string{reservedVolume}, check.Options{Excluded: only(missingClaim.From)}, missingClaim, "excluded"},
+		{"volumeName is required", []string{boundClaim, unclaimedVolume}, check.Options{}, missingVolume, ""},
 
 		{"kind not read", []string{apiDeployment}, check.Options{Read: unreadKind("Secret")}, missingSecret, "unread"},
 		{"kind read", []string{apiDeployment}, check.Options{Read: unreadKind("ConfigMap")}, missingSecret, ""},

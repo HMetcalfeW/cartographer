@@ -271,6 +271,10 @@ func TestCheckCommand_FlagsAreValidatedFirst(t *testing.T) {
 		{name: "context without cluster", args: []string{"--context", "x", absent}, want: []string{"--context can only", usage}},
 		{name: "namespace with all namespaces", args: []string{"--cluster", "-A", "-n", "shop"}, want: []string{"cannot be used together", usage}},
 		{name: "exclude", args: []string{"--cluster", "--exclude", "Sec*"}, want: []string{"--exclude: invalid kind", usage}},
+		{name: "assume-exists kind alone", args: []string{"--cluster", "--assume-exists", "Secret"}, want: []string{
+			`--assume-exists: "Secret" has no "/": write Kind/name, for example Secret/*`, usage}},
+		{name: "assume-exists name after a pattern", args: []string{"--cluster", "--assume-exists", "Service/web, api-creds"}, want: []string{
+			`--assume-exists: "api-creds" has no "/"`, usage}},
 		{name: "assume-exists parts", args: []string{"--cluster", "--assume-exists", "a/b/c/d"}, want: []string{"--assume-exists: invalid pattern", usage}},
 		{name: "assume-exists glob", args: []string{"--cluster", "--assume-exists", "Secret/["}, want: []string{"--assume-exists: invalid pattern", usage}},
 		{name: "assume-exists empty part", args: []string{"--cluster", "--assume-exists", "Secret/"}, want: []string{"empty part", usage}},
@@ -387,7 +391,7 @@ func TestCheckCommand_AssumeExists(t *testing.T) {
 		{name: "repeated", values: []string{"Secret/api-creds", "shop/Service/web-*"}},
 		{name: "commas", values: []string{"Secret/api-creds, Service/web-svc"}},
 		{name: "line breaks", values: []string{"Secret/api-creds\r\nService/web-svc\n"}},
-		{name: "by name", values: []string{"api-creds", "web-svc"}},
+		{name: "by name", values: []string{"*/api-creds", "*/web-svc"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -406,6 +410,62 @@ func TestCheckCommand_AssumeExists(t *testing.T) {
 			assertCheck(t, brokenShop, shopBroken(), "--assume-exists", value)
 		})
 	}
+}
+
+func TestCheckCommand_AssumeExistsHelp(t *testing.T) {
+	code, stdout, stderr := run(t, "", "check", "--help")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Contains(t, stdout, "such as 'Secret/*'")
+}
+
+// A volume reserved for the claim that a StatefulSet creates later is normal,
+// but a claim that names a volume needs it.
+func TestCheckCommand_PreBoundVolume(t *testing.T) {
+	const (
+		manifests = `
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: shop}
+spec:
+  template:
+    spec:
+      containers: [{name: db, image: db:1}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec: {accessModes: [ReadWriteOnce]}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: data-db-0}
+spec:
+  claimRef: {namespace: shop, name: data-db-0}
+`
+		claim = `
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: logs, namespace: shop}
+spec: {volumeName: absent}
+`
+		reserved = "PersistentVolume/data-db-0 -> shop/PersistentVolumeClaim/data-db-0 (claimRef) optional"
+		unbound  = "shop/PersistentVolumeClaim/logs -> PersistentVolume/absent (volumeName)"
+	)
+
+	t.Run("its claim is not missing", func(t *testing.T) {
+		assertCheck(t, manifests, wantReport{
+			skipped: []string{reserved},
+			summary: "0 broken references; 1 skipped (1 optional)",
+		})
+	})
+
+	t.Run("a missing volume still is", func(t *testing.T) {
+		assertCheck(t, manifests+claim, wantReport{
+			found:   []string{unbound},
+			skipped: []string{reserved},
+			summary: "1 broken reference; 1 skipped (1 optional)",
+		})
+	})
 }
 
 // writeBaseline runs check on manifests and returns the report it wrote.
