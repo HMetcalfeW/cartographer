@@ -486,6 +486,11 @@ func TestRules_StrayNamespaceOnObjectRows(t *testing.T) {
 			"prod/ServiceAccount/a -imagePullSecret-> prod/Secret/x"},
 		{"dataSource", object("v1", "PersistentVolumeClaim", "c", "prod", "spec: {dataSource: "+claim+"}"),
 			"prod/PersistentVolumeClaim/c -dataSource-> prod/PersistentVolumeClaim/x"},
+		{"dataSourceRef follows it", object("v1", "PersistentVolumeClaim", "c", "prod", "spec: {dataSourceRef: "+claim+"}"),
+			"prod/PersistentVolumeClaim/c -dataSource-> vault/PersistentVolumeClaim/x"},
+		{"dataSourceRef without one", object("v1", "PersistentVolumeClaim", "c", "prod",
+			"spec: {dataSourceRef: {kind: PersistentVolumeClaim, name: x}}"),
+			"prod/PersistentVolumeClaim/c -dataSource-> prod/PersistentVolumeClaim/x"},
 		{"serviceName", object("apps/v1", "StatefulSet", "s", "prod", "spec: {serviceName: x, namespace: vault}"),
 			"prod/StatefulSet/s -serviceName-> prod/Service/x"},
 	}
@@ -495,6 +500,36 @@ func TestRules_StrayNamespaceOnObjectRows(t *testing.T) {
 			assert.Equal(t, []string{tt.want}, edgeList(g))
 		})
 	}
+}
+
+// None of these fields has an "optional" next to the name in the API.
+func TestRules_StrayOptionalOnObjectRows(t *testing.T) {
+	g := buildYAML(t, object("apps/v1", "StatefulSet", "s", "",
+		"spec: {optional: true, serviceName: x, volumeClaimTemplates: [{spec: {optional: true, storageClassName: s1}}]}")+
+		object("v1", "PersistentVolumeClaim", "c", "",
+			"spec: {optional: true, volumeName: x, storageClassName: s2, "+
+				"dataSource: {optional: true, kind: PersistentVolumeClaim, name: d1}, "+
+				"dataSourceRef: {optional: true, kind: PersistentVolumeClaim, name: d2}}")+
+		object("v1", "PersistentVolume", "v", "",
+			"spec: {optional: true, storageClassName: s3, claimRef: {optional: true, name: x, namespace: shop}, "+
+				"csi: {nodeStageSecretRef: {optional: true, name: x, namespace: shop}}}")+
+		object("v1", "ServiceAccount", "a", "",
+			"secrets: [{optional: true, name: x}]\nimagePullSecrets: [{optional: true, name: pull}]"),
+		dependency.Options{})
+
+	assert.Equal(t, []string{
+		"PersistentVolume/v -storageClass-> StorageClass/s3",
+		"PersistentVolume/v -claimRef-> shop/PersistentVolumeClaim/x",
+		"PersistentVolume/v -csiSecret-> shop/Secret/x",
+		"default/PersistentVolumeClaim/c -volumeName-> PersistentVolume/x",
+		"default/PersistentVolumeClaim/c -storageClass-> StorageClass/s2",
+		"default/PersistentVolumeClaim/c -dataSource-> default/PersistentVolumeClaim/d1",
+		"default/PersistentVolumeClaim/c -dataSource-> default/PersistentVolumeClaim/d2",
+		"default/ServiceAccount/a -imagePullSecret-> default/Secret/pull",
+		"default/ServiceAccount/a -secret-> default/Secret/x",
+		"default/StatefulSet/s -storageClass-> StorageClass/s1",
+		"default/StatefulSet/s -serviceName-> default/Service/x",
+	}, edgeList(g))
 }
 
 // A claimRef or CSI reference without a namespace, on a cluster-scoped source,
