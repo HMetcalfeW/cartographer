@@ -114,3 +114,10 @@ func parseOne(t *testing.T, manifest string) *unstructured.Unstructured {
 	require.Len(t, objs, 1)
 	return objs[0]
 }
+
+func parseAll(t *testing.T, manifest string) []*unstructured.Unstructured {
+	t.Helper()
+	objs, err := parser.ParseYAML([]byte(manifest))
+	require.NoError(t, err)
+	return objs
+}

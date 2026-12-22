@@ -19,6 +19,8 @@ const (
 	labelsWarning   = "Ignoring pod labels that are not a string map"
 	selectorWarning = "Ignoring invalid selector"
 
+	quoteAdvice = "; quote numbers and booleans"
+
 	deploymentHead = "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n"
 	cronJobHead    = "apiVersion: batch/v1\nkind: CronJob\nmetadata: {name: web}\n"
 	podHead        = "apiVersion: v1\nkind: Pod\n"
@@ -107,7 +109,7 @@ func TestBuild_WarningsQuoteNoValue(t *testing.T) {
 		{
 			name:     "a Pod with a mapping for a label",
 			manifest: podHead + "metadata: {name: web, labels: " + nested + "}\n",
-			want:     []warning{podLabels(pod, ".metadata.labels is a mapping with a value that is not a string")},
+			want:     []warning{podLabels(pod, ".metadata.labels is a mapping with a value that is not a string"+quoteAdvice)},
 		},
 		{
 			name:     "a Service with a value for its spec",
@@ -122,7 +124,7 @@ func TestBuild_WarningsQuoteNoValue(t *testing.T) {
 		{
 			name:     "a Service with a mapping in its selector",
 			manifest: serviceHead + "spec: {selector: " + nested + "}\n",
-			want:     []warning{selector(service, ".spec.selector is a mapping with a value that is not a string")},
+			want:     []warning{selector(service, ".spec.selector is a mapping with a value that is not a string"+quoteAdvice)},
 		},
 		{
 			name:     "a NetworkPolicy with a list for its spec",
@@ -137,7 +139,7 @@ func TestBuild_WarningsQuoteNoValue(t *testing.T) {
 		{
 			name:     "a NetworkPolicy with a list for matchLabels",
 			manifest: policyHead + "spec: {podSelector: {matchLabels: [hunter-2!x]}}\n",
-			want:     []warning{selector(policy, ".spec.podSelector has a field of the wrong type")},
+			want:     []warning{selector(policy, ".spec.podSelector has a field of the wrong type"+quoteAdvice)},
 		},
 		{
 			name:     "a PodDisruptionBudget with a list for its selector",
@@ -147,7 +149,22 @@ func TestBuild_WarningsQuoteNoValue(t *testing.T) {
 		{
 			name:     "a PodDisruptionBudget with a mapping for a label",
 			manifest: budgetHead + "spec: {selector: {matchLabels: " + nested + "}}\n",
-			want:     []warning{selector(budget, ".spec.selector has a field of the wrong type")},
+			want:     []warning{selector(budget, ".spec.selector has a field of the wrong type"+quoteAdvice)},
+		},
+		{
+			name:     "a Service with a number for a selector value",
+			manifest: serviceHead + "spec: {selector: {tier: 1}}\n",
+			want:     []warning{selector(service, ".spec.selector is a mapping with a value that is not a string"+quoteAdvice)},
+		},
+		{
+			name:     "a Pod with a boolean for a label",
+			manifest: podHead + "metadata: {name: web, labels: {canary: true}}\n",
+			want:     []warning{podLabels(pod, ".metadata.labels is a mapping with a value that is not a string"+quoteAdvice)},
+		},
+		{
+			name:     "a PodDisruptionBudget with a number for a label",
+			manifest: budgetHead + "spec: {selector: {matchLabels: {tier: 1}}}\n",
+			want:     []warning{selector(budget, ".spec.selector has a field of the wrong type"+quoteAdvice)},
 		},
 		// A label is not a secret, and the text is how the mistake is found.
 		{

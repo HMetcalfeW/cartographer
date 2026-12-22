@@ -21,6 +21,11 @@ type selectorTarget struct {
 	labels    labels.Set
 }
 
+const (
+	// YAML reads an unquoted number or boolean as one, and a label must be a string.
+	quoteAdvice = "; quote numbers and booleans"
+)
+
 // isBuiltIn reports whether obj belongs to a Kubernetes API group.
 func isBuiltIn(obj *unstructured.Unstructured) bool {
 	return BuiltInGroup(obj.GroupVersionKind().Group)
@@ -160,7 +165,7 @@ func labelSelector(obj *unstructured.Unstructured, absent labels.Selector, path 
 	}
 	var ls metav1.LabelSelector
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &ls); err != nil {
-		return nil, fmt.Errorf(".%s has a field of the wrong type", strings.Join(path, "."))
+		return nil, fmt.Errorf(".%s has a field of the wrong type%s", strings.Join(path, "."), quoteAdvice)
 	}
 	return metav1.LabelSelectorAsSelector(&ls)
 }

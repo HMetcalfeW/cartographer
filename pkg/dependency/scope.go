@@ -1,6 +1,9 @@
 package dependency
 
-import "k8s.io/apimachinery/pkg/runtime/schema"
+import (
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
 
 const rbacGroup = "rbac.authorization.k8s.io"
 
@@ -46,7 +49,31 @@ var (
 
 	// clusterGroups maps the kind of each clusterScoped type to its API group.
 	clusterGroups = groupsByKind(clusterScoped)
+
+	crdKind = schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}
 )
+
+// clusterScopedByCRD returns the kinds that a CustomResourceDefinition in one of
+// the lists says have no namespace.
+func clusterScopedByCRD(lists ...[]*unstructured.Unstructured) map[schema.GroupKind]bool {
+	kinds := make(map[schema.GroupKind]bool)
+	for _, objs := range lists {
+		for _, obj := range objs {
+			if obj.GroupVersionKind().GroupKind() != crdKind || text(obj.Object, "spec", "scope") != "Cluster" {
+				continue
+			}
+			gk := schema.GroupKind{
+				Group: text(obj.Object, "spec", "group"),
+				Kind:  text(obj.Object, "spec", "names", "kind"),
+			}
+			// Without a group this would name a core kind.
+			if gk.Group != "" && gk.Kind != "" {
+				kinds[gk] = true
+			}
+		}
+	}
+	return kinds
+}
 
 func groupsByKind(kinds map[schema.GroupKind]bool) map[string]string {
 	groups := make(map[string]string, len(kinds))

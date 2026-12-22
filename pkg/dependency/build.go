@@ -9,6 +9,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // Options adjusts Build.
@@ -19,11 +20,19 @@ type Options struct {
 	// ExcludeKinds drops the nodes of these kinds and every edge to or from
 	// them. Kinds match case-insensitively.
 	ExcludeKinds []string
+	// Rules are applied after the built-in ones. LoadRules returns them.
+	Rules []Rule
+	// ScopeFrom holds further objects whose CustomResourceDefinitions say which
+	// kinds are cluster-scoped, as those of objs do. They are not drawn.
+	ScopeFrom []*unstructured.Unstructured
 }
 
 type builder struct {
 	defaultNamespace string
 	excluded         map[string]bool
+	rules            []Rule
+	// customCluster holds the kinds that a CRD says are cluster-scoped.
+	customCluster map[schema.GroupKind]bool
 	// declared holds the objects in the input. The value is true when no
 	// declaration of the object wrote its namespace.
 	declared     map[Ref]bool
@@ -58,6 +67,7 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 	logger.Info("Starting dependency analysis")
 
 	b := newBuilder(opts)
+	b.customCluster = clusterScopedByCRD(objs, opts.ScopeFrom)
 	sources := make([]source, len(objs))
 	for i, obj := range objs {
 		sources[i] = b.declare(obj)
@@ -68,6 +78,7 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 	for i, obj := range objs {
 		b.addOwners(sources[i], obj)
 		b.addReferences(sources[i], obj)
+		b.addFileReferences(sources[i], obj)
 		b.addSelectorEdges(sources[i], obj)
 	}
 
@@ -83,6 +94,7 @@ func newBuilder(opts Options) *builder {
 	b := &builder{
 		defaultNamespace: cmp.Or(opts.DefaultNamespace, defaultNamespace),
 		excluded:         make(map[string]bool, len(opts.ExcludeKinds)),
+		rules:            opts.Rules,
 		declared:         make(map[Ref]bool),
 		generated:        make(map[string]int),
 		byName:           make(map[nameKey][]Ref),
@@ -95,7 +107,7 @@ func newBuilder(opts Options) *builder {
 }
 
 func (b *builder) declare(obj *unstructured.Unstructured) source {
-	r := RefOf(obj, b.defaultNamespace)
+	r := b.inScope(RefOf(obj, b.defaultNamespace))
 	// "*" is not valid in a real name, so this one is a generateName prefix and
 	// each object that has it is a different one.
 	if strings.HasSuffix(r.Name, "*") {
@@ -120,6 +132,15 @@ func (b *builder) declare(obj *unstructured.Unstructured) source {
 	}
 	b.declared[r] = unwritten && (!seen || previous)
 	return src
+}
+
+// inScope drops the namespace of r if a CRD says that its kind has none. RefOf
+// and newRef have done so for the built-in kinds.
+func (b *builder) inScope(r Ref) Ref {
+	if b.customCluster[r.GroupKind] {
+		r.Namespace = ""
+	}
+	return r
 }
 
 func (b *builder) isDeclared(r Ref) bool {

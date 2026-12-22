@@ -81,6 +81,9 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 		return err
 	}
 
+	// Both sides get the scope that either declares, or a CRD that one adds would
+	// change the ID of every object of its kind.
+	inputs[0].scopeFrom, inputs[1].scopeFrom = inputs[1].objs, inputs[0].objs
 	d := dependency.Compare(inputs[0].graph(), inputs[1].graph())
 	if err := writeOutput(cmd.OutOrStdout(), opts.out, renderDiff(d, opts.format)); err != nil {
 		return err

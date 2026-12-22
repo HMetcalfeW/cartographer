@@ -41,6 +41,7 @@ type inputOptions struct {
 	context, namespace     string
 	// exclude is nil unless --exclude was given.
 	exclude []string
+	refs    []string
 }
 
 func (o *inputOptions) addFlags(cmd *cobra.Command) {
@@ -65,6 +66,9 @@ func (o *inputOptions) addObjectFlags(cmd *cobra.Command, namespaceUsage string)
 		"Leave out these `entries` (Kind, Kind.group or [namespace/]Kind/name globs); replaces "+
 			"the config's exclude keys and the default, which hides Pods and ReplicaSets that "+
 			"belong to another object ('' leaves out nothing)")
+	fs.StringArrayVar(&o.refs, "refs", nil,
+		"Kustomize configuration `file` whose nameReference list adds references, such as those of "+
+			"custom resources; repeatable")
 }
 
 // validate rejects flags that do not go with each other or with path.
@@ -81,6 +85,14 @@ func (o *inputOptions) validate(path string) error {
 	}
 	if _, err := parseExclude(o.exclude); err != nil {
 		return usagef("--exclude: %w", err)
+	}
+	for _, file := range o.refs {
+		switch file {
+		case "":
+			return usagef("--refs is empty")
+		case stdinPath:
+			return usagef("--refs takes a file, not stdin")
+		}
 	}
 	return nil
 }
@@ -107,18 +119,25 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	return in, err
 }
 
-// read loads the config and then the input at each of paths, and prints what
-// each one lacks unless --quiet is given.
+// read loads the config, the files of --refs and then the input at each of
+// paths, and prints what each one lacks unless --quiet is given.
 func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...string) ([]*input, error) {
 	cfg, err := loadConfig(global.config)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := loadRules(o.refs)
 	if err != nil {
 		return nil, err
 	}
 	inputs := make([]*input, len(paths))
 	for i, path := range paths {
 		in, err := o.load(cmd.Context(), cfg, cmd.InOrStdin(), path)
-		if in != nil && !global.quiet {
-			printNotices(cmd.ErrOrStderr(), in.notices)
+		if in != nil {
+			in.useRules(rules)
+			if !global.quiet {
+				printNotices(cmd.ErrOrStderr(), in.notices)
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -126,6 +145,50 @@ func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...
 		inputs[i] = in
 	}
 	return inputs, nil
+}
+
+// loadRules reads the files of --refs. Their rules apply in the order given.
+func loadRules(files []string) ([]dependency.Rule, error) {
+	var rules []dependency.Rule
+	for _, file := range files {
+		loaded, err := readRefs(file)
+		if err != nil {
+			return nil, fmt.Errorf("--refs %q: %w", file, err)
+		}
+		rules = append(rules, loaded...)
+	}
+	return rules, nil
+}
+
+// readRefs reads one file of --refs.
+func readRefs(file string) ([]dependency.Rule, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		// A PathError would print the path a second time.
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return nil, err
+	}
+	rules, err := dependency.LoadRules(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return rules, checkOneDocument(data)
+}
+
+// useRules gives in the rules of --refs, with a notice for those that have
+// nothing to apply to because a cluster read does not list their source.
+func (in *input) useRules(rules []dependency.Rule) {
+	in.rules = rules
+	if in.listed == nil {
+		return
+	}
+	if unread := dependency.SourcesOutside(rules, in.listed); len(unread) > 0 {
+		in.notices = append(in.notices, "--cluster did not read "+strings.Join(unread, ", ")+
+			", so the --refs rules for these kinds do nothing")
+	}
 }
 
 // exclusions are those of --exclude, which replaces both config keys, or else
@@ -190,6 +253,10 @@ type input struct {
 
 	defaultNamespace string
 	exclude          exclusions
+	rules            []dependency.Rule
+	// scopeFrom holds objects of another input whose CRDs count for this one.
+	// Set it before the graph is built.
+	scopeFrom []*unstructured.Unstructured
 
 	full *dependency.Graph // set by fullGraph
 }
@@ -206,7 +273,11 @@ func (in *input) graph() *dependency.Graph {
 // once, because Build logs a warning for each malformed object.
 func (in *input) fullGraph() *dependency.Graph {
 	if in.full == nil {
-		in.full = dependency.Build(in.objs, dependency.Options{DefaultNamespace: in.defaultNamespace})
+		in.full = dependency.Build(in.objs, dependency.Options{
+			DefaultNamespace: in.defaultNamespace,
+			Rules:            in.rules,
+			ScopeFrom:        in.scopeFrom,
+		})
 	}
 	return in.full
 }

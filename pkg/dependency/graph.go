@@ -25,7 +25,8 @@ type Ref struct {
 
 // RefOf returns the Ref of obj. namespace stands in for one that a namespaced
 // object omits, as Options.DefaultNamespace does. Unlike Build, it cannot tell
-// apart objects that share a generateName.
+// apart objects that share a generateName, and it knows the scope of built-in
+// kinds only, not what a CustomResourceDefinition says.
 func RefOf(obj *unstructured.Unstructured, namespace string) Ref {
 	namespace = cmp.Or(obj.GetNamespace(), namespace, defaultNamespace)
 	return newRef(obj.GroupVersionKind().GroupKind(), namespace, obj.GetName())
