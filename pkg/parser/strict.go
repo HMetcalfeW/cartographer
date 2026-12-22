@@ -29,7 +29,7 @@ func checkLostObjects(data []byte) error {
 			return nil
 		}
 		if holdsLostObject(piece) {
-			return fmt.Errorf("document %d: found a second object that would be dropped; separate objects with `---`", n)
+			return fmt.Errorf("document %d: content would be dropped: missing `---` between objects, or repeated `kind` or `metadata` key", n)
 		}
 	}
 }

@@ -123,9 +123,10 @@ func fillFromList(item map[string]any, list *unstructured.Unstructured) {
 	}
 }
 
-// isList reports whether u is a list to flatten. List metadata has no name, so
-// a named *List kind is an ordinary custom resource; a plain List is always one.
+// isList reports whether u is a list to flatten. List metadata has no name or
+// generateName, so a *List kind with either is an ordinary custom resource; a
+// plain List is always one.
 func isList(u *unstructured.Unstructured) bool {
 	kind := u.GetKind()
-	return kind == listKind || strings.HasSuffix(kind, listKind) && u.GetName() == ""
+	return kind == listKind || strings.HasSuffix(kind, listKind) && u.GetName() == "" && u.GetGenerateName() == ""
 }

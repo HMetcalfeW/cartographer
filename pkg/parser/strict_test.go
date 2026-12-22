@@ -19,6 +19,8 @@ const (
 	flowA = "{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n"
 	flowB = "{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}\n"
 
+	lostMessage = "content would be dropped: missing `---` between objects, or repeated `kind` or `metadata` key"
+
 	indentedTwice = "  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  apiVersion: v1\n  kind: ConfigMap\n"
 )
 
@@ -77,6 +79,8 @@ func TestParseYAML_LostObject(t *testing.T) {
 			doc:   "document 1:",
 		},
 		{name: "second object without kind", input: cmA + "apiVersion: v1\nmetadata:\n  name: b\n", doc: "document 1:"},
+		{name: "one object repeating its kind key", input: cmA + "kind: ConfigMap\n", doc: "document 1:"},
+		{name: "one object repeating its metadata key", input: cmA + "metadata: {name: b}\n", doc: "document 1:"},
 		{name: "second object without metadata", input: cmA + "kind: Secret\n", doc: "document 1:"},
 		{name: "CRLF without separator", input: strings.ReplaceAll(cmA+cmB, "\n", "\r\n"), doc: "document 1:"},
 		{name: "BOM without separator", input: "\ufeff" + cmA + cmB, doc: "document 1:"},
@@ -89,7 +93,7 @@ func TestParseYAML_LostObject(t *testing.T) {
 			require.Error(t, err)
 			assert.Nil(t, objs)
 			assert.ErrorContains(t, err, tt.doc)
-			assert.ErrorContains(t, err, "separate objects with `---`")
+			assert.ErrorContains(t, err, lostMessage)
 		})
 	}
 }
@@ -135,6 +139,7 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 		{name: "commented marker, directive", input: cmA + "... # c\n%YAML 1.2\n---\n" + cmB, want: []string{"a", "b"}},
 		{name: "directive between two markers", input: cmA + "...\n%YAML 1.2\n...\n", want: []string{"a"}},
 		{name: "alias key whose anchor is named kind", input: "x: &kind foo\n*kind : 1\n" + cmA, want: []string{"a"}},
+		{name: "kind and metadata as values", input: cmA + "x: kind\ny: metadata\nz: kind\n", want: []string{"a"}},
 		{name: "CRLF", input: strings.ReplaceAll(cmA+"---\n"+cmB, "\n", "\r\n"), want: []string{"a", "b"}},
 		{name: "BOM", input: "\ufeff" + cmA + "---\n" + cmB, want: []string{"a", "b"}},
 		{
@@ -201,7 +206,7 @@ func TestParseYAML_LostObjectCheckKeepsDecoderErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := parser.ParseYAML([]byte(tt.input))
 			require.ErrorContains(t, err, tt.wantErr)
-			assert.NotContains(t, err.Error(), "separate objects")
+			assert.NotContains(t, err.Error(), lostMessage)
 		})
 	}
 }

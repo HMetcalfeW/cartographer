@@ -425,6 +425,15 @@ items: [nope, {name: x}]
 			want: []kindName{{"WhiteList", "allowed"}},
 		},
 		{
+			name: "custom kind with only a generateName is kept",
+			input: `apiVersion: example.com/v1
+kind: WhiteList
+metadata: {generateName: w-}
+spec: {a: 1}
+`,
+			want: []kindName{{"WhiteList", "w-*"}},
+		},
+		{
 			name: "named typed list is one object",
 			input: `apiVersion: apps/v1
 kind: DeploymentList
