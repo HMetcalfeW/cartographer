@@ -245,10 +245,10 @@ exclude:
     - Pod                   # (default) auto-managed by ReplicaSets, Jobs, etc.
   names:                    # name, Kind/name or namespace/Kind/name, to exclude from ALL input modes
     - kube-root-ca.crt      # (example) auto-created system ConfigMap
-    - ClusterRole/system:*  # (example) ClusterRoles whose name starts with system:
+    - ClusterRoleBinding/system:*  # (example) ClusterRoleBindings whose name starts with system:
 ```
 
-The `exclude` stanzas apply to every input mode. Kind matching is case-insensitive (`configmap` matches `ConfigMap`); name and namespace matching is case-sensitive. A `kinds` entry is an exact kind name and takes no globs. A `names` entry is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use globs (`*`, `?`, `[a-z]`), with `\` to escape a glob character, as in `team\[1\]`; quote an entry that starts with `*` or `[`, as YAML requires. A plain `name` matches objects of any kind in any namespace. A three-part entry matches an object that has no `metadata.namespace` only if its namespace part is `*`. An entry with a bad pattern, an empty part or more than three parts is ignored with a warning.
+The `exclude` stanzas apply to every input mode. Kind matching is case-insensitive (`configmap` matches `ConfigMap`); name and namespace matching is case-sensitive. A `kinds` entry is an exact kind name and takes no globs. A `names` entry is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use globs (`*`, `?`, `[a-z]`), with `\` to escape a glob character, as in `team\[1\]`; single-quote an entry that starts with `*` or `[`, as YAML requires (in double quotes `\[` is invalid YAML, and the whole config is then ignored). A plain `name` matches objects of any kind in any namespace. A three-part entry matches an object that has no `metadata.namespace` only if its namespace part is `*`. An entry with a bad pattern, an empty part or more than three parts is ignored with a warning. An excluded object is still drawn while another resource refers to it.
 
 ## Repo Maintenance
 

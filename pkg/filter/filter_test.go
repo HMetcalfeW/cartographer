@@ -225,22 +225,23 @@ func TestApply_InvalidNameEntry(t *testing.T) {
 		makeNamespacedObj("default", "Pod", ""),
 	}
 	tests := []struct {
-		name  string
-		entry string
+		name    string
+		entry   string
+		wantErr string
 	}{
-		{name: "unclosed class", entry: "web["},
-		{name: "trailing escape", entry: `web\`},
-		{name: "bad pattern after a star", entry: "w*["},
-		{name: "bad name pattern", entry: "Deployment/web["},
-		{name: "bad kind pattern", entry: "prod/[/web"},
-		{name: "bad namespace pattern", entry: "[/Deployment/web"},
-		{name: "empty entry", entry: ""},
-		{name: "empty kind", entry: "/web"},
-		{name: "empty name", entry: "Deployment/"},
-		{name: "empty namespace", entry: "/Deployment/web"},
-		{name: "empty middle part", entry: "prod//web"},
-		{name: "four parts", entry: "apps/prod/Deployment/web"},
-		{name: "four glob parts", entry: "*/*/*/*"},
+		{name: "unclosed class", entry: "web[", wantErr: "syntax error in pattern"},
+		{name: "trailing escape", entry: `web\`, wantErr: "syntax error in pattern"},
+		{name: "bad pattern after a star", entry: "w*[", wantErr: "syntax error in pattern"},
+		{name: "bad name pattern", entry: "Deployment/web[", wantErr: "syntax error in pattern"},
+		{name: "bad kind pattern", entry: "prod/[/web", wantErr: "syntax error in pattern"},
+		{name: "bad namespace pattern", entry: "[/Deployment/web", wantErr: "syntax error in pattern"},
+		{name: "empty entry", entry: "", wantErr: "empty part"},
+		{name: "empty kind", entry: "/web", wantErr: "empty part"},
+		{name: "empty name", entry: "Deployment/", wantErr: "empty part"},
+		{name: "empty namespace", entry: "/Deployment/web", wantErr: "empty part"},
+		{name: "empty middle part", entry: "prod//web", wantErr: "empty part"},
+		{name: "four parts", entry: "apps/prod/Deployment/web", wantErr: "more than three parts"},
+		{name: "four glob parts", entry: "*/*/*/*", wantErr: "more than three parts"},
 	}
 
 	for _, tt := range tests {
@@ -254,6 +255,9 @@ func TestApply_InvalidNameEntry(t *testing.T) {
 			require.Len(t, warnings, 1)
 			assert.Equal(t, tt.entry, warnings[0].Data["entry"])
 			assert.NotEmpty(t, warnings[0].Data["func"])
+			err, ok := warnings[0].Data[log.ErrorKey].(error)
+			require.True(t, ok)
+			assert.EqualError(t, err, tt.wantErr)
 		})
 	}
 }
