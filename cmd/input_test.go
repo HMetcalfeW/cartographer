@@ -230,3 +230,76 @@ func TestIsTerminal(t *testing.T) {
 		})
 	}
 }
+
+func TestInputOptions_Read(t *testing.T) {
+	skipping := writeDir(t, map[string]string{"a.yaml": controllersYAML, "kustomization.yaml": "resources: []\n"})
+
+	// read runs the helper for paths, with stdin as given.
+	read := func(t *testing.T, global *globalOptions, stdin string, paths ...string) ([]*input, string, error) {
+		t.Helper()
+		isolate(t)
+		var stderr strings.Builder
+		cmd := &cobra.Command{}
+		cmd.SetContext(t.Context())
+		cmd.SetIn(strings.NewReader(stdin))
+		cmd.SetErr(&stderr)
+		inputs, err := (&inputOptions{}).read(cmd, global, paths...)
+		return inputs, stderr.String(), err
+	}
+
+	t.Run("each path in order, with its notices", func(t *testing.T) {
+		inputs, stderr, err := read(t, &globalOptions{}, controllersYAML, "-", skipping)
+
+		require.NoError(t, err)
+		require.Len(t, inputs, 2)
+		assert.Equal(t, "stdin", inputs[0].title)
+		assert.Equal(t, filepath.Base(skipping), inputs[1].title)
+		assert.Equal(t, 1, strings.Count(stderr, "warning: "), stderr)
+	})
+
+	t.Run("quiet prints no notices", func(t *testing.T) {
+		_, stderr, err := read(t, &globalOptions{quiet: true}, "", skipping)
+
+		require.NoError(t, err)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("an input that fails", func(t *testing.T) {
+		onlySkipped := writeDir(t, map[string]string{"kustomization.yaml": "resources: []\n"})
+
+		inputs, stderr, err := read(t, &globalOptions{}, "", onlySkipped)
+
+		require.ErrorContains(t, err, "no Kubernetes objects found under "+onlySkipped)
+		assert.Nil(t, inputs)
+		assert.Contains(t, stderr, "warning: ", "the notices explain the error")
+	})
+
+	t.Run("a config that fails", func(t *testing.T) {
+		global := &globalOptions{config: filepath.Join(t.TempDir(), "absent")}
+
+		_, _, err := read(t, global, "", skipping)
+
+		require.ErrorContains(t, err, "config file")
+	})
+}
+
+func TestInputOptions_Flags(t *testing.T) {
+	cluster := []string{"cluster", "all-namespaces", "context"}
+	object := []string{"namespace", "exclude"}
+
+	all := &cobra.Command{}
+	(&inputOptions{}).addFlags(all)
+	for _, name := range append(cluster, object...) {
+		assert.NotNil(t, all.Flags().Lookup(name), name)
+	}
+
+	alone := &cobra.Command{}
+	(&inputOptions{}).addObjectFlags(alone, "help for n")
+	for _, name := range object {
+		assert.NotNil(t, alone.Flags().Lookup(name), name)
+	}
+	for _, name := range cluster {
+		assert.Nil(t, alone.Flags().Lookup(name), name)
+	}
+	assert.Equal(t, "help for n", alone.Flags().Lookup("namespace").Usage)
+}

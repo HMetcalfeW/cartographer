@@ -44,12 +44,21 @@ type inputOptions struct {
 }
 
 func (o *inputOptions) addFlags(cmd *cobra.Command) {
+	o.addClusterFlags(cmd)
+	o.addObjectFlags(cmd, "Namespace to read with --cluster; otherwise the namespace of objects that name none")
+}
+
+func (o *inputOptions) addClusterFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.BoolVar(&o.cluster, "cluster", false, "Read resources from a live Kubernetes cluster")
 	fs.BoolVarP(&o.allNamespaces, "all-namespaces", "A", false, "Read all namespaces (requires --cluster)")
 	fs.StringVar(&o.context, "context", "", "Kubeconfig context to read (requires --cluster)")
-	fs.StringVarP(&o.namespace, "namespace", "n", "",
-		"Namespace to read with --cluster; otherwise the namespace of objects that name none")
+}
+
+// addObjectFlags adds the flags that apply to objects from any source.
+func (o *inputOptions) addObjectFlags(cmd *cobra.Command, namespaceUsage string) {
+	fs := cmd.Flags()
+	fs.StringVarP(&o.namespace, "namespace", "n", "", namespaceUsage)
 	// Not a StringSlice, which reads one CSV record and so drops every line of a
 	// value after the first.
 	fs.StringArrayVar(&o.exclude, "exclude", nil,
@@ -96,6 +105,27 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 		err = in.readPath(path)
 	}
 	return in, err
+}
+
+// read loads the config and then the input at each of paths, and prints what
+// each one lacks unless --quiet is given.
+func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...string) ([]*input, error) {
+	cfg, err := loadConfig(global.config)
+	if err != nil {
+		return nil, err
+	}
+	inputs := make([]*input, len(paths))
+	for i, path := range paths {
+		in, err := o.load(cmd.Context(), cfg, cmd.InOrStdin(), path)
+		if in != nil && !global.quiet {
+			printNotices(cmd.ErrOrStderr(), in.notices)
+		}
+		if err != nil {
+			return nil, err
+		}
+		inputs[i] = in
+	}
+	return inputs, nil
 }
 
 // exclusions are those of --exclude, which replaces both config keys, or else
