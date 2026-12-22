@@ -92,7 +92,7 @@ type Graph struct {
 	Nodes []Node
 	Edges []Edge
 	// objects must be copied to any graph derived from this one.
-	objects map[Ref]*unstructured.Unstructured
+	objects map[Ref][]*unstructured.Unstructured
 	// roots are the nodes of a neighbourhood, which are drawn with or without
 	// an edge.
 	roots map[Ref]bool
@@ -100,7 +100,16 @@ type Graph struct {
 
 // Object returns the first object in the input that became the node r, or nil
 // if r is not declared. Graphs derived from g answer the same.
-func (g *Graph) Object(r Ref) *unstructured.Unstructured { return g.objects[r] }
+func (g *Graph) Object(r Ref) *unstructured.Unstructured {
+	if objs := g.objects[r]; len(objs) > 0 {
+		return objs[0]
+	}
+	return nil
+}
+
+// Objects returns every object in the input that became the node r, in input
+// order. There are several when the input declares one more than once.
+func (g *Graph) Objects(r Ref) []*unstructured.Unstructured { return g.objects[r] }
 
 // Connected returns the nodes that the generators draw: those that take part
 // in at least one edge, and the roots of a Neighborhood.

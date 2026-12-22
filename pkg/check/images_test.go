@@ -1,0 +1,479 @@
+package check_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/cartographer/pkg/check"
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+)
+
+var images = check.Options{Images: true}
+
+// podWith is a Pod whose container has the given YAML as its image.
+func podWith(image string) string {
+	return "apiVersion: v1\nkind: Pod\nmetadata: {name: p, namespace: shop}\n" +
+		"spec:\n  containers:\n    - name: c\n      image: " + image + "\n"
+}
+
+// webDeployment has these containers and init containers, as flow sequences.
+func webDeployment(containers, initContainers string) string {
+	return "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\n" +
+		"spec: {template: {spec: {containers: " + containers + ", initContainers: " + initContainers + "}}}\n"
+}
+
+func unpinnedImage(from, image string) check.Finding {
+	return check.Finding{From: from, To: image, Reason: "unpinnedImage"}
+}
+
+func TestRun_ImageStrings(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+
+	tests := []struct {
+		name string
+		yaml string
+		// want is the image reported, or "" for none.
+		want string
+	}{
+		{name: "no tag", yaml: "nginx", want: "nginx"},
+		{name: "latest", yaml: "nginx:latest", want: "nginx:latest"},
+		{name: "path without tag", yaml: "docker.io/library/nginx", want: "docker.io/library/nginx"},
+		{name: "empty tag", yaml: `"nginx:"`, want: "nginx:"},
+		{name: "a repository called latest", yaml: "latest", want: "latest"},
+		{name: "a version", yaml: "nginx:1.27"},
+		{name: "a tag that starts with latest", yaml: "nginx:latest-alpine"},
+		{name: "a repository called latest with a version", yaml: "example.com/latest:1"},
+		{name: "digest alone", yaml: "nginx" + digest},
+		{name: "digest with latest", yaml: "nginx:latest" + digest},
+		{name: "digest with a version", yaml: "nginx:1.27" + digest},
+		{name: "the form of a digest is not checked", yaml: "nginx@abc"},
+		{name: "registry port without a tag", yaml: "registry.local:5000/nginx", want: "registry.local:5000/nginx"},
+		{name: "registry port with latest", yaml: "registry.local:5000/nginx:latest", want: "registry.local:5000/nginx:latest"},
+		{name: "registry port with a version", yaml: "registry.local:5000/nginx:1.27"},
+		{name: "registry port with a digest", yaml: "registry.local:5000/nginx" + digest},
+		{name: "upper case without a tag", yaml: "Example.COM/Nginx", want: "Example.COM/Nginx"},
+		{name: "a tag in upper case is another tag", yaml: "nginx:LATEST"},
+		{name: "empty", yaml: `""`},
+		{name: "null", yaml: "null"},
+		{name: "a number", yaml: "5"},
+		{name: "a boolean", yaml: "true"},
+		{name: "a list", yaml: "[nginx]"},
+		{name: "a mapping", yaml: "{name: nginx}"},
+		{name: "unprintable characters", yaml: `"a\e[31m\nERROR b"`, want: "a\x1b[31m\nERROR b"},
+		{name: "unprintable characters with a version", yaml: `"a\e[31m:1"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, podWith(tt.yaml)), images)
+
+			assertSkips(t, report)
+			if tt.want == "" {
+				assertFindings(t, report)
+				return
+			}
+			assertFindings(t, report, unpinnedImage("shop/Pod/p", tt.want))
+		})
+	}
+}
+
+func TestRun_ImagesOfEveryKindWithAPodSpec(t *testing.T) {
+	const spec = "{containers: [{name: c, image: app}], initContainers: [{name: i, image: \"init:latest\"}], " +
+		"ephemeralContainers: [{name: e, image: debug}]}"
+	template := "{template: {spec: " + spec + "}}"
+
+	tests := []struct {
+		apiVersion, kind, spec string
+	}{
+		{apiVersion: "v1", kind: "Pod", spec: spec},
+		{apiVersion: "apps/v1", kind: "Deployment", spec: template},
+		{apiVersion: "apps/v1", kind: "DaemonSet", spec: template},
+		{apiVersion: "apps/v1", kind: "StatefulSet", spec: template},
+		{apiVersion: "apps/v1", kind: "ReplicaSet", spec: template},
+		{apiVersion: "batch/v1", kind: "Job", spec: template},
+		{apiVersion: "batch/v1", kind: "CronJob", spec: "{jobTemplate: {spec: " + template + "}}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.kind, func(t *testing.T) {
+			manifest := fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata: {name: x, namespace: shop}\nspec: %s\n",
+				tt.apiVersion, tt.kind, tt.spec)
+			from := "shop/" + tt.kind + "/x"
+
+			report := check.Run(build(t, manifest), images)
+
+			assertFindings(t, report, unpinnedImage(from, "app"), unpinnedImage(from, "init:latest"))
+			assertSkips(t, report)
+		})
+	}
+}
+
+// Kinds are matched as the references of a pod spec are, and what is not a
+// container is not read.
+func TestRun_ImagesElsewhere(t *testing.T) {
+	object := func(apiVersion, kind, body string) string {
+		return fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata: {name: x, namespace: shop}\n%s\n", apiVersion, kind, body)
+	}
+
+	tests := []struct {
+		name     string
+		manifest string
+		want     []check.Finding
+	}{
+		{
+			name:     "a custom kind that shares a workload's name",
+			manifest: object("apps.kruise.io/v1beta1", "StatefulSet", "spec: {template: {spec: {containers: [{image: app}]}}}"),
+			want:     []check.Finding{unpinnedImage("shop/StatefulSet.apps.kruise.io/x", "app")},
+		},
+		{name: "a kind without a pod spec", manifest: object("v1", "ConfigMap", "spec: {containers: [{image: app}]}\ndata: {image: app}")},
+		{name: "a custom kind with a pod template", manifest: object("example.com/v1", "Rollout", "spec: {template: {spec: {containers: [{image: app}]}}}")},
+		{name: "no pod spec", manifest: object("apps/v1", "Deployment", "spec: {}")},
+		{name: "a pod spec that is not a mapping", manifest: object("v1", "Pod", "spec: [{containers: [{image: app}]}]")},
+		{name: "a template that is not a mapping", manifest: object("apps/v1", "Deployment", "spec: {template: app}")},
+		{name: "containers that are not a list", manifest: object("v1", "Pod", "spec: {containers: {image: app}}")},
+		{name: "a container that is not a mapping", manifest: object("v1", "Pod", "spec: {containers: [app, null]}")},
+		{name: "a container without an image", manifest: object("v1", "Pod", "spec: {containers: [{name: app}]}")},
+		{name: "an image volume", manifest: object("v1", "Pod", "spec: {volumes: [{name: v, image: {reference: app}}]}")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, tt.manifest), images)
+
+			assertFindings(t, report, tt.want...)
+			assertSkips(t, report)
+		})
+	}
+}
+
+func TestRun_ImagesOnceForEachObject(t *testing.T) {
+	other := strings.Replace(webDeployment("[{image: app}]", "[]"), "name: web", "name: api", 1)
+	report := check.Run(build(t,
+		webDeployment("[{name: b, image: zed}, {name: a, image: app}, {name: c, image: app}]", "[{name: i, image: app}]"),
+		other,
+	), images)
+
+	assertFindings(t, report,
+		unpinnedImage("shop/Deployment/api", "app"),
+		unpinnedImage("shop/Deployment/web", "app"),
+		unpinnedImage("shop/Deployment/web", "zed"))
+}
+
+// A folder may hold an object and the overlay that changes its image.
+func TestRun_ImagesOfAnObjectDeclaredTwice(t *testing.T) {
+	report := check.Run(build(t,
+		webDeployment(`[{image: "app:1"}]`, "[]"),
+		webDeployment("[{image: app}]", "[]"),
+		webDeployment("[{image: app}, {image: zed}]", "[]"),
+	), images)
+
+	assertFindings(t, report, unpinnedImage("shop/Deployment/web", "app"), unpinnedImage("shop/Deployment/web", "zed"))
+}
+
+func TestRun_ImagesFollowBrokenReferences(t *testing.T) {
+	// api sorts after the images of "a", so only the order of the two parts
+	// puts its reference first.
+	first := "apiVersion: v1\nkind: Pod\nmetadata: {name: a, namespace: a}\nspec: {containers: [{image: app}]}\n"
+
+	report := check.Run(build(t, first, apiDeployment), images)
+
+	assertFindings(t, report, missingSecret, unpinnedImage("a/Pod/a", "app"))
+}
+
+func TestRun_ImagesAreOffByDefault(t *testing.T) {
+	g := build(t, apiDeployment, podWith("nginx"))
+	baseline := []check.Finding{unpinnedImage("shop/Pod/p", "nginx"), unpinnedImage("shop/Pod/gone", "nginx")}
+
+	report := check.Run(g, check.Options{Baseline: baseline})
+
+	assert.Equal(t, check.Run(g, check.Options{}), report)
+	assertFindings(t, report, missingSecret)
+	assertSkips(t, report)
+	assert.Zero(t, report.Stale)
+}
+
+func TestRun_ImageEscapes(t *testing.T) {
+	annotated := strings.Replace(podWith("nginx"), "namespace: shop",
+		`namespace: shop, annotations: {cartographer/ignore-missing: "*/*: known; nginx: known"}`, 1)
+	f := unpinnedImage("shop/Pod/p", "nginx")
+
+	tests := []struct {
+		name     string
+		manifest string
+		opts     check.Options
+		why      string
+	}{
+		{name: "none", manifest: podWith("nginx")},
+		{name: "the object is excluded", manifest: podWith("nginx"), opts: check.Options{Excluded: only("shop/Pod/p")}, why: "excluded"},
+		{name: "another object is excluded", manifest: podWith("nginx"), opts: check.Options{Excluded: only("shop/Pod/q")}},
+		{name: "in the baseline", manifest: podWith("nginx"), opts: check.Options{Baseline: []check.Finding{f}}, why: "baselined"},
+		{
+			name:     "excluded comes before the baseline",
+			manifest: podWith("nginx"),
+			opts:     check.Options{Excluded: only("shop/Pod/p"), Baseline: []check.Finding{f}},
+			why:      "excluded",
+		},
+		{name: "assumed to exist", manifest: podWith("nginx"), opts: check.Options{AssumeExists: patterns(t, "*/*", "nginx")}},
+		{name: "annotated", manifest: annotated},
+		{name: "a kind that was not read", manifest: podWith("nginx"), opts: check.Options{Read: unreadKind("Pod")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.opts.Images = true
+
+			report := check.Run(build(t, tt.manifest), tt.opts)
+
+			assertOutcome(t, report, f, tt.why)
+			assert.Zero(t, report.Stale)
+		})
+	}
+}
+
+func TestRun_ImagesOfOwners(t *testing.T) {
+	const cronJob = "apiVersion: batch/v1\nkind: CronJob\nmetadata: {name: backup, namespace: shop}\n" +
+		"spec: {jobTemplate: {spec: {template: {spec: {containers: [{image: app}]}}}}}\n"
+	owned := func(kind, name, owner, spec string) string {
+		return fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata: {name: %s, namespace: shop, "+
+			"ownerReferences: [{apiVersion: batch/v1, kind: %s, uid: u}]}\nspec: %s\n",
+			map[string]string{"Job": "batch/v1", "Pod": "v1"}[kind], kind, name, owner, spec)
+	}
+	const (
+		appSpec  = "{containers: [{image: app}]}"
+		bothSpec = "{containers: [{image: app}, {image: sidecar}]}"
+	)
+	job := owned("Job", "backup-1", "CronJob, name: backup", "{template: {spec: "+appSpec+"}}")
+	pod := owned("Pod", "backup-1-x", "Job, name: backup-1", bothSpec)
+
+	fromCronJob := unpinnedImage("shop/CronJob/backup", "app")
+	fromJob := unpinnedImage("shop/Job/backup-1", "app")
+	fromPod := unpinnedImage("shop/Pod/backup-1-x", "app")
+	sidecar := unpinnedImage("shop/Pod/backup-1-x", "sidecar")
+
+	t.Run("only the first owner's is reported", func(t *testing.T) {
+		report := check.Run(build(t, cronJob, job, pod), images)
+
+		assertFindings(t, report, fromCronJob, sidecar)
+		assertSkips(t, report)
+	})
+
+	template := "{template: {spec: " + appSpec + "}}"
+	workload := func(kind, name, owner, spec string) string {
+		return fmt.Sprintf("apiVersion: x/v1\nkind: %s\nmetadata: {name: %s, namespace: shop, ownerReferences: [%s]}\nspec: %s\n",
+			kind, name, owner, spec)
+	}
+	for _, pair := range [][2]string{
+		{"Deployment", "ReplicaSet"}, {"DaemonSet", "Pod"}, {"Job", "Pod"}, {"ReplicaSet", "Pod"}, {"StatefulSet", "Pod"},
+	} {
+		t.Run(pair[0]+" makes "+pair[1], func(t *testing.T) {
+			spec := template
+			if pair[1] == "Pod" {
+				spec = appSpec
+			}
+			owner := fmt.Sprintf("{apiVersion: x/v1, kind: %s, name: o, uid: u}", pair[0])
+
+			report := check.Run(build(t, workload(pair[0], "o", "", template), workload(pair[1], "made", owner, spec)), images)
+
+			assertFindings(t, report, unpinnedImage("shop/"+pair[0]+"/o", "app"))
+		})
+	}
+
+	t.Run("an owner that is not in the input", func(t *testing.T) {
+		assertFindings(t, check.Run(build(t, job), images), fromJob)
+	})
+
+	t.Run("an owner that has another image", func(t *testing.T) {
+		other := strings.Replace(cronJob, "image: app", "image: app:latest", 1)
+
+		assertFindings(t, check.Run(build(t, other, job), images),
+			unpinnedImage("shop/CronJob/backup", "app:latest"), fromJob)
+	})
+
+	t.Run("an excluded owner", func(t *testing.T) {
+		report := check.Run(build(t, cronJob, job, pod), check.Options{Images: true, Excluded: only("shop/CronJob/backup")})
+
+		assertFindings(t, report, fromJob, sidecar)
+		assertSkips(t, report, check.Skip{Finding: fromCronJob, Why: "excluded"})
+	})
+
+	t.Run("an owner in the baseline", func(t *testing.T) {
+		report := check.Run(build(t, cronJob, job),
+			check.Options{Images: true, Baseline: []check.Finding{fromCronJob, fromPod}})
+
+		assertFindings(t, report)
+		assertSkips(t, report, check.Skip{Finding: fromCronJob, Why: "baselined"})
+		assert.Equal(t, 1, report.Stale)
+	})
+
+	t.Run("an owner of a kind that makes no such object", func(t *testing.T) {
+		loop := func(name, owner string) string { return owned("Pod", name, "Pod, name: "+owner, appSpec) }
+
+		report := check.Run(build(t, loop("a", "b"), loop("b", "a"), loop("c", "c")), images)
+
+		assertFindings(t, report,
+			unpinnedImage("shop/Pod/a", "app"), unpinnedImage("shop/Pod/b", "app"), unpinnedImage("shop/Pod/c", "app"))
+	})
+
+	t.Run("another link is not an owner", func(t *testing.T) {
+		g := build(t, cronJob, job)
+		require.Len(t, g.Edges, 1)
+		g.Edges[0].Reasons = []dependency.Reason{{Name: "selector"}}
+
+		assertFindings(t, check.Run(g, images), fromCronJob, fromJob)
+	})
+}
+
+func TestRun_ImageBaseline(t *testing.T) {
+	pod := unpinnedImage("shop/Pod/p", "nginx")
+
+	t.Run("an entry that no longer applies is counted", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			manifest string
+			entry    check.Finding
+		}{
+			{name: "the image is pinned", manifest: podWith("nginx:1.27"), entry: pod},
+			{name: "another image", manifest: podWith("httpd"), entry: pod},
+			{name: "another object", manifest: podWith("nginx"), entry: unpinnedImage("shop/Pod/q", "nginx")},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				report := check.Run(build(t, tt.manifest), check.Options{Images: true, Baseline: []check.Finding{tt.entry}})
+
+				assert.Equal(t, 1, report.Stale)
+				assert.Empty(t, report.Skipped)
+			})
+		}
+	})
+
+	t.Run("a reference entry is counted with and without images", func(t *testing.T) {
+		for _, on := range []bool{false, true} {
+			report := check.Run(build(t, podWith("nginx:1")), check.Options{Images: on, Baseline: []check.Finding{missingSecret}})
+
+			assert.Equal(t, 1, report.Stale, "images: %v", on)
+		}
+	})
+
+	manifests := []string{apiDeployment, podWith("nginx")}
+	read := func(t *testing.T, report check.Report) []check.Finding {
+		t.Helper()
+		known, err := check.ReadBaseline(strings.NewReader(report.JSON()))
+		require.NoError(t, err)
+		return known
+	}
+	run := func(t *testing.T, on bool, baseline []check.Finding) check.Report {
+		t.Helper()
+		return check.Run(build(t, manifests...), check.Options{Images: on, Baseline: baseline})
+	}
+
+	t.Run("written with images, read without", func(t *testing.T) {
+		report := run(t, false, read(t, run(t, true, nil)))
+
+		assertFindings(t, report)
+		assertSkips(t, report, check.Skip{Finding: missingSecret, Why: "baselined"})
+		assert.Zero(t, report.Stale)
+	})
+
+	t.Run("written without images, read with", func(t *testing.T) {
+		report := run(t, true, read(t, run(t, false, nil)))
+
+		assertFindings(t, report, pod)
+		assertSkips(t, report, check.Skip{Finding: missingSecret, Why: "baselined"})
+		assert.Zero(t, report.Stale)
+	})
+
+	t.Run("written with a baseline replaces it", func(t *testing.T) {
+		second := run(t, true, read(t, run(t, true, nil)))
+
+		report := run(t, true, read(t, second))
+
+		assert.Equal(t, second, report)
+		assertFindings(t, report)
+		assertSkips(t, report,
+			check.Skip{Finding: missingSecret, Why: "baselined"},
+			check.Skip{Finding: pod, Why: "baselined"})
+	})
+
+	t.Run("an image with unprintable characters", func(t *testing.T) {
+		g := build(t, podWith(`"a\e\u202E\U000E0001<&>"`))
+
+		report := check.Run(g, check.Options{Images: true, Baseline: read(t, check.Run(g, images))})
+
+		assertFindings(t, report)
+		assert.Len(t, report.Skipped, 1)
+		assert.Zero(t, report.Stale)
+	})
+}
+
+func TestReport_Images(t *testing.T) {
+	two := webDeployment(`[{image: app}, {image: "nginx:latest"}]`, "[]")
+	excluded := check.Options{Images: true, Excluded: only("shop/Pod/p")}
+
+	tests := []struct {
+		name      string
+		manifests []string
+		opts      check.Options
+		want      string
+	}{
+		{
+			name:      "with a broken reference",
+			manifests: []string{apiDeployment, two, podWith("nginx")},
+			opts:      excluded,
+			want: "ERROR shop/Deployment/api -> shop/Secret/api-creds (envFrom): not in input\n" +
+				"WARN shop/Deployment/web -> app: image has no fixed tag or digest\n" +
+				"WARN shop/Deployment/web -> nginx:latest: image has no fixed tag or digest\n" +
+				"1 broken reference; 2 unpinned images; 1 skipped (1 excluded)\n",
+		},
+		{
+			name:      "one image alone",
+			manifests: []string{podWith("nginx")},
+			opts:      images,
+			want: "WARN shop/Pod/p -> nginx: image has no fixed tag or digest\n" +
+				"0 broken references; 1 unpinned image\n",
+		},
+		{
+			name:      "only a skipped image",
+			manifests: []string{podWith("nginx")},
+			opts:      excluded,
+			want:      "0 broken references; 1 skipped (1 excluded)\n",
+		},
+		{
+			name:      "unprintable characters",
+			manifests: []string{podWith(`"a\e[2J\nERROR b"`)},
+			opts:      images,
+			want: `WARN shop/Pod/p -> a\x1b[2J\nERROR b: image has no fixed tag or digest` + "\n" +
+				"0 broken references; 1 unpinned image\n",
+		},
+		{name: "nothing to say", manifests: []string{podWith("nginx:1")}, opts: images},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, check.Run(build(t, tt.manifests...), tt.opts).Text())
+		})
+	}
+
+	t.Run("JSON", func(t *testing.T) {
+		report := check.Run(build(t, apiDeployment, two, podWith("nginx")), excluded)
+
+		assert.JSONEq(t, `{
+			"schemaVersion": 1,
+			"findings": [
+				{"from": "shop/Deployment/api", "to": "shop/Secret/api-creds", "reason": "envFrom"},
+				{"from": "shop/Deployment/web", "to": "app", "reason": "unpinnedImage"},
+				{"from": "shop/Deployment/web", "to": "nginx:latest", "reason": "unpinnedImage"}
+			],
+			"skipped": [
+				{"from": "shop/Pod/p", "to": "nginx", "reason": "unpinnedImage", "why": "excluded"}
+			]
+		}`, report.JSON())
+	})
+}
+
+func TestRun_ImagesOfGraphsWithoutObjects(t *testing.T) {
+	built := build(t, podWith("nginx"))
+
+	report := check.Run(&dependency.Graph{Nodes: built.Nodes, Edges: built.Edges}, images)
+
+	assertFindings(t, report)
+	assertSkips(t, report)
+}
