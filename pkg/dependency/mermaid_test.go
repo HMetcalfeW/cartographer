@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGenerateMermaid ensures the Mermaid output includes edge labels and node labels.
+// TestGenerateMermaid ensures the Mermaid output has node labels and bare edges.
 func TestGenerateMermaid(t *testing.T) {
 	deps := map[string][]dep{
 		"Deployment/my-deploy": {
@@ -19,10 +19,9 @@ func TestGenerateMermaid(t *testing.T) {
 	}
 	mermaid := dependency.GenerateMermaid(graphOf(deps))
 	t.Log(mermaid)
-	assert.Contains(t, mermaid, "|volume|")
-	assert.Contains(t, mermaid, "|serviceAccount|")
-	assert.Contains(t, mermaid, `"Deployment/my-deploy"`)
-	assert.Contains(t, mermaid, `"Secret/my-secret"`)
+	assert.NotContains(t, mermaid, "|")
+	assert.Contains(t, mermaid, `"Deployment<br/>my-deploy"`)
+	assert.Contains(t, mermaid, `"Secret<br/>my-secret"`)
 }
 
 // TestGenerateMermaid_EmptyDeps verifies Mermaid output for an empty dependency map.
@@ -45,36 +44,38 @@ func TestGenerateMermaid_StructureValid(t *testing.T) {
 	assert.NotContains(t, mermaid, "Service_web")
 	assert.NotContains(t, mermaid, "Deployment_web")
 	// Original labels should appear in quotes
-	assert.Contains(t, mermaid, `"Service/web"`)
-	assert.Contains(t, mermaid, `"Deployment/web"`)
+	assert.Contains(t, mermaid, `"Service<br/>web"`)
+	assert.Contains(t, mermaid, `"Deployment<br/>web"`)
 }
 
 const (
-	smallGraphMermaid = "flowchart LR\n" +
-		"    n1[\"Deployment/web\"]\n" +
-		"    n2[\"Secret/db-pass\"]\n" +
-		"    n3[\"Service/web\"]\n" +
-		"    n1 --> |volume| n2\n" +
-		"    n3 --> |selector| n1\n" +
-		"\n" +
-		"    classDef workloads fill:#DAEEF3,stroke:#333\n" +
-		"    classDef networking fill:#E2EFDA,stroke:#333\n" +
-		"    classDef config fill:#FFF2CC,stroke:#333\n" +
-		"    class n1 workloads\n" +
-		"    class n3 networking\n" +
-		"    class n2 config\n"
+	smallGraphMermaid = `flowchart LR
+    n1["Deployment<br/>web"]
+    n2["Secret<br/>db-pass"]
+    n3["Service<br/>web"]
+    n1 --> n2
+    n3 -.-> n1
 
-	collidingMermaid = "flowchart LR\n" +
-		"    n1[\"Deployment/web\"]\n" +
-		"    n2[\"Secret/my-app\"]\n" +
-		"    n3[\"Secret/my.app\"]\n" +
-		"    n1 --> |volume| n2\n" +
-		"    n1 --> |volume| n3\n" +
-		"\n" +
-		"    classDef workloads fill:#DAEEF3,stroke:#333\n" +
-		"    classDef config fill:#FFF2CC,stroke:#333\n" +
-		"    class n1 workloads\n" +
-		"    class n2,n3 config\n"
+    classDef workloads fill:#DAEEF3,stroke:#333
+    classDef networking fill:#E2EFDA,stroke:#333
+    classDef config fill:#FFF2CC,stroke:#333
+    class n1 workloads
+    class n3 networking
+    class n2 config
+`
+
+	collidingMermaid = `flowchart LR
+    n1["Deployment<br/>web"]
+    n2["Secret<br/>my-app"]
+    n3["Secret<br/>my.app"]
+    n1 --> n2
+    n1 --> n3
+
+    classDef workloads fill:#DAEEF3,stroke:#333
+    classDef config fill:#FFF2CC,stroke:#333
+    class n1 workloads
+    class n2,n3 config
+`
 )
 
 // TestGenerateMermaid_ExactOutput pins the full Mermaid output for a small graph.
@@ -93,8 +94,8 @@ func TestGenerateMermaid_NoIDCollisions(t *testing.T) {
 	}
 	mermaid := dependency.GenerateMermaid(graphOf(deps))
 	assert.Equal(t, collidingMermaid, mermaid)
-	assert.Equal(t, 1, strings.Count(mermaid, `["Secret/my-app"]`))
-	assert.Equal(t, 1, strings.Count(mermaid, `["Secret/my.app"]`))
+	assert.Equal(t, 1, strings.Count(mermaid, `["Secret<br/>my-app"]`))
+	assert.Equal(t, 1, strings.Count(mermaid, `["Secret<br/>my.app"]`))
 	assert.Equal(t, 2, strings.Count(mermaid, "-->"))
 }
 
@@ -117,16 +118,16 @@ func TestGenerateMermaid_ColorCoded(t *testing.T) {
 	assert.NotContains(t, mermaid, "subgraph")
 
 	// Node declarations
-	assert.Contains(t, mermaid, `n1["Deployment/web"]`)
-	assert.Contains(t, mermaid, `n5["Service/frontend"]`)
-	assert.Contains(t, mermaid, `n4["Secret/db-creds"]`)
-	assert.Contains(t, mermaid, `n3["RoleBinding/bind"]`)
-	assert.Contains(t, mermaid, `n2["Role/reader"]`)
+	assert.Contains(t, mermaid, `n1["Deployment<br/>web"]`)
+	assert.Contains(t, mermaid, `n5["Service<br/>frontend"]`)
+	assert.Contains(t, mermaid, `n4["Secret<br/>db-creds"]`)
+	assert.Contains(t, mermaid, `n3["RoleBinding<br/>bind"]`)
+	assert.Contains(t, mermaid, `n2["Role<br/>reader"]`)
 
 	// Edges
-	assert.Contains(t, mermaid, "n1 --> |volume| n4")
-	assert.Contains(t, mermaid, "n5 --> |selector| n1")
-	assert.Contains(t, mermaid, "n3 --> |roleRef| n2")
+	assert.Contains(t, mermaid, "n1 --> n4")
+	assert.Contains(t, mermaid, "n5 -.-> n1")
+	assert.Contains(t, mermaid, "n3 --> n2")
 
 	// classDef directives with category colors
 	assert.Contains(t, mermaid, "classDef workloads fill:#DAEEF3,stroke:#333")
@@ -153,9 +154,9 @@ func TestGenerateMermaid_OrphansOmitted(t *testing.T) {
 		},
 	}
 	mermaid := dependency.GenerateMermaid(graphOf(deps))
-	assert.Contains(t, mermaid, `n1["Deployment/web"]`)
-	assert.Contains(t, mermaid, `n2["Secret/db-pass"]`)
-	assert.NotContains(t, mermaid, "ConfigMap/standalone")
+	assert.Contains(t, mermaid, `n1["Deployment<br/>web"]`)
+	assert.Contains(t, mermaid, `n2["Secret<br/>db-pass"]`)
+	assert.NotContains(t, mermaid, "standalone")
 }
 
 // TestGenerateMermaid_DeterministicOrder verifies output is byte-identical across runs.
@@ -172,10 +173,88 @@ func TestGenerateMermaid_EscapesQuotesInLabels(t *testing.T) {
 		`ClusterRoleBinding/team "a"`: {{ChildID: "ClusterRole/view", Reason: "roleRef"}},
 	}))
 
-	assert.Contains(t, mermaid, `n2["ClusterRoleBinding/team #quot;a#quot;"]`)
-	assert.Contains(t, mermaid, `n1["ClusterRole/view"]`)
-	assert.Contains(t, mermaid, "n2 --> |roleRef| n1")
+	assert.Contains(t, mermaid, `n2["ClusterRoleBinding<br/>team #quot;a#quot;"]`)
+	assert.Contains(t, mermaid, `n1["ClusterRole<br/>view"]`)
+	assert.Contains(t, mermaid, "n2 --> n1")
 	assert.NotContains(t, mermaid, `team "a"`)
+}
+
+func TestGenerateMermaid_EscapesLabels(t *testing.T) {
+	tests := []struct {
+		name, value, want string
+	}{
+		{"quote", `a"b`, "a#quot;b"},
+		{"hash", "a#quot;b", "a#35;quot;b"},
+		{"angle brackets", "<b>x</b>", "#lt;b#gt;x#lt;/b#gt;"},
+		{"entity", "a&#10;b", "a#38;#35;10;b"},
+		{"newline", "a\nb", "a#92;nb"},
+		{"written newline", `a\nb`, "a#92;nb"},
+		{"markdown", "`**a**`", "#96;**a**#96;"},
+		{"math", "$$x$$", "#92;x24#92;x24x#92;x24#92;x24"},
+		{"a single dollar", "a$b", "a$b"},
+		{"directive", "%%{init}%%", "#37;#37;{init}#37;#37;"},
+		{"icon", "fa:fa-ban", "fa#92;x3afa-ban"},
+		{"a plain colon", "system:node", "system:node"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mermaid := dependency.GenerateMermaid(graphOf(map[string][]dep{
+				"ClusterRoleBinding/" + tt.value: {{ChildID: "ClusterRole/view", Reason: "roleRef"}},
+			}))
+			assert.Contains(t, mermaid, `n2["ClusterRoleBinding<br/>`+tt.want+`"]`)
+		})
+	}
+}
+
+func TestGenerateMermaid_Grouped(t *testing.T) {
+	g := buildYAML(t, groupedYAML, dependency.Options{})
+
+	assert.Equal(t, `flowchart LR
+    subgraph g1["namespace one"]
+        direction LR
+        subgraph g2["shop"]
+            direction LR
+            n1["ConfigMap<br/>cfg"]
+            n2["Deployment<br/>web"]
+            n4["Service<br/>web"]
+        end
+        n3["Release<br/>shop"]
+    end
+    subgraph g3["namespace two"]
+        direction LR
+        subgraph g4["blog"]
+            direction LR
+            n5["Deployment<br/>web"]
+        end
+        n6["ServiceAccount<br/>web"]
+    end
+    n2 --> n1
+    n3 ==> n2
+    n4 -.-> n2
+    n5 --> n6
+
+    classDef workloads fill:#DAEEF3,stroke:#333
+    classDef networking fill:#E2EFDA,stroke:#333
+    classDef config fill:#FFF2CC,stroke:#333
+    classDef missing fill:none,stroke:#333,stroke-dasharray:5 5
+    class n2,n5 workloads
+    class n4 networking
+    class n1 config
+    class n3,n6 missing
+`, dependency.GenerateMermaid(g))
+
+	first := dependency.GenerateMermaid(g)
+	for range 20 {
+		require.Equal(t, first, dependency.GenerateMermaid(buildYAML(t, groupedYAML, dependency.Options{})))
+	}
+}
+
+func TestGenerateMermaid_GenerateName(t *testing.T) {
+	mermaid := dependency.GenerateMermaid(buildYAML(t, generatedYAML, dependency.Options{}))
+
+	assert.Contains(t, mermaid, `["Job<br/>mig-*"]`)
+	assert.Contains(t, mermaid, `["Job<br/>mig-*(2)"]`)
 }
 
 func TestGenerateMermaid_AutoscalingClass(t *testing.T) {
