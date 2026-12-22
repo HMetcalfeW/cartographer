@@ -301,7 +301,7 @@ func referredKind(ref map[string]any, fallback schema.GroupKind) (gk schema.Grou
 	}
 	gk.Group = group
 	// An ID leaves out a built-in group, so this would be drawn as the real one.
-	return gk, false, !known || group == home || !builtInGroup(group)
+	return gk, false, !known || group == home || !BuiltInGroup(group)
 }
 
 // writtenGroup returns the API group that a reference writes. An empty "group"

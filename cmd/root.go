@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
 	"github.com/HMetcalfeW/cartographer/cmd/version"
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 const (
@@ -66,12 +68,24 @@ func runTree(root *cobra.Command, opts *globalOptions) int {
 	}
 
 	stderr := root.ErrOrStderr()
-	_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+	_, _ = fmt.Fprintf(stderr, "Error: %s\n", errorText(err))
 	var usage usageError
 	if !opts.parsed || errors.As(err, &usage) {
 		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", ran.CommandPath())
 	}
 	return exitError
+}
+
+// errorText is the message of err with control characters escaped, as it can
+// hold paths and other text from outside. Line breaks and the tabs that start a
+// line stay, because some messages are laid out with them.
+func errorText(err error) string {
+	lines := strings.Split(err.Error(), "\n")
+	for i, line := range lines {
+		text := strings.TrimLeft(line, "\t")
+		lines[i] = line[:len(line)-len(text)] + dependency.PrintableText(text)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // borrowLogger points the standard logger at w, showing warnings and worse, and
@@ -96,8 +110,9 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
 	root := &cobra.Command{
 		Use:   "cartographer",
 		Short: "Visualize dependencies between Kubernetes resources",
-		Example: `  cartographer analyze --input manifests.yaml
-  helm template ./chart | cartographer analyze --input /dev/stdin`,
+		Example: `  cartographer analyze manifests.yaml
+  helm template ./chart | cartographer analyze -
+  helm template ./chart | cartographer check -`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
@@ -122,6 +137,6 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
 	flags.BoolVarP(&opts.quiet, "quiet", "q", false, "print errors only")
 	flags.BoolVarP(&opts.verbose, "verbose", "v", false, "print debug messages")
 
-	root.AddCommand(newAnalyzeCmd(opts), version.NewCommand())
+	root.AddCommand(newAnalyzeCmd(opts), newCheckCmd(opts), version.NewCommand())
 	return root, opts
 }

@@ -22,7 +22,13 @@ func ReadBaseline(r io.Reader) ([]Finding, error) {
 		Findings      *[]Finding `json:"findings"`
 		Skipped       []Skip     `json:"skipped"`
 	}
-	if err := json.Unmarshal(data, &file); err != nil {
+	err = json.Unmarshal(data, &file)
+	// The decoder's own message names Go types.
+	var mismatch *json.UnmarshalTypeError
+	if errors.As(err, &mismatch) {
+		return nil, errors.New("read baseline: not a report from check -o json")
+	}
+	if err != nil {
 		return nil, fmt.Errorf("read baseline: %w", err)
 	}
 	if file.SchemaVersion == nil {

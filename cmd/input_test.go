@@ -1,0 +1,232 @@
+package cmd
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+)
+
+// loadInput loads as a command does, with flags parsed from args.
+func loadInput(t *testing.T, cfg config, stdin, path string, args ...string) *input {
+	t.Helper()
+	opts := &inputOptions{}
+	cmd := &cobra.Command{}
+	opts.addFlags(cmd)
+	require.NoError(t, cmd.ParseFlags(args))
+	require.NoError(t, opts.validate(path))
+
+	in, err := opts.load(t.Context(), cfg, strings.NewReader(stdin), path)
+
+	require.NoError(t, err)
+	return in
+}
+
+func nodeIDs(g *dependency.Graph) []string {
+	ids := make([]string, len(g.Nodes))
+	for i, n := range g.Nodes {
+		ids[i] = n.ID()
+	}
+	return ids
+}
+
+// excluded answers for the full graph what graph does.
+func TestInput_Graphs(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  excludeConfig
+		args []string
+		// excluded lists the nodes of the full graph that excluded reports.
+		excluded []string
+		// orphaned are dropped too: only excluded objects referred to them.
+		orphaned []string
+	}{
+		{
+			name:     "default",
+			excluded: []string{"default/Pod/owned-pod", "default/ReplicaSet/web-owned-rs"},
+			orphaned: []string{"default/Secret/only-owned"},
+		},
+		{
+			name: "kinds from the config",
+			cfg:  excludeConfig{Kinds: []string{"secret"}},
+			excluded: []string{
+				"default/Secret/creds", "default/Secret/only-owned",
+			},
+		},
+		{
+			name:     "a name",
+			args:     []string{"--exclude", "Secret/only-*"},
+			excluded: []string{"default/Secret/only-owned"},
+		},
+		{name: "nothing", args: []string{"--exclude", ""}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := loadInput(t, config{Exclude: tt.cfg}, controllersYAML, "", tt.args...)
+
+			full := in.fullGraph()
+			drawn := in.graph()
+
+			assert.Len(t, full.Nodes, 7, "the full graph leaves nothing out")
+			var excluded, kept []string
+			for _, n := range full.Nodes {
+				if in.excluded(full, n.Ref) {
+					excluded = append(excluded, n.ID())
+					continue
+				}
+				kept = append(kept, n.ID())
+			}
+			assert.ElementsMatch(t, tt.excluded, excluded)
+			assert.ElementsMatch(t, kept, append(nodeIDs(drawn), tt.orphaned...))
+		})
+	}
+}
+
+// The builder knows no groups, so graph and excluded must agree on them here.
+func TestInput_Graphs_KindWithGroup(t *testing.T) {
+	in := loadInput(t, config{}, twoGroupsYAML, "", "--exclude", "Certificate.cert-manager.io")
+
+	full := in.fullGraph()
+	var kept []string
+	for _, n := range full.Nodes {
+		if !in.excluded(full, n.Ref) {
+			kept = append(kept, n.ID())
+		}
+	}
+
+	assert.Len(t, full.Nodes, 4)
+	assert.Len(t, kept, 3)
+	assert.ElementsMatch(t, kept, nodeIDs(in.graph()))
+}
+
+func TestInputOptions_Load(t *testing.T) {
+	dir := writeDir(t, map[string]string{"a.yaml": multiResourceYAML, "values.yaml": valuesYAML})
+	file := filepath.Join(dir, "a.yaml")
+
+	t.Run("file", func(t *testing.T) {
+		in := loadInput(t, config{}, "", file)
+
+		assert.Equal(t, "a.yaml", in.title)
+		assert.Len(t, in.objs, 3)
+		assert.Empty(t, in.notices)
+		assert.Nil(t, in.listed)
+		assert.Equal(t, "default", in.defaultNamespace)
+	})
+
+	t.Run("directory written as a dot", func(t *testing.T) {
+		t.Chdir(dir)
+
+		in := loadInput(t, config{}, "", ".")
+
+		assert.Equal(t, filepath.Base(dir), in.title)
+		assert.Equal(t, []string{"values.yaml: document 1: missing kind"}, in.notices)
+		assert.Nil(t, in.listed)
+	})
+
+	t.Run("stdin, unfiltered", func(t *testing.T) {
+		in := loadInput(t, config{}, controllersYAML, "-", "-n", "shop", "--exclude", "Pod")
+
+		assert.Equal(t, "stdin", in.title)
+		assert.Len(t, in.objs, 6)
+		assert.Equal(t, "shop", in.defaultNamespace)
+	})
+
+	t.Run("cluster", func(t *testing.T) {
+		isolate(t)
+		serveCluster(t, func(resource string) int {
+			if resource == "secrets" {
+				return 403
+			}
+			return 200
+		})
+
+		in := loadInput(t, config{}, "", "", "--cluster", "-n", "prod")
+
+		assert.Equal(t, "x", in.title)
+		assert.Equal(t, "prod", in.defaultNamespace)
+		assert.Equal(t, []string{"secrets: forbidden"}, in.notices)
+		assert.NotEmpty(t, in.listed)
+		assert.NotEmpty(t, in.objs)
+	})
+
+	t.Run("cluster, in the namespace of the context", func(t *testing.T) {
+		isolate(t)
+		serveCluster(t, func(string) int { return 200 })
+		kubeconfig := os.Getenv("KUBECONFIG")
+		data, err := os.ReadFile(kubeconfig)
+		require.NoError(t, err)
+		writeFile(t, kubeconfig, strings.Replace(string(data), "user: u}", "user: u, namespace: shop}", 1))
+
+		in := loadInput(t, config{}, "", "", "--cluster")
+
+		assert.Equal(t, "shop", in.defaultNamespace)
+	})
+
+	t.Run("invalid config entry", func(t *testing.T) {
+		_, err := (&inputOptions{}).load(t.Context(),
+			config{Exclude: excludeConfig{Names: []string{"a//b"}}}, unread{t}, "-")
+
+		assert.EqualError(t, err, `exclude.names: invalid pattern "a//b": empty part`)
+	})
+}
+
+func TestSplitList(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+		want   []string
+	}{
+		{name: "none"},
+		{name: "only separators and blanks", values: []string{"", " \t,\r\n, "}},
+		{name: "commas and line breaks", values: []string{"a,b\nc\r\nd", "e"}, want: []string{"a", "b", "c", "d", "e"}},
+		{name: "spaces and tabs around", values: []string{" a ,\tb\t"}, want: []string{"a", "b"}},
+		{name: "a space inside stays", values: []string{"a b"}, want: []string{"a b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, splitList(tt.values))
+		})
+	}
+}
+
+func TestIsTerminal(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = null.Close() })
+	file, err := os.Open(writeTestInput(t, multiResourceYAML))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+	read, write, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = read.Close(); _ = write.Close() })
+	closed, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+
+	tests := []struct {
+		name string
+		in   io.Reader
+		want bool
+	}{
+		{name: "a character device", in: terminal{}, want: true},
+		{name: "the null device", in: null},
+		{name: "a file", in: file},
+		{name: "a pipe", in: read},
+		{name: "a closed file", in: closed},
+		{name: "a reader that is no file", in: strings.NewReader("")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isTerminal(tt.in))
+		})
+	}
+}

@@ -12,6 +12,8 @@ import (
 	log "github.com/sirupsen/logrus"
 	yamlv3 "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
+
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 const (
@@ -31,6 +33,20 @@ type clusterConfig struct {
 type excludeConfig struct {
 	Kinds []string `json:"kinds"`
 	Names []string `json:"names"`
+}
+
+// parse checks both keys and returns the patterns of exclude.names.
+func (c excludeConfig) parse() ([]dependency.Pattern, error) {
+	for _, kind := range c.Kinds {
+		if !validKind(kind) {
+			return nil, fmt.Errorf("exclude.kinds: invalid kind %q: names and globs go in exclude.names", kind)
+		}
+	}
+	patterns, err := parsePatterns(c.Names)
+	if err != nil {
+		return nil, fmt.Errorf("exclude.names: %w", err)
+	}
+	return patterns, nil
 }
 
 // loadConfig reads explicit, the file named by --config. Without one it reads
@@ -54,10 +70,6 @@ func loadConfig(explicit string) (config, error) {
 		if err := restrictClusterConfig(&cfg, file); err != nil {
 			return config{}, err
 		}
-	}
-	// An empty list turns the default off; only an absent or null key is nil.
-	if cfg.Exclude.Kinds == nil {
-		cfg.Exclude.Kinds = []string{"ReplicaSet", "Pod"}
 	}
 	return cfg, nil
 }
@@ -88,7 +100,8 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// readConfig rejects unknown and repeated keys, and a second document.
+// readConfig rejects unknown and repeated keys, a second document and an
+// invalid exclude entry.
 func readConfig(file string) (config, error) {
 	var cfg config
 	data, err := os.ReadFile(file)
@@ -97,6 +110,9 @@ func readConfig(file string) (config, error) {
 	}
 	if err == nil {
 		err = checkOneDocument(data)
+	}
+	if err == nil {
+		_, err = cfg.Exclude.parse()
 	}
 	if err == nil {
 		return cfg, nil

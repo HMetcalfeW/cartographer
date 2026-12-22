@@ -240,3 +240,15 @@ func TestGraph_Object(t *testing.T) {
 		assert.Nil(t, (&dependency.Graph{}).Object(dependency.Ref{}), "a graph that Build did not make")
 	})
 }
+
+func TestBuiltInGroup(t *testing.T) {
+	for group, want := range map[string]bool{
+		"":                  true,
+		"apps":              true,
+		"networking.k8s.io": true,
+		"argoproj.io":       false,
+		"k8s.io.example":    false,
+	} {
+		assert.Equal(t, want, dependency.BuiltInGroup(group), "%q", group)
+	}
+}
