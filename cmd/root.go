@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -74,6 +78,11 @@ func initConfig() {
 		logger.WithError(err).Warn("Could not read config file, using defaults")
 	}
 
+	// Must precede log.level, which the same file can set to hide the warning.
+	if used := viper.ConfigFileUsed(); cfgFile == "" && used != "" && !inHomeDir(used) {
+		restrictClusterConfig(used)
+	}
+
 	// Now update the logging level based on the configuration.
 	levelStr := viper.GetString("log.level")
 	if levelStr != "" {
@@ -85,4 +94,72 @@ func initConfig() {
 			logger.Infof("Log level set to %s", lvl)
 		}
 	}
+}
+
+// restrictClusterConfig discards cluster.* from a config file that is not directly
+// in the home directory. A kubeconfig can name a credential plugin that client-go runs, and
+// the context chooses which of the user's credentials is used, so only the
+// environment and the home config may set them.
+func restrictClusterConfig(file string) {
+	trusted := homeConfig()
+	ignored := false
+	for _, key := range []string{"cluster.kubeconfig", "cluster.context"} {
+		if viper.InConfig(key) && viper.GetString(key) != "" {
+			ignored = true
+		}
+		// Set outranks the file however it spells the key, "cluster.context" included.
+		viper.Set(key, trusted.GetString(key))
+	}
+	if ignored {
+		log.WithField("func", "restrictClusterConfig").Warnf(
+			"Ignoring cluster settings in %q: cluster.kubeconfig and cluster.context are read only from "+
+				"the config file directly in $HOME, or from a file given with --config. "+
+				"Use --config with this file only if you trust it",
+			file,
+		)
+	}
+}
+
+// homeConfig reads the environment and the config file in the home directory.
+func homeConfig() *viper.Viper {
+	config := viper.New()
+	config.AutomaticEnv()
+
+	home, ok := homeDir()
+	if !ok {
+		return config
+	}
+	config.AddConfigPath(home)
+	config.SetConfigName(".cartographer")
+
+	var notFound viper.ConfigFileNotFoundError
+	if err := config.ReadInConfig(); err != nil && !errors.As(err, &notFound) {
+		log.WithField("func", "homeConfig").WithError(err).Warn("Could not read the home config file")
+	}
+	return config
+}
+
+// inHomeDir reports whether file sits directly in the home directory. A symlinked
+// file is not resolved: dotfile setups link it from elsewhere.
+func inHomeDir(file string) bool {
+	home, ok := homeDir()
+	if !ok {
+		return false
+	}
+	homeInfo, err := os.Stat(home)
+	if err != nil {
+		return false
+	}
+	dirInfo, err := os.Stat(filepath.Dir(file))
+	return err == nil && os.SameFile(homeInfo, dirInfo)
+}
+
+// homeDir returns false when the home directory is unknown. An empty or relative
+// one would resolve to the working directory, as viper does with an unset $HOME.
+func homeDir() (string, bool) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", false
+	}
+	return home, true
 }

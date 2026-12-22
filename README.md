@@ -218,7 +218,7 @@ DOT, Mermaid, and JSON include only resources that take part in at least one edg
 - **No Kustomize support** — Only raw YAML files, Helm charts, and live clusters are supported as input.
 
 ## Configuration
-The default location of cartographer's configuration file if the `--config` flag is undefined is `$HOME/.cartographer.yaml`. A reference config ships with the repo at `.cartographer.yaml`.
+Without `--config`, Cartographer reads `.cartographer.yaml` from the working directory, or from `$HOME` if the working directory has none. `cluster.kubeconfig` and `cluster.context` are the exception: a kubeconfig can run a command, so they are read only from the config file directly in `$HOME`, or from a file given with `--config`. In any other file, one in a subdirectory of `$HOME` included, they are ignored. A reference config ships with the repo at `.cartographer.yaml`.
 
 ### Default Exclusions
 
@@ -235,7 +235,7 @@ exclude:
 log:
   level: "info"             # Log level: debug, info, warn, error
 
-cluster:
+cluster:                    # Read only from $HOME/.cartographer.yaml or a --config file
   kubeconfig: ""            # Path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)
   context: ""               # Kube context (default: current-context)
 
