@@ -1,7 +1,9 @@
 package cluster
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -65,6 +68,21 @@ func clientGoError(path string) error {
 	}
 	_, err = dynamic.NewForConfig(config)
 	return err
+}
+
+// messages returns the text of err and of everything that it wraps.
+func messages(err error) []string {
+	if err == nil {
+		return nil
+	}
+	found := []string{fmt.Sprintf("%+v", err)}
+	var aggregate utilerrors.Aggregate
+	if errors.As(err, &aggregate) {
+		for _, e := range aggregate.Errors() {
+			found = append(found, messages(e)...)
+		}
+	}
+	return append(found, messages(errors.Unwrap(err))...)
 }
 
 func TestConnect_MalformedURLIsNotRepeated(t *testing.T) {
@@ -255,6 +273,156 @@ current-context: %[3]s
 	}
 }
 
+// These cases tell selectedCluster's rules apart from their near misses.
+func TestConnect_URLCheckOfTheUnnamedCluster(t *testing.T) {
+	bad := "https://" + fakeUser + ":" + fakePass + "/" + fakeTail + "@" + fakeHost
+	kubeconfig := func(server, proxy, current string) string {
+		return fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- name: ""
+  cluster:
+    server: %q
+    proxy-url: %q
+current-context: %q
+`, server, proxy, current)
+	}
+
+	tests := []struct {
+		name       string
+		kubeconfig string
+		context    string
+		want       string
+	}{
+		{
+			name:       "the current context does not exist",
+			kubeconfig: kubeconfig(validURL, bad, "gone"),
+			want:       `kubeconfig cluster "": the proxy-url is not a valid http, https or socks5 URL`,
+		},
+		{
+			name:       "there is no current context",
+			kubeconfig: kubeconfig(bad, "", ""),
+			want:       `kubeconfig cluster "": the server URL is not valid`,
+		},
+		{
+			name:       "the named context does not exist",
+			kubeconfig: kubeconfig(validURL, bad, ""),
+			context:    "gone",
+			want:       `failed to build kubeconfig: context "gone" does not exist`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Connect(writeFile(t, tc.kubeconfig), tc.context)
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
+
+func TestConnect_LoadErrorDoesNotQuoteTheKubeconfig(t *testing.T) {
+	credentialURL := "https://" + fakeUser + ":" + fakePass + "@" + fakeHost
+	user := "users:\n- name: admin\n  user:\n    "
+	duplicate := func(kind, name string) string {
+		return "error converting *[]" + kind + ": duplicate name \"" + name + "\""
+	}
+
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name: "two clusters of one name",
+			content: fmt.Sprintf("clusters:\n- {name: prod, cluster: {server: %q}}\n"+
+				"- {name: prod, cluster: {server: %q}}\n", credentialURL, validURL),
+			want: duplicate("NamedCluster into *map[string]*api.Cluster", "prod"),
+		},
+		{
+			name: "two users of one name",
+			content: fmt.Sprintf("users:\n- {name: admin, user: {token: %s}}\n"+
+				"- {name: admin, user: {username: %s, password: %s}}\n", fakePass, fakeUser, fakePass),
+			want: duplicate("NamedAuthInfo into *map[string]*api.AuthInfo", "admin"),
+		},
+		{
+			name: "two contexts of one name",
+			content: fmt.Sprintf("contexts:\n- {name: dev, context: {user: %s}}\n"+
+				"- {name: dev, context: {namespace: %s}}\n", fakeUser, fakePass),
+			want: duplicate("NamedContext into *map[string]*api.Context", "dev"),
+		},
+		{
+			// The list is printed as bytes, so only the exact text shows it is gone.
+			name: "two extensions of one name",
+			content: "preferences:\n  extensions:\n  - {name: ext, extension: {key: " + fakePass + "}}\n" +
+				"  - {name: ext, extension: {key: " + fakePass + "}}\n",
+			want: duplicate("NamedExtension into *map[string]runtime.Object", "ext"),
+		},
+		{
+			name:    "apiVersion without a version, which quotes the file",
+			content: "apiVersion: v1/\n" + user + "token: " + fakePass + "\n",
+			want:    "Object 'apiVersion' is missing",
+		},
+		{
+			name:    "a quoted file that holds another marker",
+			content: "apiVersion: v1/\n# " + fakePass + " anchor '\" in list: \n",
+			want:    "Object 'apiVersion' is missing",
+		},
+		{
+			name:    "a map as a key",
+			content: user + "? {token: " + fakePass + "}\n    : x\n",
+			want:    "yaml: invalid map key",
+		},
+		{
+			name:    "a null key",
+			content: user + "~: " + fakePass + "\n",
+			want:    "unsupported map key",
+		},
+		{
+			name:    "a password that starts with *",
+			content: user + "password: *" + fakePass + "\n",
+			want:    "yaml: unknown anchor",
+		},
+		{
+			name:    "a password that starts with a tag",
+			content: user + "password: !!int " + fakePass + "\n",
+			want:    "yaml: cannot decode",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeFile(t, tc.content)
+			want := `failed to build kubeconfig: error loading config file "` + path + `": ` + tc.want
+			_, loadErr := newClientConfig(path, "").RawConfig()
+			require.ErrorContains(t, loadErr, tc.want, "client-go no longer says this")
+
+			_, connectErr := Connect(path, "")
+			_, configErr := buildRESTConfig(newClientConfig(path, ""))
+
+			for _, err := range []error{connectErr, configErr} {
+				require.EqualError(t, err, want)
+				for _, message := range messages(err) {
+					assert.NotContains(t, message, fakeUser)
+					assert.NotContains(t, message, fakePass)
+				}
+			}
+		})
+	}
+}
+
+func TestConnect_LoadErrorsOfSeveralFiles(t *testing.T) {
+	dumped := writeFile(t, "users:\n- {name: admin, user: {token: "+fakePass+"}}\n- {name: admin, user: {}}\n")
+	plain := writeFile(t, "users: "+fakePass+"\n")
+	t.Setenv("KUBECONFIG", dumped+string(os.PathListSeparator)+plain)
+
+	_, err := Connect("", "")
+
+	require.ErrorContains(t, err, `"`+dumped+`": error converting`)
+	require.ErrorContains(t, err, `duplicate name "admin", error loading config file "`+plain+`": `)
+	require.ErrorContains(t, err, "json: cannot unmarshal string into Go struct field Config.users")
+	for _, message := range messages(err) {
+		assert.NotContains(t, message, fakePass)
+	}
+}
+
 func TestConnect_OtherErrorsAreUnchanged(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent-ca.crt")
 	tests := []struct {
@@ -295,6 +463,14 @@ func TestConnect_OtherErrorsAreUnchanged(t *testing.T) {
 			wants: []string{"failed to build kubeconfig: ", "no configuration has been provided"},
 		},
 		{
+			name: "a value of the wrong type",
+			path: func(t *testing.T) string {
+				t.Helper()
+				return writeFile(t, "users: none\n")
+			},
+			wants: []string{"failed to build kubeconfig: ", "cannot unmarshal string into Go struct field Config.users"},
+		},
+		{
 			name: "bad YAML",
 			path: func(t *testing.T) string {
 				t.Helper()
@@ -311,6 +487,7 @@ func TestConnect_OtherErrorsAreUnchanged(t *testing.T) {
 
 			_, err := Connect(path, "")
 			require.EqualError(t, err, "failed to build kubeconfig: "+want.Error())
+			assert.Equal(t, errors.Is(want, fs.ErrNotExist), errors.Is(err, fs.ErrNotExist))
 			for _, part := range tc.wants {
 				assert.Contains(t, err.Error(), part)
 			}

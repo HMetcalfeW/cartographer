@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -42,6 +44,20 @@ const (
 
 	reasonForbidden   = "forbidden"
 	reasonUnreachable = "unreachable"
+)
+
+// client-go and its YAML decoder end some load errors with what they were
+// reading, credentials included: a list of entries, a value or the whole file.
+// Each is cut at its marker, and keep stands in for the marker.
+var (
+	loadErrorDumps = []struct{ marker, keep string }{
+		{marker: `" in list: `, keep: `"`},
+		{marker: " is missing in '", keep: " is missing"},
+		{marker: "invalid map key: ", keep: "invalid map key"},
+		{marker: "unsupported map key of type: ", keep: "unsupported map key"},
+		{marker: "anchor '", keep: "anchor"},
+		{marker: "cannot decode !!", keep: "cannot decode"},
+	}
 )
 
 // Options chooses what Fetch reads: one namespace, or all of them.
@@ -189,7 +205,7 @@ func Connect(kubeconfig, contextName string) (Connection, error) {
 	loader := newClientConfig(path, contextName)
 	raw, err := loader.RawConfig()
 	if err != nil {
-		return Connection{}, fmt.Errorf("failed to build kubeconfig: %w", err)
+		return Connection{}, loadError(err)
 	}
 	// client-go repeats a URL that it cannot use, password included, in errors
 	// that share no type, so each URL is checked before client-go can report it.
@@ -310,13 +326,45 @@ func checkServerURL(clusterName string, cluster *clientcmdapi.Cluster, config *r
 func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
 	config, err := loader.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("failed to build kubeconfig: %w", err)
+		return nil, loadError(err)
 	}
 	applyDefaultTimeout(config)
 	// A run is one short burst of lists, which client-go's default of 5 per
 	// second only delays; the server's priority and fairness still applies.
 	config.QPS = -1
 	return config, nil
+}
+
+// loadError is the error for a kubeconfig that client-go cannot load. One that
+// quotes the file is rebuilt, so that nothing wraps the original.
+func loadError(err error) error {
+	errs := []error{err}
+	var aggregate utilerrors.Aggregate
+	if errors.As(err, &aggregate) {
+		errs = slices.Clone(aggregate.Errors())
+	}
+	rebuilt := false
+	for i, e := range errs {
+		if short, cut := withoutDump(e.Error()); cut {
+			errs[i], rebuilt = errors.New(short), true
+		}
+	}
+	if rebuilt {
+		err = utilerrors.NewAggregate(errs)
+	}
+	return fmt.Errorf("failed to build kubeconfig: %w", err)
+}
+
+// withoutDump cuts msg at its earliest marker: a dump can hold the text of
+// another one.
+func withoutDump(msg string) (string, bool) {
+	at, keep := len(msg), ""
+	for _, dump := range loadErrorDumps {
+		if i := strings.Index(msg, dump.marker); i >= 0 && i < at {
+			at, keep = i, dump.keep
+		}
+	}
+	return msg[:at] + keep, at < len(msg)
 }
 
 func applyDefaultTimeout(config *rest.Config) {
