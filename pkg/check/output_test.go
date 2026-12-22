@@ -186,6 +186,41 @@ func TestReport_Summary(t *testing.T) {
 	}
 }
 
+// The report may go to a terminal, so no rune a terminal obeys is written raw,
+// and the text decodes as it was.
+func TestReport_JSONEscapesUnprintableRunes(t *testing.T) {
+	const printable = "\u00e9 \u65e5\u672c"
+	tests := []struct {
+		name, text, written, decoded string
+	}{
+		{name: "DEL", text: "\x7f", written: `\u007f`, decoded: "\x7f"},
+		{name: "C1 control", text: "\u0085", written: `\u0085`, decoded: "\u0085"},
+		{name: "bidi override", text: "\u202e", written: `\u202e`, decoded: "\u202e"},
+		{name: "line separator", text: "\u2028", written: `\u2028`, decoded: "\u2028"},
+		{name: "private use", text: "\ue000", written: `\ue000`, decoded: "\ue000"},
+		{name: "above U+FFFF", text: "\U000e0001", written: `\udb40\udc01`, decoded: "\U000e0001"},
+		{name: "invalid UTF-8", text: "\xff", written: "\ufffd", decoded: "\ufffd"},
+		{name: "printable non-ASCII", text: printable, written: printable, decoded: printable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			finding := check.Finding{From: "a" + tt.text, To: "b" + tt.text, Reason: "r" + tt.text}
+			report := check.Report{
+				Findings: []check.Finding{finding},
+				Skipped:  []check.Skip{{Finding: finding, Why: "optional"}},
+			}
+
+			out := report.JSON()
+
+			assert.Equal(t, 2, strings.Count(out, `"from": "a`+tt.written+`"`), out)
+			baseline, err := check.ReadBaseline(strings.NewReader(out))
+			require.NoError(t, err)
+			assert.Equal(t, []check.Finding{{From: "a" + tt.decoded, To: "b" + tt.decoded, Reason: "r" + tt.decoded}},
+				baseline[:1])
+		})
+	}
+}
+
 func TestReport_JSONKeepsAngleBracketsAndAmpersands(t *testing.T) {
 	report := check.Report{Findings: []check.Finding{{From: "<a>", To: "b&c", Reason: "r"}}}
 

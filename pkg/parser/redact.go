@@ -37,7 +37,6 @@ var (
 		"did not find expected ',' or '}'",
 		"did not find expected '-' indicator",
 		"did not find expected <document start>",
-		"did not find expected <stream-start>",
 		"did not find expected alphabetic or numeric character",
 		"did not find expected comment or line break",
 		"did not find expected digit or '.' character",
@@ -82,10 +81,7 @@ var (
 		"unexpected low surrogate area",
 		// encoding/json
 		"exceeded max depth",
-		"missing value after object key",
-		"object member name must be a string",
 		"unexpected EOF",
-		"unexpected end of JSON input",
 	}
 
 	// quotingProblems are problems that quote the input. text replaces the whole
@@ -94,8 +90,8 @@ var (
 		{prefix: "unknown anchor '", text: "unknown anchor; quote a value that starts with `*`"},
 		{prefix: "anchor '", text: "an anchor's value contains itself"},
 		{prefix: "cannot decode !!", text: "cannot decode a value as its tag asks; quote a value that starts with `!`"},
-		{prefix: "invalid map key: ", text: "invalid map key: a mapping or a list cannot be a key"},
-		{prefix: "unsupported map key of type: ", text: "unsupported map key: a null or a date cannot be a key"},
+		{prefix: "invalid map key: ", text: "invalid map key: a mapping or a list cannot be a key; quote a value that starts with `{`, or render the template first"},
+		{prefix: "unsupported map key of type: ", text: "unsupported map key: a null or an integer above the int64 range cannot be a key"},
 		{prefix: "invalid Yaml document separator: ", text: "invalid Yaml document separator: only a comment may follow `---`"},
 		{prefix: "json: unsupported value: ", text: "json: .nan and .inf cannot be written as JSON"},
 		{prefix: "json: cannot unmarshal number ", text: "json: a number is out of range"},

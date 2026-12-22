@@ -81,5 +81,5 @@ func (r Report) JSON() string {
 		Findings:      append([]Finding{}, r.Findings...),
 		Skipped:       append([]Skip{}, r.Skipped...),
 	})
-	return b.String()
+	return dependency.PrintableJSON(b.String())
 }

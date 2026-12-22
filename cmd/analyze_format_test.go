@@ -243,9 +243,7 @@ func TestAnalyzeCommand_NoLinks(t *testing.T) {
 			case graphTree:
 				assert.True(t, strings.HasPrefix(string(written), filepath.Base(input)+" "), "%s", written)
 			case graphJSON:
-				var graph map[string][]any
-				require.NoError(t, json.Unmarshal(written, &graph))
-				assert.Equal(t, map[string][]any{"nodes": {}, "edges": {}}, graph)
+				assert.JSONEq(t, `{"schemaVersion": 1, "nodes": [], "edges": []}`, string(written))
 			default:
 				assertOpening(t, format, written)
 			}
