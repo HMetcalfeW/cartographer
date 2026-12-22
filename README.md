@@ -195,7 +195,7 @@ Cartographer detects dependencies across the following Kubernetes resource types
 
 | Resource | Dependencies Detected |
 |---|---|
-| Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod, ReplicaSet | Secrets, ConfigMaps, PVCs, ServiceAccounts, imagePullSecrets (via pod spec) |
+| Deployment, DaemonSet, StatefulSet, Job, CronJob, Pod, ReplicaSet | Secrets, ConfigMaps (including projected volume sources), PVCs, ServiceAccounts, imagePullSecrets, CSI node publish Secrets, StorageClasses (ephemeral volume claim templates), PriorityClasses, RuntimeClasses (via pod spec) |
 | Service | Pod/controller targets (via label selector) |
 | Ingress | Backend Services, TLS Secrets |
 | NetworkPolicy | Pod/controller targets (via podSelector with matchLabels + matchExpressions) |
@@ -289,7 +289,7 @@ This runs golangci-lint with your configuration, ensuring consistent code style.
 ```bash
 make test
 ```
-A coverage report is generated upon completion, with coverage typically above 80% due to thorough unit tests.
+The tests run with the race detector, which needs cgo and a C compiler. A coverage report is printed at the end, and the command fails if total coverage is under 85%.
 
 ### Building
 To build Cartographer as a CLI executable:
@@ -326,7 +326,7 @@ helm template my-release postgresql --repo https://charts.bitnami.com/bitnami --
 
 ## Releasing
 
-Cartographer uses [GoReleaser](https://goreleaser.com/) for automated releases. Pushing a version tag triggers the GitHub Actions release pipeline, which builds cross-platform binaries and creates a GitHub Release.
+Cartographer uses [GoReleaser](https://goreleaser.com/) for automated releases. Pushing a version tag triggers the GitHub Actions release pipeline, which runs CI and, if it passes, builds cross-platform binaries, creates a GitHub Release and updates the Homebrew cask. The binaries are not signed or notarized, so the cask removes the macOS quarantine attribute after installing.
 
 ```bash
 git tag v1.0.0

@@ -8,6 +8,9 @@ BUILD_DIR=build
 VERSION_PKG=github.com/HMetcalfeW/cartographer/cmd/version
 LDFLAGS=-ldflags="-s -w -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).Date=$(DATE)"
 
+# Minimum total statement coverage, in percent, for `make test`
+COVERAGE_MIN=85
+
 # Integration test settings
 INTEGRATION_CLUSTER=cartographer-integration
 INTEGRATION_NS=cartographer-test
@@ -40,8 +43,9 @@ lint:
 
 test:
 	@echo "Running tests with coverage..."
-	@go test -coverprofile=coverage.out ./...
-	@go tool cover -func=coverage.out
+	@go test -race -coverprofile=coverage.out ./...
+	@go tool cover -func=coverage.out | awk -v min=$(COVERAGE_MIN) '{ print } /^total:/ { total = $$3 + 0; found = 1 } \
+		END { if (!found || total < min) { printf "Total coverage %.1f%% is under %s%%.\n", total, min; exit 1 } }'
 	@echo "Tests passed."
 
 coverhtml: test

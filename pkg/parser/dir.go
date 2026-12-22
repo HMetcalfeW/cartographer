@@ -1,0 +1,155 @@
+package parser
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+const (
+	chartFile        = "Chart.yaml"
+	helmRender       = "helm template %s | cartographer analyze -"
+	kustomizeReason  = "files are read as written; for the built result run kustomize build"
+	symlinkDirReason = "symlink to a directory"
+)
+
+// Skipped is a file, document or link that ParseDir found and did not read
+// objects from.
+type Skipped struct {
+	Path, Reason string
+}
+
+type dirParser struct {
+	objs    []*unstructured.Unstructured
+	skipped []Skipped
+}
+
+// ParseDir parses every .yaml, .yml and .json file under dir, in lexical order,
+// as ParseYAML does, except that a document which is not a Kubernetes object is
+// returned as Skipped instead of failing. Entries whose names start with a dot
+// are not read, kustomization files are Skipped, and symlinked directories are
+// not entered. A Helm chart and a directory without any object are errors. The
+// latter is returned with the Skipped entries, so that the caller can say why;
+// with any other error they are nil.
+func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, error) {
+	root, err := dirRoot(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var p dirParser
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == root {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			// SkipDir on a file would skip the rest of its directory.
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		return p.visit(path, filepath.Join(dir, rel), d)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(p.objs) == 0 {
+		return nil, p.skipped, fmt.Errorf("no Kubernetes objects found under %s", dir)
+	}
+	return p.objs, p.skipped, nil
+}
+
+// dirRoot rejects what ParseDir cannot take and resolves dir, because WalkDir
+// does not follow a root that is a symlink.
+func dirRoot(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == chartFile }) {
+		return "", fmt.Errorf("%s is a Helm chart; render it first: "+helmRender, dir, dir)
+	}
+	return filepath.EvalSymlinks(dir)
+}
+
+// visit handles one entry that is not a directory. path is what to read and name
+// is what to report; they differ when dir was a symlink.
+func (p *dirParser) visit(path, name string, d fs.DirEntry) error {
+	if d.Type()&fs.ModeSymlink != 0 {
+		target, err := os.Stat(path)
+		if err != nil {
+			if !isManifest(path) {
+				return nil
+			}
+			return fmt.Errorf("%s: broken symlink: %w", name, err)
+		}
+		if target.IsDir() {
+			p.skip(name, symlinkDirReason)
+			return nil
+		}
+	}
+	if !isManifest(path) {
+		return nil
+	}
+	if d.Name() == "kustomization.yaml" || d.Name() == "kustomization.yml" {
+		p.skip(name, kustomizeReason)
+		return nil
+	}
+	return p.readFile(path, name)
+}
+
+func (p *dirParser) readFile(path, name string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	objs, err := parseDocuments(data, func(why error) error {
+		p.skip(name, why.Error())
+		return nil
+	})
+	if err != nil {
+		return fileError(name, data, err)
+	}
+	p.objs = append(p.objs, objs...)
+	return nil
+}
+
+func (p *dirParser) skip(path, reason string) {
+	p.skipped = append(p.skipped, Skipped{Path: path, Reason: reason})
+}
+
+func isManifest(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".yaml", ".yml", ".json":
+		return true
+	}
+	return false
+}
+
+// fileError names the file, and suggests rendering when what failed to decode
+// looks like a template. The chart is left unnamed: dir is known not to be one.
+func fileError(name string, data []byte, err error) error {
+	var invalid decodeError
+	if errors.As(err, &invalid) && bytes.Contains(data, []byte("{{")) {
+		return fmt.Errorf("%s: %w; if this is a Helm template, render the chart first: "+helmRender, name, err, "<chart>")
+	}
+	return fmt.Errorf("%s: %w", name, err)
+}

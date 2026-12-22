@@ -13,9 +13,9 @@ import (
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
-// assertInEveryFormat fails unless every name appears in the DOT, Mermaid and
-// JSON output of g, and, when dot is installed, g renders to PNG and to an SVG
-// that contains every name.
+// assertInEveryFormat fails unless every name appears in the DOT, Mermaid, JSON
+// and tree output of g, and, when dot is installed, g renders to PNG and to an
+// SVG that contains every name.
 func assertInEveryFormat(t *testing.T, g *dependency.Graph, names ...string) {
 	t.Helper()
 	for format, output := range textOutputs(t, g) {
@@ -31,8 +31,8 @@ func assertInEveryFormat(t *testing.T, g *dependency.Graph, names ...string) {
 	assert.True(t, strings.HasPrefix(string(png), "\x89PNG"), "PNG output")
 }
 
-// assertInNoFormat fails if any name appears in the DOT, Mermaid or JSON output
-// of g, or, when dot is installed, in its SVG.
+// assertInNoFormat fails if any name appears in the DOT, Mermaid, JSON or tree
+// output of g, or, when dot is installed, in its SVG.
 func assertInNoFormat(t *testing.T, g *dependency.Graph, names ...string) {
 	t.Helper()
 	for format, output := range textOutputs(t, g) {
@@ -62,6 +62,7 @@ func textOutputs(t *testing.T, g *dependency.Graph) map[string]string {
 		"DOT":     dependency.GenerateDOT(g),
 		"Mermaid": dependency.GenerateMermaid(g),
 		"JSON":    strings.Join(ids, "\n"),
+		"tree":    dependency.GenerateTree(g, dependency.TreeOptions{}),
 	}
 	if graphvizInstalled() {
 		svg, err := dependency.RenderImage(t.Context(), g, "svg")

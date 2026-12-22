@@ -42,6 +42,13 @@ homebrew_casks:
       owner: HMetcalfeW
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    hooks:
+      post:
+        # The binaries are not signed or notarized, so Gatekeeper refuses to run them while quarantined.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/cartographer"]
+          end
 
 changelog:
   sort: asc
