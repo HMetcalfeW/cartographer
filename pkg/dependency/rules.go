@@ -2,6 +2,8 @@ package dependency
 
 import (
 	"cmp"
+	"fmt"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -229,7 +231,7 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 		log.WithFields(log.Fields{
 			"func": "addReferences",
 			"id":   src.ref.ID(),
-		}).WithError(err).Warn("Error retrieving podSpec")
+		}).WithError(shapeError(obj.Object, path...)).Warn("Error retrieving podSpec")
 		return
 	}
 	b.applyRules(src, spec, podSpecRules)
@@ -364,6 +366,27 @@ func (b *builder) addOwners(src source, obj *unstructured.Unstructured) {
 			referrer:   src.ref,
 		})
 		b.link(from, src.ref, Reason{Name: "ownerRef"})
+	}
+}
+
+// shapeError stands in for the error of an unstructured accessor, which prints
+// what it found, and that may be a password. path leads to a mapping. If every
+// step of it is one, the fault is a value in the last.
+func shapeError(obj map[string]any, path ...string) error {
+	var value any = obj
+	for i := 0; ; i++ {
+		m, ok := value.(map[string]any)
+		if !ok {
+			shape := "a single value"
+			if _, ok := value.([]any); ok {
+				shape = "a list"
+			}
+			return fmt.Errorf(".%s is %s, expected a mapping", strings.Join(path[:i], "."), shape)
+		}
+		if i == len(path) {
+			return fmt.Errorf(".%s is a mapping with a value that is not a string", strings.Join(path, "."))
+		}
+		value = m[path[i]]
 	}
 }
 
