@@ -1,0 +1,234 @@
+package check_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/cartographer/pkg/check"
+)
+
+const shop = `
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: api, namespace: shop}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: shop
+  annotations:
+    cartographer/ignore-missing: "Secret/api-tls: issued by cert-manager"
+spec:
+  template:
+    spec:
+      serviceAccountName: api
+      imagePullSecrets: [{name: regcred}]
+      containers:
+        - name: api
+          envFrom:
+            - secretRef: {name: api-creds}
+            - configMapRef: {name: api-flags, optional: true}
+      volumes:
+        - {name: tls, secret: {secretName: api-tls}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web, namespace: shop}
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: web-svc, port: {number: 80}}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: scrape, namespace: shop}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects:
+  - {kind: ServiceAccount, name: prometheus, namespace: monitoring}
+`
+
+const shopText = `ERROR shop/Deployment/api -> shop/Secret/api-creds (envFrom): not in input
+ERROR shop/Ingress/web -> shop/Service/web-svc (ingressBackend): not in input
+2 broken references; 5 skipped (1 optional, 2 external, 1 assumed, 1 annotated); 1 baseline entry no longer applies
+`
+
+const shopJSON = `{
+  "schemaVersion": 1,
+  "findings": [
+    {
+      "from": "shop/Deployment/api",
+      "to": "shop/Secret/api-creds",
+      "reason": "envFrom"
+    },
+    {
+      "from": "shop/Ingress/web",
+      "to": "shop/Service/web-svc",
+      "reason": "ingressBackend"
+    }
+  ],
+  "skipped": [
+    {
+      "from": "shop/Deployment/api",
+      "to": "shop/ConfigMap/api-flags",
+      "reason": "envFrom",
+      "why": "optional"
+    },
+    {
+      "from": "shop/Deployment/api",
+      "to": "shop/Secret/api-tls",
+      "reason": "volume",
+      "why": "annotated"
+    },
+    {
+      "from": "shop/Deployment/api",
+      "to": "shop/Secret/regcred",
+      "reason": "imagePullSecret",
+      "why": "assumed"
+    },
+    {
+      "from": "shop/RoleBinding/scrape",
+      "to": "ClusterRole/view",
+      "reason": "roleRef",
+      "why": "external"
+    },
+    {
+      "from": "shop/RoleBinding/scrape",
+      "to": "monitoring/ServiceAccount/prometheus",
+      "reason": "subject",
+      "why": "external"
+    }
+  ]
+}
+`
+
+const emptyJSON = `{
+  "schemaVersion": 1,
+  "findings": [],
+  "skipped": []
+}
+`
+
+func TestReport_FindingsAndSkips(t *testing.T) {
+	report := check.Run(build(t, shop), check.Options{
+		AssumeExists: patterns(t, "Secret/regcred"),
+		Baseline:     []check.Finding{{From: "shop/Deployment/old", To: "shop/Secret/old", Reason: "envFrom"}},
+	})
+
+	assert.Equal(t, shopText, report.Text())
+	assert.Equal(t, shopJSON, report.JSON())
+}
+
+func TestReport_Empty(t *testing.T) {
+	for name, report := range map[string]check.Report{
+		"from Run":   check.Run(build(t, apiDeployment, apiSecret), check.Options{}),
+		"zero value": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Empty(t, report.Text())
+			assert.Equal(t, emptyJSON, report.JSON())
+		})
+	}
+}
+
+func TestReport_SkipsOnly(t *testing.T) {
+	report := check.Run(build(t, optionalDeployment), check.Options{})
+
+	assert.Equal(t, "0 broken references; 1 skipped (1 optional)\n", report.Text())
+	assert.Equal(t, `{
+  "schemaVersion": 1,
+  "findings": [],
+  "skipped": [
+    {
+      "from": "shop/Deployment/api",
+      "to": "shop/Secret/api-creds",
+      "reason": "envFrom",
+      "why": "optional"
+    }
+  ]
+}
+`, report.JSON())
+}
+
+func TestReport_Summary(t *testing.T) {
+	finding := check.Finding{From: "a", To: "b", Reason: "r"}
+	skips := func(whys ...string) []check.Skip {
+		var s []check.Skip
+		for _, why := range whys {
+			s = append(s, check.Skip{Finding: finding, Why: why})
+		}
+		return s
+	}
+
+	tests := []struct {
+		name   string
+		report check.Report
+		want   string
+	}{
+		{"one finding", check.Report{Findings: []check.Finding{finding}},
+			"ERROR a -> b (r): not in input\n1 broken reference\n"},
+		{"skip reasons in escape order",
+			check.Report{Skipped: skips("baselined", "annotated", "assumed", "external", "unread", "optional", "excluded", "excluded")},
+			"0 broken references; 8 skipped (2 excluded, 1 optional, 1 unread, 1 external, 1 assumed, 1 annotated, 1 baselined)\n"},
+		{"one stale entry", check.Report{Stale: 1}, "1 baseline entry no longer applies\n"},
+		{"two stale entries", check.Report{Stale: 2}, "2 baseline entries no longer apply\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.report.Text())
+		})
+	}
+}
+
+func TestReport_JSONKeepsAngleBracketsAndAmpersands(t *testing.T) {
+	report := check.Report{Findings: []check.Finding{{From: "<a>", To: "b&c", Reason: "r"}}}
+
+	assert.Contains(t, report.JSON(), `"from": "<a>"`)
+	assert.Contains(t, report.JSON(), `"to": "b&c"`)
+}
+
+// A name in a manifest must not be able to forge a line of the report or send
+// control sequences to the terminal. The data keeps the name as it is.
+func TestReport_HostileNames(t *testing.T) {
+	const (
+		written = `"web\nERROR a -> b\x1b[2K\u202e"`
+		raw     = "web\nERROR a -> b\x1b[2K\u202e"
+		shown   = `web\nERROR a -> b\x1b[2K\u202e`
+	)
+	g := build(t, `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: `+written+`
+  namespace: shop
+  annotations: {cartographer/ignore-missing: oops}
+spec:
+  volumes:
+    - {name: a, secret: {secretName: `+written+`}}
+`)
+
+	report := check.Run(g, check.Options{})
+
+	assertFindings(t, report, check.Finding{From: "shop/Pod/" + raw, To: "shop/Secret/" + raw, Reason: "volume"})
+	assert.Equal(t, "ERROR shop/Pod/"+shown+" -> shop/Secret/"+shown+" (volume): not in input\n1 broken reference\n",
+		report.Text())
+	assert.Equal(t, []string{"shop/Pod/" + shown +
+		`: cartographer/ignore-missing: entry "oops" has no reason, want "PATTERN: reason"`}, report.Warnings)
+
+	baseline, err := check.ReadBaseline(strings.NewReader(report.JSON()))
+	require.NoError(t, err)
+	assert.Equal(t, report.Findings, baseline)
+}
+
+// No built-in rule has a reason that needs it, but a caller can set any.
+func TestReport_TextEscapesReason(t *testing.T) {
+	report := check.Report{Findings: []check.Finding{{From: "a", To: "b", Reason: "r\n\x1b[2K"}}}
+
+	assert.Equal(t, `ERROR a -> b (r\n\x1b[2K): not in input`+"\n1 broken reference\n", report.Text())
+}

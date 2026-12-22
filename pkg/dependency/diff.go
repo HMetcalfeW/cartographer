@@ -179,7 +179,7 @@ func (d Diff) resourceChanges() []diffChange {
 	changes := make([]diffChange, 0, len(d.AddedNodes)+len(d.RemovedNodes))
 	add := func(sign string, refs []Ref) {
 		for _, r := range refs {
-			changes = append(changes, diffChange{sign: sign, from: printableText(r.ID())})
+			changes = append(changes, diffChange{sign: sign, from: PrintableText(r.ID())})
 		}
 	}
 	add(diffAdded, d.AddedNodes)
@@ -193,9 +193,9 @@ func (d Diff) linkChanges() []diffChange {
 		for _, l := range links {
 			changes = append(changes, diffChange{
 				sign:   sign,
-				from:   printableText(l.From.ID()),
-				to:     printableText(l.To.ID()),
-				reason: printableText(l.Reason),
+				from:   PrintableText(l.From.ID()),
+				to:     PrintableText(l.To.ID()),
+				reason: PrintableText(l.Reason),
 			})
 		}
 	}
