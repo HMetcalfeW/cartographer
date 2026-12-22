@@ -51,8 +51,8 @@ var (
 	listenerSetKind      = schema.GroupKind{Group: gatewayGroup, Kind: "ListenerSet"}
 
 	// homeGroups holds the group of each kind that routes and listeners usually
-	// name. One written without a group means this one, whatever the field's
-	// default, and one in another built-in group names nothing.
+	// name. One written without a group means exactly this one in every row,
+	// with a default or without, and one in another built-in group names nothing.
 	homeGroups = map[string]string{
 		"Gateway":     gatewayGroup,
 		"ListenerSet": gatewayGroup,
@@ -137,6 +137,7 @@ var (
 			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
 			{path: []string{"spec", "rules", "http", "paths", "backend", "resource", "name"}, reason: "ingressBackend", anyKind: true},
 			{path: []string{"spec", "defaultBackend", "resource", "name"}, reason: "ingressBackend", anyKind: true},
+			{path: []string{"spec", "backend", "resource", "name"}, reason: "ingressBackend", anyKind: true},
 		},
 		ingressClassKind: {
 			{path: []string{"spec", "parameters", "name"}, reason: "parameters", withNamespace: true, anyKind: true},
@@ -275,9 +276,9 @@ func (r rule) reference(src source, holder map[string]any, name string) (referen
 }
 
 // referredKind returns the kind that a reference says it refers to, with what
-// it leaves out taken from homeGroups or fallback. loose is true when neither it
-// nor its field says which group is meant. ok is false when no kind is known or
-// what is written cannot be right.
+// it leaves out taken from homeGroups or fallback. loose is true when the group
+// is told by neither the reference, homeGroups nor fallback. ok is false when no
+// kind is known or what is written cannot be right.
 func referredKind(ref map[string]any, fallback schema.GroupKind) (gk schema.GroupKind, loose, ok bool) {
 	gk = fallback
 	switch kind := ref["kind"].(type) {
@@ -296,7 +297,7 @@ func referredKind(ref map[string]any, fallback schema.GroupKind) (gk schema.Grou
 		if known {
 			gk.Group = home
 		}
-		return gk, fallback.Kind == "", true
+		return gk, fallback.Kind == "" && !known, true
 	}
 	gk.Group = group
 	// An ID leaves out a built-in group, so this would be drawn as the real one.

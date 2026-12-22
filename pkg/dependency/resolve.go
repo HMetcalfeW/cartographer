@@ -15,8 +15,9 @@ type reference struct {
 	namespace string
 	name      string
 	// looseGroup marks a kind read from the input next to an API group that may
-	// be missing or out of date (owners, HPA targets, roleRef, subjects and
-	// typed references in a field that has no default).
+	// be missing or out of date (owners, HPA targets, roleRef, subjects, and
+	// typed references that write no group, in a field that has no default, for
+	// a kind outside homeGroups).
 	looseGroup bool
 	// referrer is the object that holds a loose reference.
 	referrer Ref

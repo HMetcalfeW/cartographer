@@ -996,7 +996,11 @@ func TestRules_TypedReferenceRows(t *testing.T) {
 			ingress + "ingressBackend-> default/Bucket.example.com/x",
 			net("Ingress", "i", "{rules: [{http: {paths: [{resource: "+bucket+"}]}}]}")},
 		{"41 default resource backend", net("Ingress", "i", "{defaultBackend: {resource: "+bucket+"}}"),
-			ingress + "ingressBackend-> default/Bucket.example.com/x", net("Ingress", "i", "{backend: {resource: "+bucket+"}}")},
+			ingress + "ingressBackend-> default/Bucket.example.com/x", net("Ingress", "i", "{resource: "+bucket+"}")},
+		{"41 v1beta1 default resource backend",
+			object("networking.k8s.io/v1beta1", "Ingress", "i", "", "spec: {backend: {resource: "+bucket+"}}"),
+			ingress + "ingressBackend-> default/Bucket.example.com/x",
+			object("networking.k8s.io/v1beta1", "Ingress", "i", "", "spec: {backend: {resources: "+bucket+"}}")},
 		{"42 IngressClass parameters", net("IngressClass", "c", "{parameters: "+bucket+"}"),
 			"IngressClass/c -parameters-> Bucket.example.com/x", net("IngressClass", "c", "{parametersRef: "+bucket+"}")},
 		{"42 parameters in a namespace",
@@ -1045,10 +1049,24 @@ func TestRules_TypedReferenceDefaults(t *testing.T) {
 		return object("autoscaling.k8s.io/v1", "VerticalPodAutoscaler", "v", "prod", "spec: {targetRef: "+ref+"}")
 	}
 	config := func(apiVersion, namespace string) string { return object(apiVersion, "Config", "x", namespace) }
+	ingress := func(apiVersion, spec string) string { return object(apiVersion, "Ingress", "i", "prod", "spec: "+spec) }
+	described := func(ref string) string {
+		return object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "prod",
+			"spec: {metrics: [{object: {describedObject: "+ref+"}}]}")
+	}
+	infrastructure := func(ref string) string {
+		return gatewayObject("Gateway", "g", "prod", "{infrastructure: {parametersRef: "+ref+"}}")
+	}
 	istioGateway := object("networking.istio.io/v1", "Gateway", "x", "prod")
 	knativeService := object("serving.knative.dev/v1", "Service", "x", "prod")
+	knativeSecret := object("serving.knative.dev/v1", "Secret", "x", "prod")
+	customListenerSet := object("example.com/v1", "ListenerSet", "x", "prod")
 	const (
 		params   = "{group: example.com, kind: Config, name: x}"
+		stray    = "{group: example.com, kind: Config, name: x, namespace: ops}"
+		fromHPA  = "prod/HorizontalPodAutoscaler/h -describedObject-> "
+		fromIng  = "prod/Ingress/i -ingressBackend-> "
+		local    = "prod/Config.example.com/x"
 		from     = "prod/HTTPRoute/r -"
 		fromVPA  = "prod/VerticalPodAutoscaler/v -targetRef-> "
 		fromGC   = "GatewayClass/c -parametersRef-> "
@@ -1063,6 +1081,47 @@ func TestRules_TypedReferenceDefaults(t *testing.T) {
 	}{
 		{"backendRefs without kind is a Service", backend("{name: x}") + object("v1", "Service", "x", "prod"),
 			[]string{from + "backendRef-> prod/Service/x"}, nil},
+		{"backendRefs with a namespace", backend("{name: x, namespace: infra}") +
+			object("v1", "Service", "x", "infra") + object("v1", "Service", "x", "prod"),
+			[]string{from + "backendRef-> infra/Service/x"}, nil},
+		{"backendRefs with an empty kind is a Service", backend(`{kind: "", name: x}`) +
+			object("v1", "Service", "x", "prod"), []string{from + "backendRef-> prod/Service/x"}, nil},
+		{"parentRefs with an empty kind is a Gateway", parent(`{kind: "", name: x}`) +
+			gatewayObject("Gateway", "x", "prod", "{}"), []string{from + "parentRef-> prod/Gateway/x"}, nil},
+		{"describedObject Service is the core one", described("{kind: Service, name: x}") + knativeService +
+			object("v1", "Service", "x", "prod"), []string{fromHPA + "prod/Service/x"}, nil},
+		{"describedObject does not reach a Knative Service", described("{kind: Service, name: x}") + knativeService,
+			[]string{fromHPA + "prod/Service/x"}, []string{"prod/Service/x"}},
+		{"resource backend does not reach a Knative Service",
+			ingress("networking.k8s.io/v1", "{defaultBackend: {resource: {kind: Service, name: x}}}") + knativeService,
+			[]string{fromIng + "prod/Service/x"}, []string{"prod/Service/x"}},
+		{"targetRef does not reach a custom Secret", vpa("{kind: Secret, name: x}") + knativeSecret,
+			[]string{fromVPA + "prod/Secret/x"}, []string{"prod/Secret/x"}},
+		{"targetRef Gateway is the Gateway API one", vpa("{kind: Gateway, name: x}") + istioGateway +
+			gatewayObject("Gateway", "x", "prod", "{}"),
+			[]string{fromVPA + "prod/Gateway/x"}, nil},
+		{"targetRef does not reach an Istio Gateway", vpa("{kind: Gateway, name: x}") + istioGateway,
+			[]string{fromVPA + "prod/Gateway/x"},
+			[]string{"prod/Gateway/x"}},
+		{"targetRef does not reach a custom ListenerSet", vpa("{kind: ListenerSet, name: x}") + customListenerSet,
+			[]string{fromVPA + "prod/ListenerSet/x"},
+			[]string{"prod/ListenerSet/x"}},
+		{"infrastructure parametersRef has no namespace", infrastructure(stray),
+			[]string{"prod/Gateway/g -parametersRef-> " + local}, []string{local}},
+		{"rule resource backend has no namespace",
+			ingress("networking.k8s.io/v1", "{rules: [{http: {paths: [{backend: {resource: "+stray+"}}]}}]}"),
+			[]string{fromIng + local}, []string{local}},
+		{"default resource backend has no namespace",
+			ingress("networking.k8s.io/v1", "{defaultBackend: {resource: "+stray+"}}"),
+			[]string{fromIng + local}, []string{local}},
+		{"v1beta1 resource backend has no namespace",
+			ingress("networking.k8s.io/v1beta1", "{backend: {resource: "+stray+"}}"),
+			[]string{fromIng + local}, []string{local}},
+		{"describedObject has no namespace", described(stray), []string{fromHPA + local}, []string{local}},
+		{"targetRef has no namespace", vpa(stray), []string{fromVPA + local}, []string{local}},
+		{"empty apiVersion is not written", vpa(`{apiVersion: "", kind: Rollout, name: x}`) +
+			object("argoproj.io/v1alpha1", "Rollout", "x", "prod"),
+			[]string{fromVPA + "prod/Rollout.argoproj.io/x"}, nil},
 		{"backendRefs of another kind", backend("{group: example.com, kind: Bucket, name: x}") +
 			object("v1", "Service", "x", "prod"),
 			[]string{from + "backendRef-> prod/Bucket.example.com/x"}, []string{"prod/Bucket.example.com/x"}},
@@ -1233,6 +1292,33 @@ func TestRules_GatewayEveryFormat(t *testing.T) {
 	}, edgeList(g))
 	assertInEveryFormat(t, g, "Gateway/public", "GatewayClass/edge", "HTTPRoute/shop-route",
 		"Service/cart", "Secret/public-tls")
+}
+
+// The targets are undeclared, so each name is in the output only if it is linked.
+func TestRules_TypedReferenceEveryFormat(t *testing.T) {
+	params := func(name string) string { return "{group: example.com, kind: Config, name: " + name + "}" }
+	g := buildYAML(t, gatewayObject("ListenerSet", "extra", "", "{parentRef: {name: shared-gw}}")+
+		gatewayObject("GatewayClass", "edge", "", "{parametersRef: "+params("class-params")+"}")+
+		gatewayObject("Gateway", "public", "", "{infrastructure: {parametersRef: "+params("infra-params")+"}}")+
+		object("networking.k8s.io/v1", "IngressClass", "web-class", "", "spec: {parameters: "+params("ingress-params")+"}")+
+		object("networking.k8s.io/v1", "Ingress", "static", "",
+			"spec: {defaultBackend: {resource: "+params("asset-bucket")+"}}")+
+		object("autoscaling/v2", "HorizontalPodAutoscaler", "scaler", "",
+			"spec: {metrics: [{object: {describedObject: {kind: Service, name: metered-svc}}}]}")+
+		object("autoscaling.k8s.io/v1", "VerticalPodAutoscaler", "sizer", "",
+			"spec: {targetRef: {apiVersion: apps/v1, kind: Deployment, name: sized-app}}"), dependency.Options{})
+
+	assert.ElementsMatch(t, []string{
+		"default/ListenerSet/extra -parentRef-> default/Gateway/shared-gw",
+		"GatewayClass/edge -parametersRef-> Config.example.com/class-params",
+		"default/Gateway/public -parametersRef-> default/Config.example.com/infra-params",
+		"IngressClass/web-class -parameters-> Config.example.com/ingress-params",
+		"default/Ingress/static -ingressBackend-> default/Config.example.com/asset-bucket",
+		"default/HorizontalPodAutoscaler/scaler -describedObject-> default/Service/metered-svc",
+		"default/VerticalPodAutoscaler/sizer -targetRef-> default/Deployment/sized-app",
+	}, edgeList(g))
+	assertInEveryFormat(t, g, "ListenerSet/extra", "shared-gw", "class-params", "infra-params",
+		"ingress-params", "asset-bucket", "metered-svc", "VerticalPodAutoscaler/sizer", "sized-app")
 }
 
 func TestRules_MeshRouteEveryFormat(t *testing.T) {
