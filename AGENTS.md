@@ -53,7 +53,6 @@ This document defines the coding standards, testing expectations, and convention
 - `cmd/analyze/` — The `analyze` subcommand.
 - `cmd/version/` — The `version` subcommand. Version injected via `-ldflags` at build time.
 - `pkg/dependency/` — Core dependency analysis engine: graph building, handlers, output generation.
-- `pkg/helm/` — Helm SDK integration for chart rendering.
 - `pkg/parser/` — YAML parsing into Kubernetes unstructured objects.
 
 ### Adding New Dependency Handlers

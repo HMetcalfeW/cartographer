@@ -3,8 +3,11 @@ package cmd_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/cmd"
@@ -86,7 +89,7 @@ func graphvizAvailable() bool {
 	return err == nil
 }
 
-func TestAnalyzeCommand_NoInputOrChart(t *testing.T) {
+func TestAnalyzeCommand_NoInputSource(t *testing.T) {
 	root := cmd.RootCmd
 	root.SetArgs([]string{"analyze"})
 
@@ -96,7 +99,7 @@ func TestAnalyzeCommand_NoInputOrChart(t *testing.T) {
 
 	err := root.Execute()
 	require.Error(t, err, "expected error when no input source is provided")
-	assert.Contains(t, err.Error(), "no input source provided")
+	assert.EqualError(t, err, "no input source provided; specify --input or --cluster")
 }
 
 func TestAnalyzeCommand_WithInput(t *testing.T) {
@@ -878,7 +881,7 @@ func TestAnalyzeCommand_MutualExclusivity(t *testing.T) {
 
 	err := root.Execute()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "mutually exclusive")
+	assert.EqualError(t, err, "--input and --cluster are mutually exclusive")
 }
 
 func TestAnalyzeCommand_AllNamespacesWithoutCluster(t *testing.T) {
@@ -1116,4 +1119,211 @@ func TestAnalyzeCommand_BrokenSecondDocument(t *testing.T) {
 	err := root.Execute()
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "document 2")
+}
+
+func TestAnalyzeCommand_HelmFlagsRemoved(t *testing.T) {
+	tests := []struct {
+		arg     string
+		wantErr string
+	}{
+		{"--chart", "unknown flag: --chart"},
+		{"--values", "unknown flag: --values"},
+		{"--release", "unknown flag: --release"},
+		{"--version", "unknown flag: --version"},
+		{"-c", "unknown shorthand flag: 'c' in -c"},
+		{"-v", "unknown shorthand flag: 'v' in -v"},
+		{"-l", "unknown shorthand flag: 'l' in -l"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.arg, func(t *testing.T) {
+			root := cmd.RootCmd
+			root.SetArgs([]string{"analyze", tt.arg, "value"})
+			root.SetOut(new(bytes.Buffer))
+			root.SetErr(new(bytes.Buffer))
+
+			assert.EqualError(t, root.Execute(), tt.wantErr)
+		})
+	}
+}
+
+// helmTemplateYAML is shaped like `helm template` output: a "# Source:" comment
+// heads each document, and a template that rendered nothing leaves only that.
+const helmTemplateYAML = `---
+# Source: demo/templates/serviceaccount.yaml
+---
+# Source: demo/templates/secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rel-demo
+---
+# Source: demo/templates/unused-secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rel-demo-unused
+---
+# Source: demo/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: rel-demo
+spec:
+  selector:
+    app.kubernetes.io/instance: rel
+  ports:
+    - port: 80
+---
+# Source: demo/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rel-demo
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: rel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: rel
+    spec:
+      containers:
+        - name: demo
+          image: nginx
+          envFrom:
+            - secretRef:
+                name: rel-demo
+`
+
+// runHelmTemplateAnalyze returns stdout, or the output file when one is given.
+// The other input sources are reset because RootCmd flag values persist between
+// Execute calls.
+func runHelmTemplateAnalyze(t *testing.T, format, outputFile string) []byte {
+	t.Helper()
+	inputPath := writeTestInput(t, helmTemplateYAML)
+
+	root := cmd.RootCmd
+	root.SetArgs([]string{"analyze", "--input", inputPath, "--cluster=false", "--all-namespaces=false",
+		"--output-format", format, "--output-file", outputFile})
+	stdout := new(bytes.Buffer)
+	root.SetOut(stdout)
+	root.SetErr(new(bytes.Buffer))
+	require.NoError(t, root.Execute())
+
+	if outputFile == "" {
+		return stdout.Bytes()
+	}
+	data, err := os.ReadFile(outputFile)
+	require.NoError(t, err)
+	return data
+}
+
+func TestAnalyzeCommand_HelmTemplateInput(t *testing.T) {
+	t.Run("json", func(t *testing.T) {
+		var graph dependency.JSONGraph
+		require.NoError(t, json.Unmarshal(runHelmTemplateAnalyze(t, "json", ""), &graph))
+
+		edges := make([]string, 0, len(graph.Edges))
+		for _, e := range graph.Edges {
+			edges = append(edges, e.From+"|"+e.To+"|"+e.Reason)
+		}
+		assert.ElementsMatch(t, []string{
+			"Deployment/rel-demo|Secret/rel-demo|secretRef",
+			"Service/rel-demo|Deployment/rel-demo|selector",
+		}, edges)
+		assert.Len(t, graph.Nodes, 3)
+	})
+
+	t.Run("dot", func(t *testing.T) {
+		output := string(runHelmTemplateAnalyze(t, "dot", ""))
+		assert.Contains(t, output, `"Deployment/rel-demo" -> "Secret/rel-demo"`)
+		assert.Contains(t, output, `"Service/rel-demo" -> "Deployment/rel-demo"`)
+		assert.NotContains(t, output, "rel-demo-unused")
+		assert.NotContains(t, output, "Source")
+	})
+
+	t.Run("mermaid", func(t *testing.T) {
+		output := string(runHelmTemplateAnalyze(t, "mermaid", ""))
+		assert.Contains(t, output, "Deployment/rel-demo")
+		assert.Contains(t, output, "Secret/rel-demo")
+		assert.Contains(t, output, "-->")
+		assert.NotContains(t, output, "rel-demo-unused")
+		assert.NotContains(t, output, "Source")
+	})
+
+	t.Run("png", func(t *testing.T) {
+		if !graphvizAvailable() {
+			t.Skip("graphviz not installed")
+		}
+		data := runHelmTemplateAnalyze(t, "png", tempOutputPath(t, "helm-template-*.png"))
+		require.Greater(t, len(data), 4)
+		assert.Equal(t, []byte{0x89, 0x50, 0x4E, 0x47}, data[:4])
+	})
+
+	t.Run("svg", func(t *testing.T) {
+		if !graphvizAvailable() {
+			t.Skip("graphviz not installed")
+		}
+		svg := string(runHelmTemplateAnalyze(t, "svg", tempOutputPath(t, "helm-template-*.svg")))
+		assert.Contains(t, svg, "Deployment/rel&#45;demo")
+		assert.NotContains(t, svg, "unused")
+	})
+}
+
+// TestAnalyzeCommand_DevStdin runs the built command as a subprocess because
+// replacing os.Stdin in the test process does not change /dev/stdin.
+func TestAnalyzeCommand_DevStdin(t *testing.T) {
+	workDir := t.TempDir()
+	binary := filepath.Join(workDir, "cartographer")
+	out, err := exec.Command("go", "build", "-o", binary, "github.com/HMetcalfeW/cartographer").CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	run := func(t *testing.T, stdin io.Reader, format string) (string, string, error) {
+		t.Helper()
+		command := exec.Command(binary, "analyze", "--input", "/dev/stdin", "--output-format", format)
+		command.Dir = workDir
+		command.Env = append(os.Environ(), "HOME="+workDir)
+		command.Stdin = stdin
+		var stdout, stderr bytes.Buffer
+		command.Stdout = &stdout
+		command.Stderr = &stderr
+		err := command.Run()
+		return stdout.String(), stderr.String(), err
+	}
+
+	const wantEdge = `"Deployment/rel-demo" -> "Secret/rel-demo"`
+
+	t.Run("pipe", func(t *testing.T) {
+		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "dot")
+		require.NoError(t, err, stderr)
+		assert.Contains(t, stdout, wantEdge)
+	})
+
+	t.Run("redirected file", func(t *testing.T) {
+		file, err := os.Open(writeTestInput(t, helmTemplateYAML))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = file.Close() })
+
+		stdout, stderr, err := run(t, file, "dot")
+		require.NoError(t, err, stderr)
+		assert.Contains(t, stdout, wantEdge)
+	})
+
+	t.Run("stdout carries only the graph", func(t *testing.T) {
+		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "json")
+		require.NoError(t, err, stderr)
+
+		var graph dependency.JSONGraph
+		require.NoError(t, json.Unmarshal([]byte(stdout), &graph))
+		assert.Len(t, graph.Edges, 2)
+	})
+
+	t.Run("malformed input fails", func(t *testing.T) {
+		stdout, stderr, err := run(t, strings.NewReader(brokenSecondDocYAML), "dot")
+		require.Error(t, err)
+		assert.Contains(t, stderr, "failed to parse YAML content")
+		assert.Empty(t, stdout)
+	})
 }

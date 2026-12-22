@@ -2,7 +2,7 @@
 
 # Cartographer
 
-Cartographer is a lightweight CLI tool written in Go that analyzes and visualizes relationships between Kubernetes resources. It ingests Kubernetes manifests—from YAML files, Helm charts, or a live cluster—and produces dependency graphs in multiple formats (DOT, Mermaid, JSON, PNG, SVG) to help you understand and document your application's architecture.
+Cartographer is a lightweight CLI tool written in Go that analyzes and visualizes relationships between Kubernetes resources. It ingests Kubernetes manifests—from YAML files, `helm template` output, or a live cluster—and produces dependency graphs in multiple formats (DOT, Mermaid, JSON, PNG, SVG) to help you understand and document your application's architecture.
 
 ## Features
 
@@ -10,9 +10,8 @@ Cartographer is a lightweight CLI tool written in Go that analyzes and visualize
   - Parse multi-document YAML files and convert them into structured Kubernetes objects for analysis.
   - Support for ephemeral containers, environment variable references, volume references (Secrets, ConfigMaps, PVCs), and more.
 
-- **Helm Chart Support**
-  - Render and analyze Kubernetes manifests from Helm charts via the Helm SDK.
-  - Specify the chart path similarly to Helm CLI usage (e.g., `--chart`, `--release`, `--values`, `--version`).
+- **Helm Charts**
+  - Analyze any chart by piping `helm template` output to `--input /dev/stdin`.
 
 - **Live Cluster Mode**
   - Connect to a running Kubernetes cluster via kubeconfig and analyze deployed resources directly from the API server.
@@ -43,7 +42,7 @@ Cartographer is a lightweight CLI tool written in Go that analyzes and visualize
 
 - **Config-Driven Filtering**
   - Exclude resources by kind or name via `.cartographer.yaml` — no extra CLI flags needed.
-  - Applies to all input modes (YAML, Helm, cluster).
+  - Applies to all input modes (YAML and cluster).
   - Case-insensitive kind matching (e.g., `configmap` matches `ConfigMap`).
 
 - **Cobra & Viper CLI**
@@ -59,7 +58,7 @@ Cartographer is a lightweight CLI tool written in Go that analyzes and visualize
 ### Prerequisites
 
 - **Go 1.27+** (modules enabled)
-- **Helm** (if using Helm chart ingestion)
+- **Helm** (optional, to render charts with `helm template`)
 - **Docker** (optional, for containerized builds)
 - **Graphviz** (optional, required for `--output-format png` and `svg`. Install via `brew install graphviz` on macOS)
 
@@ -79,7 +78,6 @@ make deps
 This fetches all necessary dependencies, including:
 
 Cobra & Viper for CLI and config
-Helm SDK for chart rendering
 Kubernetes API packages for unstructured manifest parsing
 
 ### Update Dependencies
@@ -91,23 +89,19 @@ make update-deps
 This fetches updates all dependencies to the latest version
 
 ### Usage
-Cartographer offers a flexible CLI with an analyze subcommand using the Helm SDK to render the chart and then process the resulting YAML for dependencies. Here are a few examples:
+Cartographer offers a flexible CLI with an analyze subcommand that reads Kubernetes manifests from a file or a live cluster and processes them for dependencies. Here are a few examples:
 
 #### Key Flags
 
-- `--input`: Path to a Kubernetes YAML file.
-- `--chart`: Local path or remote chart name (bitnami/postgresql).
+- `--input`: Path to a Kubernetes YAML file, or `/dev/stdin` to read a pipe.
 - `--cluster`: Analyze resources from a live Kubernetes cluster.
 - `-A, --all-namespaces`: Fetch resources from all namespaces (requires `--cluster`).
-- `--values`: Optional path to a Helm values file.
-- `--release`: Name for the Helm release (defaults to `cartographer-release`).
-- `--version`: The Helm Chart version you wish to use.
-- `--namespace`: Namespace scope for Helm rendering or cluster queries.
+- `--namespace`: Namespace to query with `--cluster`.
 - `--output-format`: Output format — `dot` (default), `mermaid`, `json`, `png`, `svg`.
 - `--output-file`: Output file path. Required for `png` and `svg` formats.
 - `--config`: (Optional) Path to a configuration file for advanced settings.
 
-> **Note:** `--input`, `--chart`, and `--cluster` are mutually exclusive — specify exactly one.
+> **Note:** `--input` and `--cluster` are mutually exclusive — specify exactly one.
 
 #### Version
 ```bash
@@ -122,23 +116,31 @@ cartographer analyze --input /path/to/manifest.yaml --output-format dot --output
 ```
 Cartographer reads the YAML, parses each document into Kubernetes unstructured objects. 
 
-#### 2. Analyze a Locally Downloaded Helm Chart
+#### 2. Analyze a Local Helm Chart
+
+Render the chart with `helm template` and pipe the result to Cartographer. The release name, values, chart version and release namespace are `helm template` arguments.
 
 ```bash
-cartographer analyze --chart /path/to/chart --release my-release --values values.yaml --output-format dot --output-file test.dot
-```
-#### 3. Analyze a Helm Chart from a Local Helm Registry
-Note: the registry will need to be added to your local Helm index.
-
-```bash
-helm repo add bitnami https://charts.bitnami.com/bitnami
-cartographer analyze --chart bitnami/postgresql --release my-release --values values.yaml --version 16.4.8 --output-format dot --output-file test.dot
+helm template my-release /path/to/chart --values values.yaml \
+  | cartographer analyze --input /dev/stdin --output-format dot --output-file test.dot
 ```
 
-#### 4. Analyze a Remote Helm Chart from an OCI Registry
+If the chart's dependencies are not downloaded yet, run `helm dependency build /path/to/chart` first, then the command above. In scripts, use `set -o pipefail` so that a failed render fails the whole pipeline.
+
+#### 3. Analyze a Chart from a Helm Repository
+
+`--repo` fetches the chart without adding the repository to your Helm configuration.
 
 ```bash
-cartographer analyze --chart oci://registry-1.docker.io/bitnamicharts/postgresql --release my-db --version 16.4.8 --output-format dot --output-file test.dot
+helm template my-release postgresql --repo https://charts.bitnami.com/bitnami --version 16.4.8 --values values.yaml \
+  | cartographer analyze --input /dev/stdin --output-format dot --output-file test.dot
+```
+
+#### 4. Analyze a Chart from an OCI Registry
+
+```bash
+helm template my-db oci://registry-1.docker.io/bitnamicharts/postgresql --version 16.4.8 \
+  | cartographer analyze --input /dev/stdin --output-format dot --output-file test.dot
 ```
 
 #### 5. Analyze a Live Kubernetes Cluster
@@ -157,7 +159,8 @@ cartographer analyze --cluster -A --output-format dot --output-file cluster.dot
 
 #### Render a PNG directly (requires GraphViz)
 ```bash
-cartographer analyze --chart oci://registry-1.docker.io/bitnamicharts/postgresql --release my-db --version 16.4.8 --output-format png --output-file postgresql.png
+helm template my-db oci://registry-1.docker.io/bitnamicharts/postgresql --version 16.4.8 \
+  | cartographer analyze --input /dev/stdin --output-format png --output-file postgresql.png
 ```
 
 #### Generate Mermaid (renders in GitHub READMEs, Notion, Confluence)
@@ -172,12 +175,14 @@ cartographer analyze --input manifest.yaml --output-format json | jq '.edges[] |
 
 #### Generate SVG
 ```bash
-cartographer analyze --chart bitnami/postgresql --version 16.4.8 --output-format svg --output-file postgresql.svg
+helm template my-release postgresql --repo https://charts.bitnami.com/bitnami --version 16.4.8 \
+  | cartographer analyze --input /dev/stdin --output-format svg --output-file postgresql.svg
 ```
 
 #### Generate DOT and render manually with GraphViz
 ```bash
-cartographer analyze --chart oci://registry-1.docker.io/bitnamicharts/metallb --output-format dot --output-file bitnami-metallb.dot
+helm template metallb oci://registry-1.docker.io/bitnamicharts/metallb \
+  | cartographer analyze --input /dev/stdin --output-format dot --output-file bitnami-metallb.dot
 dot -Tpng bitnami-metallb.dot -o bitnami-metallb.png
 ```
 
@@ -214,8 +219,8 @@ DOT, Mermaid, and JSON include only resources that take part in at least one edg
 ## Known Limitations
 
 - **No CRD support** — Custom Resource Definitions are parsed but their internal references are not analyzed.
-- **No cross-namespace resolution** — All resources are assumed to be in the same namespace.
-- **No Kustomize support** — Only raw YAML files, Helm charts, and live clusters are supported as input.
+- **Namespaces are not part of a node's identity** — Same-named resources of one kind in different namespaces are drawn as one node.
+- **No Kustomize support** — Only raw YAML files and live clusters are supported as input.
 
 ## Configuration
 The default location of cartographer's configuration file if the `--config` flag is undefined is `$HOME/.cartographer.yaml`. A reference config ships with the repo at `.cartographer.yaml`.
@@ -290,22 +295,12 @@ docker run --rm \
 ```
 
 #### Analyze a Helm Chart
-Pass Helm repos via the `HELM_REPOS` environment variable (comma-separated `name=url` pairs):
+The image does not include Helm. Render the chart on the host and pipe it into the container; `-i` keeps stdin open:
 ```bash
-docker run --rm \
-  -e HELM_REPOS="bitnami=https://charts.bitnami.com/bitnami" \
-  -v $(pwd)/output:/output \
-  cartographer:latest analyze --chart bitnami/nginx --output-file /output/nginx.dot
-```
-
-#### Analyze a Helm Chart with Custom Values
-Mount your values file into the container:
-```bash
-docker run --rm \
-  -e HELM_REPOS="bitnami=https://charts.bitnami.com/bitnami" \
-  -v /path/to/values.yaml:/input/values.yaml \
-  -v $(pwd)/output:/output \
-  cartographer:latest analyze --chart bitnami/postgresql --values /input/values.yaml --output-file /output/postgresql.dot
+helm template my-release postgresql --repo https://charts.bitnami.com/bitnami --version 16.4.8 \
+  | docker run --rm -i \
+    -v $(pwd)/output:/output \
+    cartographer:latest analyze --input /dev/stdin --output-file /output/postgresql.dot
 ```
 
 ## Releasing
