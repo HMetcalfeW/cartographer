@@ -138,7 +138,7 @@ func checkOneDocument(data []byte) error {
 		case err != nil:
 			return err
 		case n > 1 && doc != nil:
-			return errors.New("a config file holds one document, and this one has more")
+			return errors.New("it holds more than one YAML document")
 		}
 	}
 }

@@ -169,7 +169,7 @@ func TestRefsFlag_Errors(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "none.yaml")
 	folder := t.TempDir()
 	const at = `nameReference[0] (kind "Secret"): fieldSpecs[0]: `
-	const more = "a config file holds one document, and this one has more"
+	const more = "it holds more than one YAML document"
 	file := func(config string) string { return writeRefs(t, config) }
 	spec := func(s string) string {
 		return file("nameReference:\n- {kind: Secret, fieldSpecs: [{" + s + "}]}\n")

@@ -381,9 +381,9 @@ func TestMain_ConfigFileIsStrict(t *testing.T) {
 		{name: "wrong type", content: "exclude:\n  kinds: Secret\n", want: "cannot unmarshal"},
 		{name: "not a mapping", content: "- exclude\n", want: "cannot unmarshal"},
 		{name: "malformed", content: "cluster: [\n", want: "did not find expected node content"},
-		{name: "second document", content: "exclude: {}\n---\nexclude:\n  kinds: [Secret]\n", want: "a config file holds one document"},
-		{name: "document after an empty one", content: "---\n---\nexclude: {}\n", want: "a config file holds one document"},
-		{name: "second document of another shape", content: "exclude: {}\n---\n- Secret\n", want: "a config file holds one document"},
+		{name: "second document", content: "exclude: {}\n---\nexclude:\n  kinds: [Secret]\n", want: "it holds more than one YAML document"},
+		{name: "document after an empty one", content: "---\n---\nexclude: {}\n", want: "it holds more than one YAML document"},
+		{name: "second document of another shape", content: "exclude: {}\n---\n- Secret\n", want: "it holds more than one YAML document"},
 		{name: "malformed second document", content: "exclude: {}\n---\ncluster: [\n", want: "did not find expected node content"},
 		{name: "text after the end marker", content: "exclude: {}\n...\nexclude: {}\n", want: "yaml: "},
 	}
