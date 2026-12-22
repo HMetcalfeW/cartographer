@@ -75,6 +75,19 @@ func TestReadBaseline(t *testing.T) {
 		})
 	}
 
+	t.Run("an incomplete entry is quoted", func(t *testing.T) {
+		const hostile, quoted = `"a\n\u001b[2K"`, `"a\n\x1b[2K"`
+		for _, tt := range []struct{ entry, message string }{
+			{`{"from": ` + hostile + `}`, `from ` + quoted + `, to "", reason ""`},
+			{`{"to": ` + hostile + `}`, `from "", to ` + quoted + `, reason ""`},
+			{`{"reason": ` + hostile + `}`, `from "", to "", reason ` + quoted},
+		} {
+			_, err := check.ReadBaseline(strings.NewReader(`{"schemaVersion": 1, "findings": [` + tt.entry + `]}`))
+
+			assert.ErrorContains(t, err, tt.message)
+		}
+	})
+
 	t.Run("failed read", func(t *testing.T) {
 		cause := errors.New("disk gone")
 

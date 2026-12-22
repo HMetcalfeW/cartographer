@@ -225,3 +225,10 @@ spec:
 	require.NoError(t, err)
 	assert.Equal(t, report.Findings, baseline)
 }
+
+// No built-in rule has a reason that needs it, but a caller can set any.
+func TestReport_TextEscapesReason(t *testing.T) {
+	report := check.Report{Findings: []check.Finding{{From: "a", To: "b", Reason: "r\n\x1b[2K"}}}
+
+	assert.Equal(t, `ERROR a -> b (r\n\x1b[2K): not in input`+"\n1 broken reference\n", report.Text())
+}

@@ -272,14 +272,13 @@ func TestRun_Escapes(t *testing.T) {
 }
 
 func TestRun_BuiltInPatterns(t *testing.T) {
-	// The HPA is the only rule that can name a PriorityClass so far.
-	priorityHPA := func(name string) string {
+	priorityClass := func(name string) string {
 		return `
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
+apiVersion: v1
+kind: Pod
 metadata: {name: api, namespace: shop}
 spec:
-  scaleTargetRef: {apiVersion: scheduling.k8s.io/v1, kind: PriorityClass, name: ` + name + `}
+  priorityClassName: ` + name + `
 ---
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
@@ -330,9 +329,9 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: extension-apise
 		{"view", clusterRole("view"), true},
 		{"system role", clusterRole("system:auth-delegator"), true},
 		{"other ClusterRole", clusterRole("viewer"), false},
-		{"system-cluster-critical", priorityHPA("system-cluster-critical"), true},
-		{"system-node-critical", priorityHPA("system-node-critical"), true},
-		{"other PriorityClass", priorityHPA("system-critical"), false},
+		{"system-cluster-critical", priorityClass("system-cluster-critical"), true},
+		{"system-node-critical", priorityClass("system-node-critical"), true},
+		{"other PriorityClass", priorityClass("system-critical"), false},
 		{"auth reader in kube-system", authReader("kube-system"), true},
 		{"auth reader elsewhere", authReader("shop"), false},
 		{"auth ConfigMap in kube-system", configVolume("kube-system", "extension-apiserver-authentication"), true},
