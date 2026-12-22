@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +24,7 @@ import (
 // empty list, and 0 is a connection that breaks.
 func serveCluster(t *testing.T, status func(resource string) int) {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	useCluster(t, func(w http.ResponseWriter, r *http.Request) {
 		code := status(path.Base(r.URL.Path))
 		if code == 0 {
 			breakConnection(t, w)
@@ -39,7 +42,14 @@ func serveCluster(t *testing.T, status func(resource string) int) {
 		}
 		_, _ = fmt.Fprintf(w,
 			`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"%s","code":%d}`, message, code)
-	}))
+	})
+}
+
+// useCluster makes a loopback server answering with handler the current
+// cluster, with a username in its URL.
+func useCluster(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
@@ -63,6 +73,29 @@ func breakConnection(t *testing.T, w http.ResponseWriter) {
 	}
 	_, _ = conn.Write([]byte("garbage\r\n\r\n"))
 	assert.NoError(t, conn.Close())
+}
+
+// serveObjects makes a cluster that holds the items given for each resource,
+// and returns the resources that were asked for.
+func serveObjects(t *testing.T, items map[string]string) (asked func() []string) {
+	t.Helper()
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+		resource := path.Base(r.URL.Path)
+		mu.Lock()
+		seen = append(seen, resource)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"List","items":[%s]}`, items[resource])
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
 }
 
 // skipWarnings returns what was logged about skipped types.
@@ -166,6 +199,86 @@ func TestAnalyzeCommand_Cluster_ConnectionErrorIsWarnedWithoutTheUsername(t *tes
 	assert.Contains(t, cause.Error(), "malformed HTTP")
 	assert.Contains(t, stderr, "malformed HTTP")
 	assert.NotContains(t, stderr, "someone")
+}
+
+// What the cluster returns is what is drawn, and a PriorityClass is read only
+// with all namespaces.
+func TestAnalyzeCommand_Cluster_ObjectsReachTheGraph(t *testing.T) {
+	items := map[string]string{
+		"deployments": `{"apiVersion":"apps/v1","kind":"Deployment",` +
+			`"metadata":{"name":"web","namespace":"default"},` +
+			`"spec":{"template":{"spec":{"priorityClassName":"high"}}}}`,
+		"priorityclasses": `{"apiVersion":"scheduling.k8s.io/v1","kind":"PriorityClass",` +
+			`"metadata":{"name":"high"},"value":1000}`,
+	}
+
+	for _, format := range allFormats {
+		t.Run(format, func(t *testing.T) {
+			image := format == "png" || format == "svg"
+			if image && !graphvizAvailable() {
+				t.Skip("graphviz not installed")
+			}
+			isolate(t)
+			serveObjects(t, items)
+			args := []string{"analyze", "--cluster", "-A", "--output-format", format}
+			var file string
+			if image {
+				file = filepath.Join(t.TempDir(), "graph."+format)
+				args = append(args, "--output-file", file)
+			}
+
+			code, stdout, stderr := call("", args...)
+
+			require.Equal(t, 0, code, stderr)
+			output := []byte(stdout)
+			if image {
+				var err error
+				output, err = os.ReadFile(file)
+				require.NoError(t, err)
+			}
+			assertOpening(t, format, output)
+			switch format {
+			case "png":
+			case "json":
+				assertNamed(t, output, resources{present: []string{"default/Deployment/web", "PriorityClass/high"}})
+			default:
+				assertNamed(t, output, resources{present: []string{"Deployment/web", "PriorityClass/high"}})
+			}
+		})
+	}
+
+	modes := []struct {
+		name string
+		args []string
+		read bool
+	}{
+		{name: "declared with all namespaces", args: []string{"-A"}, read: true},
+		{name: "not declared with one namespace", args: []string{"--namespace", "default"}},
+	}
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			isolate(t)
+			asked := serveObjects(t, items)
+
+			code, stdout, stderr := call("",
+				append([]string{"analyze", "--cluster", "--output-format", "json"}, tc.args...)...)
+
+			require.Equal(t, 0, code, stderr)
+			var graph struct {
+				Nodes []struct {
+					ID       string `json:"id"`
+					Declared bool   `json:"declared"`
+				} `json:"nodes"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &graph))
+			declared := make(map[string]bool, len(graph.Nodes))
+			for _, node := range graph.Nodes {
+				declared[node.ID] = node.Declared
+			}
+			assert.Equal(t, map[string]bool{"default/Deployment/web": true, "PriorityClass/high": tc.read}, declared)
+			assert.Equal(t, tc.read, slices.Contains(asked(), "priorityclasses"), asked())
+		})
+	}
 }
 
 // The resource names in the warnings are derived from kinds, so each must come

@@ -113,7 +113,7 @@ bold "3. Test: --cluster --namespace $NAMESPACE --output-format mermaid"
 MERMAID_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --output-format mermaid 2>/dev/null)
 
 assert_opening  "Mermaid opening"    "$MERMAID_OUT" "flowchart"
-assert_contains "Mermaid Deployment" "$MERMAID_OUT" "Deployment/web"
+assert_contains "Mermaid ConfigMap"  "$MERMAID_OUT" "app-config"
 
 echo ""
 
