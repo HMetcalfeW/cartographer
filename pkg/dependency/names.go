@@ -74,7 +74,7 @@ func kindLabels(nodes []Node) map[schema.GroupKind]string {
 		labels[n.GroupKind] = kindName(n.GroupKind)
 		// A built-in kind is never written with its group, so two that IDs
 		// write alike, as in extensions and networking.k8s.io, stay alike.
-		if !builtInGroup(n.Group) && len(sharing[n.Kind]) > 1 {
+		if !BuiltInGroup(n.Group) && len(sharing[n.Kind]) > 1 {
 			labels[n.GroupKind] = n.Kind + "." + n.Group
 		}
 	}

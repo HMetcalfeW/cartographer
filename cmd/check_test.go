@@ -521,6 +521,7 @@ func TestCheckCommand_Baseline(t *testing.T) {
 	}{
 		{name: "not JSON", content: "ERROR a -> b", want: "read baseline"},
 		{name: "not a report", content: "{}", want: "missing schemaVersion"},
+		{name: "another shape", content: "[]", want: `baseline.json": read baseline: not a report from check -o json` + "\n"},
 		{name: "another version", content: `{"schemaVersion":2,"findings":[]}`, want: "unsupported schemaVersion 2"},
 	}
 	for _, tt := range unusable {
@@ -566,6 +567,26 @@ func TestCheckCommand_Out(t *testing.T) {
 
 			assertCheckError(t, brokenShop, "failed to write", "-o", format, "--out", file)
 			assert.NoFileExists(t, file)
+		})
+	}
+}
+
+// "-" is stdout, as it is stdin for PATH, and not the name of a file.
+func TestCheckCommand_OutDash(t *testing.T) {
+	for _, format := range []string{formatText, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
+			code, stdout, stderr := run(t, brokenShop, "check", "-o", format, "--out", "-")
+
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Empty(t, stderr)
+			assert.NoFileExists(t, "-")
+			if format == formatText {
+				assert.Equal(t, shopBroken().text(), stdout)
+				return
+			}
+			assertJSONReport(t, []byte(stdout), shopBroken())
 		})
 	}
 }

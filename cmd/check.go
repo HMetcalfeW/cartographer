@@ -164,8 +164,7 @@ func readKinds(listed []schema.GroupKind) func(schema.GroupKind) bool {
 	}
 	return func(target schema.GroupKind) bool {
 		// A reference may give no API group, or an old one, for a built-in kind.
-		// The test for a built-in group is that of dependency.Ref.ID.
-		anyGroup := !strings.Contains(target.Group, ".") || strings.HasSuffix(target.Group, ".k8s.io")
+		anyGroup := dependency.BuiltInGroup(target.Group)
 		return slices.ContainsFunc(listed, func(gk schema.GroupKind) bool {
 			return gk.Kind == target.Kind && (anyGroup || gk.Group == target.Group)
 		})

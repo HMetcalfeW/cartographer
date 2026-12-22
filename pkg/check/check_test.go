@@ -313,14 +313,15 @@ metadata: {name: unrelated}
 	clusterRole := func(name string) string {
 		return docs(strings.Replace(clusterBinding, "acme-reader", `"`+name+`"`, 1), otherClusterRole)
 	}
-	account := func(name string) string {
+	accountIn := func(namespace, name string) string {
 		return `
 apiVersion: v1
 kind: Pod
-metadata: {name: api, namespace: shop}
+metadata: {name: api, namespace: ` + namespace + `}
 spec:
   serviceAccountName: ` + name
 	}
+	account := func(name string) string { return accountIn("shop", name) }
 	configVolume := func(namespace, name string) string {
 		return `
 apiVersion: v1
@@ -346,6 +347,14 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: extension-apise
 	}{
 		{"default ServiceAccount", account("default"), true},
 		{"other ServiceAccount", account("defaults"), false},
+		{"kube-dns in kube-system", accountIn("kube-system", "kube-dns"), true},
+		{"kube-dns elsewhere", account("kube-dns"), false},
+		{"kube-controller-manager in kube-system", accountIn("kube-system", "kube-controller-manager"), true},
+		{"kube-controller-manager elsewhere", account("kube-controller-manager"), false},
+		{"leader-election-controller in kube-system", accountIn("kube-system", "leader-election-controller"), true},
+		{"leader-election-controller elsewhere", account("leader-election-controller"), false},
+		{"kube-scheduler in kube-system", accountIn("kube-system", "kube-scheduler"), true},
+		{"kube-scheduler elsewhere", account("kube-scheduler"), false},
 		{"root CA", configVolume("shop", "kube-root-ca.crt"), true},
 		{"other ConfigMap", configVolume("shop", "kube-root-ca"), false},
 		{"cluster-admin", clusterRole("cluster-admin"), true},

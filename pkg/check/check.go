@@ -37,6 +37,11 @@ var (
 		"PriorityClass/system-node-critical",
 		"kube-system/Role/extension-apiserver-authentication-reader",
 		"kube-system/ConfigMap/extension-apiserver-authentication",
+		// The cluster's own default bindings name these, and they often do not exist.
+		"kube-system/ServiceAccount/kube-dns",
+		"kube-system/ServiceAccount/kube-controller-manager",
+		"kube-system/ServiceAccount/leader-election-controller",
+		"kube-system/ServiceAccount/kube-scheduler",
 	)
 )
 
