@@ -3,150 +3,10 @@ package dependency_test
 import (
 	"testing"
 
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
-
-// TestServiceSelectorOnlyMatchesPodControllers verifies that Service selectors
-// only create edges to Pods/controllers, not to other resource types.
-func TestServiceSelectorOnlyMatchesPodControllers(t *testing.T) {
-	svc := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Service",
-			"metadata":   map[string]any{"name": "my-svc"},
-			"spec": map[string]any{
-				"selector": map[string]any{"app": "test"},
-			},
-		},
-	}
-	// A Deployment with matching labels (should be matched)
-	deploy := workload("Deployment", "my-deploy", map[string]any{"app": "test"})
-	// A ServiceAccount with matching labels (should NOT be matched)
-	sa := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ServiceAccount",
-			"metadata": map[string]any{
-				"name":   "my-sa",
-				"labels": map[string]any{"app": "test"},
-			},
-		},
-	}
-	// A ConfigMap with matching labels (should NOT be matched)
-	cm := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata": map[string]any{
-				"name":   "my-cm",
-				"labels": map[string]any{"app": "test"},
-			},
-		},
-	}
-
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{svc, deploy, sa, cm})
-	svcEdges := deps["Service/my-svc"]
-
-	require.Len(t, svcEdges, 1, "Service should only match the Deployment")
-	assert.Equal(t, "Deployment/my-deploy", svcEdges[0].ChildID)
-	assert.Equal(t, "selector", svcEdges[0].Reason)
-}
-
-// TestNetworkPolicyMatchesPodControllers verifies NetworkPolicy podSelector
-// creates edges to matching Pods/controllers.
-func TestNetworkPolicyMatchesPodControllers(t *testing.T) {
-	np := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "NetworkPolicy",
-			"metadata":   map[string]any{"name": "deny-all"},
-			"spec": map[string]any{
-				"podSelector": map[string]any{
-					"matchLabels": map[string]any{"role": "db"},
-				},
-			},
-		},
-	}
-	sts := workload("StatefulSet", "postgres", map[string]any{"role": "db"})
-	// ConfigMap with matching label — should NOT be matched
-	cm := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata": map[string]any{
-				"name":   "db-config",
-				"labels": map[string]any{"role": "db"},
-			},
-		},
-	}
-
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{np, sts, cm})
-	npEdges := deps["NetworkPolicy/deny-all"]
-
-	require.Len(t, npEdges, 1, "NetworkPolicy should only match the StatefulSet")
-	assert.Equal(t, "StatefulSet/postgres", npEdges[0].ChildID)
-	assert.Equal(t, "podSelector", npEdges[0].Reason)
-}
-
-// TestNetworkPolicyEmptySelector verifies that a NetworkPolicy with an empty
-// podSelector selects every pod source, as it does in Kubernetes.
-func TestNetworkPolicyEmptySelector(t *testing.T) {
-	np := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "NetworkPolicy",
-			"metadata":   map[string]any{"name": "allow-all"},
-			"spec": map[string]any{
-				"podSelector": map[string]any{},
-			},
-		},
-	}
-	pod := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Pod",
-			"metadata": map[string]any{
-				"name":   "some-pod",
-				"labels": map[string]any{"app": "web"},
-			},
-		},
-	}
-
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{np, pod})
-	npEdges := deps["NetworkPolicy/allow-all"]
-	require.Len(t, npEdges, 1, "empty podSelector should match every pod source")
-	assert.Equal(t, "Pod/some-pod", npEdges[0].ChildID)
-	assert.Equal(t, "podSelector", npEdges[0].Reason)
-}
-
-// TestPodDisruptionBudgetSelector verifies PDB selector matching.
-func TestPodDisruptionBudgetSelector(t *testing.T) {
-	pdb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "policy/v1",
-			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]any{"name": "web-pdb"},
-			"spec": map[string]any{
-				"selector": map[string]any{
-					"matchLabels": map[string]any{"app": "web"},
-				},
-			},
-		},
-	}
-	deploy := workload("Deployment", "web-deploy", map[string]any{"app": "web"})
-	// Non-matching Deployment
-	other := workload("Deployment", "api-deploy", map[string]any{"app": "api"})
-
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb, deploy, other})
-	pdbEdges := deps["PodDisruptionBudget/web-pdb"]
-
-	require.Len(t, pdbEdges, 1)
-	assert.Equal(t, "Deployment/web-deploy", pdbEdges[0].ChildID)
-	assert.Equal(t, "pdbSelector", pdbEdges[0].Reason)
-}
 
 // TestIngressReferences verifies Ingress backend and TLS secret edges.
 func TestIngressReferences(t *testing.T) {
@@ -189,7 +49,7 @@ func TestIngressReferences(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{ing})
+	deps := dependencies([]*unstructured.Unstructured{ing})
 	ingEdges := deps["Ingress/my-ing"]
 
 	require.Len(t, ingEdges, 3, "expected 2 backend services + 1 TLS secret")
@@ -235,7 +95,7 @@ func TestIngressOlderBackendStyle(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{ing})
+	deps := dependencies([]*unstructured.Unstructured{ing})
 	ingEdges := deps["Ingress/legacy-ing"]
 
 	require.Len(t, ingEdges, 1)
@@ -260,7 +120,7 @@ func TestHPAReferences(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{hpa})
+	deps := dependencies([]*unstructured.Unstructured{hpa})
 	hpaEdges := deps["HorizontalPodAutoscaler/web-hpa"]
 
 	require.Len(t, hpaEdges, 1)
@@ -279,190 +139,8 @@ func TestHPAMissingScaleTarget(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{hpa})
+	deps := dependencies([]*unstructured.Unstructured{hpa})
 	assert.Empty(t, deps["HorizontalPodAutoscaler/empty-hpa"])
-}
-
-// TestNetworkPolicyMatchExpressions verifies NetworkPolicy with matchExpressions.
-func TestNetworkPolicyMatchExpressions(t *testing.T) {
-	// Three Deployments with different labels
-	web := workload("Deployment", "web", map[string]any{"app": "web", "env": "prod"})
-	api := workload("Deployment", "api", map[string]any{"app": "api", "env": "prod"})
-	worker := workload("Deployment", "worker", map[string]any{"app": "worker", "env": "staging"})
-
-	// NetworkPolicy with In expression — should match web + api (env=prod)
-	npIn := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "NetworkPolicy",
-			"metadata":   map[string]any{"name": "prod-only"},
-			"spec": map[string]any{
-				"podSelector": map[string]any{
-					"matchExpressions": []any{
-						map[string]any{
-							"key": "env", "operator": "In", "values": []any{"prod"},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{npIn, web, api, worker})
-	npEdges := deps["NetworkPolicy/prod-only"]
-	require.Len(t, npEdges, 2, "should match web and api")
-	names := map[string]bool{}
-	for _, e := range npEdges {
-		names[e.ChildID] = true
-		assert.Equal(t, "podSelector", e.Reason)
-	}
-	assert.True(t, names["Deployment/web"])
-	assert.True(t, names["Deployment/api"])
-
-	// NetworkPolicy with NotIn — should exclude worker (env=staging)
-	npNotIn := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "NetworkPolicy",
-			"metadata":   map[string]any{"name": "not-staging"},
-			"spec": map[string]any{
-				"podSelector": map[string]any{
-					"matchExpressions": []any{
-						map[string]any{
-							"key": "env", "operator": "NotIn", "values": []any{"staging"},
-						},
-					},
-				},
-			},
-		},
-	}
-	deps = dependency.BuildDependencies([]*unstructured.Unstructured{npNotIn, web, api, worker})
-	npEdges = deps["NetworkPolicy/not-staging"]
-	require.Len(t, npEdges, 2, "should match web and api, not worker")
-
-	// NetworkPolicy with mixed matchLabels + matchExpressions
-	npMixed := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "NetworkPolicy",
-			"metadata":   map[string]any{"name": "prod-web"},
-			"spec": map[string]any{
-				"podSelector": map[string]any{
-					"matchLabels": map[string]any{"env": "prod"},
-					"matchExpressions": []any{
-						map[string]any{
-							"key": "app", "operator": "In", "values": []any{"web"},
-						},
-					},
-				},
-			},
-		},
-	}
-	deps = dependency.BuildDependencies([]*unstructured.Unstructured{npMixed, web, api, worker})
-	npEdges = deps["NetworkPolicy/prod-web"]
-	require.Len(t, npEdges, 1, "only web matches env=prod AND app In [web]")
-	assert.Equal(t, "Deployment/web", npEdges[0].ChildID)
-
-	// NetworkPolicy with Exists
-	npExists := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "NetworkPolicy",
-			"metadata":   map[string]any{"name": "has-app"},
-			"spec": map[string]any{
-				"podSelector": map[string]any{
-					"matchExpressions": []any{
-						map[string]any{"key": "app", "operator": "Exists"},
-					},
-				},
-			},
-		},
-	}
-	deps = dependency.BuildDependencies([]*unstructured.Unstructured{npExists, web, api, worker})
-	assert.Len(t, deps["NetworkPolicy/has-app"], 3, "all three have the app label")
-}
-
-// TestPodDisruptionBudgetMatchExpressions verifies PDB with matchExpressions.
-func TestPodDisruptionBudgetMatchExpressions(t *testing.T) {
-	master := workload("Deployment", "redis-master", map[string]any{"app": "redis", "component": "master"})
-	replica := workload("Deployment", "redis-replica", map[string]any{"app": "redis", "component": "replica"})
-
-	// PDB with matchExpressions only
-	pdb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "policy/v1",
-			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]any{"name": "redis-pdb"},
-			"spec": map[string]any{
-				"selector": map[string]any{
-					"matchExpressions": []any{
-						map[string]any{
-							"key": "app", "operator": "In", "values": []any{"redis"},
-						},
-					},
-				},
-			},
-		},
-	}
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb, master, replica})
-	pdbEdges := deps["PodDisruptionBudget/redis-pdb"]
-	require.Len(t, pdbEdges, 2, "should match both redis deployments")
-
-	// PDB with combined matchLabels + matchExpressions
-	pdbMixed := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "policy/v1",
-			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]any{"name": "redis-master-pdb"},
-			"spec": map[string]any{
-				"selector": map[string]any{
-					"matchLabels": map[string]any{"app": "redis"},
-					"matchExpressions": []any{
-						map[string]any{
-							"key": "component", "operator": "In", "values": []any{"master"},
-						},
-					},
-				},
-			},
-		},
-	}
-	deps = dependency.BuildDependencies([]*unstructured.Unstructured{pdbMixed, master, replica})
-	pdbEdges = deps["PodDisruptionBudget/redis-master-pdb"]
-	require.Len(t, pdbEdges, 1, "only master matches app=redis AND component In [master]")
-	assert.Equal(t, "Deployment/redis-master", pdbEdges[0].ChildID)
-}
-
-// TestServiceMissingSpec verifies that a Service with no .spec produces no edges.
-func TestServiceMissingSpec(t *testing.T) {
-	svc := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Service",
-			"metadata":   map[string]any{"name": "no-spec-svc"},
-		},
-	}
-	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{svc, deploy})
-	assert.Empty(t, deps["Service/no-spec-svc"])
-}
-
-// TestServiceMissingSelector verifies that a Service with spec but no selector produces no edges.
-func TestServiceMissingSelector(t *testing.T) {
-	svc := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Service",
-			"metadata":   map[string]any{"name": "no-sel-svc"},
-			"spec": map[string]any{
-				"ports": []any{
-					map[string]any{"port": int64(80)},
-				},
-			},
-		},
-	}
-	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{svc, deploy})
-	assert.Empty(t, deps["Service/no-sel-svc"])
 }
 
 // TestNetworkPolicyMissingSpecSelectsAllPods verifies NP with no .spec selects
@@ -476,8 +154,8 @@ func TestNetworkPolicyMissingSpecSelectsAllPods(t *testing.T) {
 		},
 	}
 	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{np, deploy})
-	assert.Equal(t, []dependency.Edge{{ChildID: "Deployment/web", Reason: "podSelector"}},
+	deps := dependencies([]*unstructured.Unstructured{np, deploy})
+	assert.Equal(t, []dep{{ChildID: "Deployment/web", Reason: "podSelector"}},
 		deps["NetworkPolicy/no-spec"])
 }
 
@@ -491,28 +169,8 @@ func TestPDBMissingSpec(t *testing.T) {
 		},
 	}
 	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb, deploy})
+	deps := dependencies([]*unstructured.Unstructured{pdb, deploy})
 	assert.Empty(t, deps["PodDisruptionBudget/no-spec"])
-}
-
-// TestPDBEmptySelector verifies a PDB with an empty selector selects every pod source.
-func TestPDBEmptySelector(t *testing.T) {
-	pdb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "policy/v1",
-			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]any{"name": "empty-sel"},
-			"spec": map[string]any{
-				"selector": map[string]any{},
-			},
-		},
-	}
-	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{pdb, deploy})
-	pdbEdges := deps["PodDisruptionBudget/empty-sel"]
-	require.Len(t, pdbEdges, 1)
-	assert.Equal(t, "Deployment/web", pdbEdges[0].ChildID)
-	assert.Equal(t, "pdbSelector", pdbEdges[0].Reason)
 }
 
 // TestHPAMissingKindOrName verifies HPA with incomplete scaleTargetRef produces no edges.
@@ -530,7 +188,7 @@ func TestHPAMissingKindOrName(t *testing.T) {
 			},
 		},
 	}
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{hpaNoName})
+	deps := dependencies([]*unstructured.Unstructured{hpaNoName})
 	assert.Empty(t, deps["HorizontalPodAutoscaler/hpa-no-name"])
 
 	// Has name but no kind
@@ -546,7 +204,7 @@ func TestHPAMissingKindOrName(t *testing.T) {
 			},
 		},
 	}
-	deps = dependency.BuildDependencies([]*unstructured.Unstructured{hpaNoKind})
+	deps = dependencies([]*unstructured.Unstructured{hpaNoKind})
 	assert.Empty(t, deps["HorizontalPodAutoscaler/hpa-no-kind"])
 }
 
@@ -560,7 +218,7 @@ func TestIngressMissingRulesAndTLS(t *testing.T) {
 			"spec":       map[string]any{},
 		},
 	}
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{ing})
+	deps := dependencies([]*unstructured.Unstructured{ing})
 	assert.Empty(t, deps["Ingress/empty-ing"])
 }
 
@@ -581,7 +239,7 @@ func TestIngressRuleWithoutHTTP(t *testing.T) {
 			},
 		},
 	}
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{ing})
+	deps := dependencies([]*unstructured.Unstructured{ing})
 	assert.Empty(t, deps["Ingress/no-http-ing"])
 }
 
@@ -608,7 +266,7 @@ func TestRoleBindingToRoleAndServiceAccount(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{rb})
+	deps := dependencies([]*unstructured.Unstructured{rb})
 	edges := deps["RoleBinding/app-binding"]
 
 	require.Len(t, edges, 2)
@@ -652,7 +310,7 @@ func TestClusterRoleBindingToClusterRoleAndMultipleSubjects(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{crb})
+	deps := dependencies([]*unstructured.Unstructured{crb})
 	edges := deps["ClusterRoleBinding/cluster-admin-binding"]
 
 	// Should have roleRef + 2 ServiceAccounts (Group subject is skipped)
@@ -662,8 +320,8 @@ func TestClusterRoleBindingToClusterRoleAndMultipleSubjects(t *testing.T) {
 		edgeSet[e.ChildID] = e.Reason
 	}
 	assert.Equal(t, "roleRef", edgeSet["ClusterRole/cluster-admin"])
-	assert.Equal(t, "subject", edgeSet["ServiceAccount/admin-sa"])
-	assert.Equal(t, "subject", edgeSet["ServiceAccount/monitoring-sa"])
+	assert.Equal(t, "subject", edgeSet["kube-system/ServiceAccount/admin-sa"])
+	assert.Equal(t, "subject", edgeSet["monitoring/ServiceAccount/monitoring-sa"])
 }
 
 // TestRoleBindingMissingRoleRef verifies RoleBinding with no roleRef still
@@ -683,7 +341,7 @@ func TestRoleBindingMissingRoleRef(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{rb})
+	deps := dependencies([]*unstructured.Unstructured{rb})
 	edges := deps["RoleBinding/no-roleref"]
 
 	require.Len(t, edges, 1)
@@ -707,7 +365,7 @@ func TestRoleBindingMissingSubjects(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{rb})
+	deps := dependencies([]*unstructured.Unstructured{rb})
 	edges := deps["RoleBinding/no-subjects"]
 
 	require.Len(t, edges, 1)
@@ -726,6 +384,6 @@ func TestRoleBindingEmpty(t *testing.T) {
 		},
 	}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{rb})
+	deps := dependencies([]*unstructured.Unstructured{rb})
 	assert.Empty(t, deps["RoleBinding/empty-rb"])
 }

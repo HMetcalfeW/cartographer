@@ -106,7 +106,7 @@ func TestAnalyzeCommand_PodTemplateSelectors_JSON(t *testing.T) {
 
 	var graph dependency.JSONGraph
 	require.NoError(t, json.Unmarshal(out, &graph))
-	assert.ElementsMatch(t, selectorWantEdges, graph.Edges)
+	assert.ElementsMatch(t, inDefault(selectorWantEdges), graph.Edges)
 }
 
 func TestAnalyzeCommand_PodTemplateSelectors_DOT(t *testing.T) {

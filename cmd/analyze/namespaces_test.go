@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Names differ between namespaces because node IDs are still Kind/name.
 const (
 	twoNamespacesYAML = `
 apiVersion: networking.k8s.io/v1
@@ -105,18 +104,26 @@ roleRef: {kind: ClusterRole, name: view, apiGroup: rbac.authorization.k8s.io}
 
 var (
 	twoNamespacesWantEdges = []dependency.JSONEdge{
-		{From: "NetworkPolicy/denyone", To: "Deployment/webone", Reason: "podSelector"},
-		{From: "NetworkPolicy/denytwo", To: "Deployment/webtwo", Reason: "podSelector"},
-		{From: "PodDisruptionBudget/pdbone", To: "Deployment/webone", Reason: "pdbSelector"},
-		{From: "PodDisruptionBudget/pdbtwo", To: "Deployment/webtwo", Reason: "pdbSelector"},
-		{From: "Service/svcone", To: "Deployment/webone", Reason: "selector"},
-		{From: "Service/svctwo", To: "Deployment/webtwo", Reason: "selector"},
+		{From: "one/NetworkPolicy/denyone", To: "one/Deployment/webone", Reason: "podSelector"},
+		{From: "two/NetworkPolicy/denytwo", To: "two/Deployment/webtwo", Reason: "podSelector"},
+		{From: "one/PodDisruptionBudget/pdbone", To: "one/Deployment/webone", Reason: "pdbSelector"},
+		{From: "two/PodDisruptionBudget/pdbtwo", To: "two/Deployment/webtwo", Reason: "pdbSelector"},
+		{From: "one/Service/svcone", To: "one/Deployment/webone", Reason: "selector"},
+		{From: "two/Service/svctwo", To: "two/Deployment/webtwo", Reason: "selector"},
 	}
 
 	lookalikesWantEdges = []dependency.JSONEdge{
 		{From: `ClusterRoleBinding/team "a"`, To: "ClusterRole/view", Reason: "roleRef"},
 		{From: "NetworkPolicy/deny", To: "Deployment/web", Reason: "podSelector"},
 		{From: "NetworkPolicy/deny", To: "Job/migrate", Reason: "podSelector"},
+	}
+
+	// lookalikesWantJSONEdges are the same edges by ID. The drawn names leave
+	// out the one namespace in use.
+	lookalikesWantJSONEdges = []dependency.JSONEdge{
+		{From: `ClusterRoleBinding/team "a"`, To: "ClusterRole/view", Reason: "roleRef"},
+		{From: "default/NetworkPolicy/deny", To: "default/Deployment/web", Reason: "podSelector"},
+		{From: "default/NetworkPolicy/deny", To: "default/Job/migrate", Reason: "podSelector"},
 	}
 )
 
@@ -197,7 +204,7 @@ func TestAnalyzeCommand_TwoNamespaces_SVG(t *testing.T) {
 }
 
 func TestAnalyzeCommand_Lookalikes_JSON(t *testing.T) {
-	assertJSONEdges(t, lookalikesYAML, lookalikesWantEdges)
+	assertJSONEdges(t, lookalikesYAML, lookalikesWantJSONEdges)
 }
 
 func TestAnalyzeCommand_Lookalikes_DOT(t *testing.T) {
