@@ -43,9 +43,9 @@ outside the input. To skip a target of one object, annotate that object:
 
 With --images, it also reports the images of containers and init containers
 that have no digest and either no tag or the tag "latest", because what they
-name can change. An image that an object got from its owner, such as a Job from
-its CronJob, is reported for the owner only. --exclude and --baseline apply to
-these too.
+name can change. An image that a controller gave to what it made, as a CronJob
+does to its Jobs, is reported for the controller only. --exclude and --baseline
+apply to these too.
 
 The exit code is 0 when nothing is found, 1 when something is, and 2 on an
 error.`,

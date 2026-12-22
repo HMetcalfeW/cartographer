@@ -160,6 +160,17 @@ func TestRun_ImagesOnceForEachObject(t *testing.T) {
 		unpinnedImage("shop/Deployment/web", "zed"))
 }
 
+// A folder may hold an object and the overlay that changes its image.
+func TestRun_ImagesOfAnObjectDeclaredTwice(t *testing.T) {
+	report := check.Run(build(t,
+		webDeployment(`[{image: "app:1"}]`, "[]"),
+		webDeployment("[{image: app}]", "[]"),
+		webDeployment("[{image: app}, {image: zed}]", "[]"),
+	), images)
+
+	assertFindings(t, report, unpinnedImage("shop/Deployment/web", "app"), unpinnedImage("shop/Deployment/web", "zed"))
+}
+
 func TestRun_ImagesFollowBrokenReferences(t *testing.T) {
 	// api sorts after the images of "a", so only the order of the two parts
 	// puts its reference first.
@@ -246,6 +257,27 @@ func TestRun_ImagesOfOwners(t *testing.T) {
 		assertSkips(t, report)
 	})
 
+	template := "{template: {spec: " + appSpec + "}}"
+	workload := func(kind, name, owner, spec string) string {
+		return fmt.Sprintf("apiVersion: x/v1\nkind: %s\nmetadata: {name: %s, namespace: shop, ownerReferences: [%s]}\nspec: %s\n",
+			kind, name, owner, spec)
+	}
+	for _, pair := range [][2]string{
+		{"Deployment", "ReplicaSet"}, {"DaemonSet", "Pod"}, {"Job", "Pod"}, {"ReplicaSet", "Pod"}, {"StatefulSet", "Pod"},
+	} {
+		t.Run(pair[0]+" makes "+pair[1], func(t *testing.T) {
+			spec := template
+			if pair[1] == "Pod" {
+				spec = appSpec
+			}
+			owner := fmt.Sprintf("{apiVersion: x/v1, kind: %s, name: o, uid: u}", pair[0])
+
+			report := check.Run(build(t, workload(pair[0], "o", "", template), workload(pair[1], "made", owner, spec)), images)
+
+			assertFindings(t, report, unpinnedImage("shop/"+pair[0]+"/o", "app"))
+		})
+	}
+
 	t.Run("an owner that is not in the input", func(t *testing.T) {
 		assertFindings(t, check.Run(build(t, job), images), fromJob)
 	})
@@ -271,6 +303,15 @@ func TestRun_ImagesOfOwners(t *testing.T) {
 		assertFindings(t, report)
 		assertSkips(t, report, check.Skip{Finding: fromCronJob, Why: "baselined"})
 		assert.Equal(t, 1, report.Stale)
+	})
+
+	t.Run("an owner of a kind that makes no such object", func(t *testing.T) {
+		loop := func(name, owner string) string { return owned("Pod", name, "Pod, name: "+owner, appSpec) }
+
+		report := check.Run(build(t, loop("a", "b"), loop("b", "a"), loop("c", "c")), images)
+
+		assertFindings(t, report,
+			unpinnedImage("shop/Pod/a", "app"), unpinnedImage("shop/Pod/b", "app"), unpinnedImage("shop/Pod/c", "app"))
 	})
 
 	t.Run("another link is not an owner", func(t *testing.T) {

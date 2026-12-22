@@ -219,6 +219,7 @@ func TestGraph_Object(t *testing.T) {
 	t.Run("a node declared twice", func(t *testing.T) {
 		objs, g := build(secret("")+secret("default"), dependency.Options{})
 		assert.Same(t, objs[0], g.Object(ref(g, "default/Secret/s")))
+		assertObjects(t, objs, g.Objects(ref(g, "default/Secret/s")))
 	})
 
 	t.Run("a node declared under two groups", func(t *testing.T) {
@@ -227,6 +228,7 @@ func TestGraph_Object(t *testing.T) {
 			objs, g := build(manifest, dependency.Options{})
 			require.Len(t, g.Nodes, 1)
 			assert.Same(t, objs[0], g.Object(g.Nodes[0].Ref))
+			assertObjects(t, objs, g.Objects(g.Nodes[0].Ref))
 		}
 	})
 
@@ -234,11 +236,22 @@ func TestGraph_Object(t *testing.T) {
 		_, g := build(mounting("")+object("v1", "ConfigMap", "c", ""),
 			dependency.Options{ExcludeKinds: []string{"ConfigMap"}})
 		assert.Nil(t, g.Object(ref(g, "default/Secret/s")), "undeclared")
+		assert.Empty(t, g.Objects(ref(g, "default/Secret/s")), "undeclared")
 		excluded := dependency.RefOf(parseOne(t, object("v1", "ConfigMap", "c", "")), "")
 		assert.Nil(t, g.Object(excluded), "excluded kind")
+		assert.Nil(t, g.Object(dependency.Ref{}), "the empty Ref does not stand for what is excluded")
 		assert.Nil(t, g.Object(dependency.Ref{Name: "nothing"}), "not in the graph")
 		assert.Nil(t, (&dependency.Graph{}).Object(dependency.Ref{}), "a graph that Build did not make")
 	})
+}
+
+// assertObjects asserts that got holds the very objects of want, in order.
+func assertObjects(t *testing.T, want, got []*unstructured.Unstructured) {
+	t.Helper()
+	require.Len(t, got, len(want))
+	for i := range want {
+		assert.Same(t, want[i], got[i])
+	}
 }
 
 func TestBuiltInGroup(t *testing.T) {

@@ -15,15 +15,24 @@ const (
 	reasonOwner = "ownerRef"
 )
 
+var (
+	// makers holds, for each kind that a built-in controller makes from a pod
+	// template, the kinds of that controller. No kind makes itself, not even
+	// through another, so a chain of owners always ends.
+	makers = map[string][]string{
+		"Job":        {"CronJob"},
+		"ReplicaSet": {"Deployment"},
+		"Pod":        {"DaemonSet", "Job", "ReplicaSet", "StatefulSet"},
+	}
+)
+
 // checkImages adds to report the images that have no fixed tag or digest, one
 // for each object and image, without those of copiedImages. It marks each in matched, so that its baseline
 // entry is not reported as out of date.
 func (c *checker) checkImages(g *dependency.Graph, report *Report, matched map[Finding]bool) {
 	images := make(map[dependency.Ref][]string)
 	for _, n := range g.Nodes {
-		if obj := g.Object(n.Ref); obj != nil {
-			images[n.Ref] = unpinnedImages(obj)
-		}
+		images[n.Ref] = unpinnedImages(g.Objects(n.Ref))
 	}
 	copied := c.copiedImages(g, images)
 	for _, n := range g.Nodes {
@@ -38,14 +47,14 @@ func (c *checker) checkImages(g *dependency.Graph, report *Report, matched map[F
 	}
 }
 
-// copiedImages returns what would repeat a finding of an owner. A controller
-// such as a CronJob gives its image to every object that it makes, and only the
-// controller's can be changed. An excluded owner has no finding to repeat.
+// copiedImages returns what would repeat a finding of the controller that made
+// an object: a CronJob gives its image to each of its Jobs, and only the
+// CronJob's can be changed. An excluded controller has no finding to repeat.
 func (c *checker) copiedImages(g *dependency.Graph, images map[dependency.Ref][]string) map[Finding]bool {
 	copied := make(map[Finding]bool)
 	for _, e := range g.Edges {
 		owns := slices.ContainsFunc(e.Reasons, func(r dependency.Reason) bool { return r.Name == reasonOwner })
-		if !owns || c.excluded(e.From) {
+		if !owns || !slices.Contains(makers[e.To.Kind], e.From.Kind) || c.excluded(e.From) {
 			continue
 		}
 		for _, image := range images[e.From] {
@@ -71,9 +80,19 @@ func (c *checker) imageEscape(from dependency.Ref, f Finding) string {
 	return ""
 }
 
-// unpinnedImages returns the unpinned images of obj's containers and init
-// containers, sorted and each once.
-func unpinnedImages(obj *unstructured.Unstructured) []string {
+// unpinnedImages returns the unpinned images of objs, sorted and each once.
+func unpinnedImages(objs []*unstructured.Unstructured) []string {
+	var images []string
+	for _, obj := range objs {
+		images = append(images, containerImages(obj)...)
+	}
+	images = slices.DeleteFunc(images, func(image string) bool { return !unpinned(image) })
+	slices.Sort(images)
+	return slices.Compact(images)
+}
+
+// containerImages returns the images of obj's containers and init containers.
+func containerImages(obj *unstructured.Unstructured) []string {
 	// Build has already warned about a pod spec that cannot be reached.
 	spec, _ := dependency.PodSpec(obj)
 	fields, _ := spec.(map[string]any)
@@ -83,13 +102,12 @@ func unpinnedImages(obj *unstructured.Unstructured) []string {
 		containers, _ := fields[list].([]any)
 		for _, c := range containers {
 			container, _ := c.(map[string]any)
-			if image, _ := container["image"].(string); unpinned(image) {
+			if image, ok := container["image"].(string); ok {
 				images = append(images, image)
 			}
 		}
 	}
-	slices.Sort(images)
-	return slices.Compact(images)
+	return images
 }
 
 // unpinned reports whether image has no digest and either no tag or the tag
