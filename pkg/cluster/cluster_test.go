@@ -21,9 +21,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 const testKubeconfig = `apiVersion: v1
@@ -41,6 +43,7 @@ contexts:
   context:
     cluster: test-cluster
     user: test-user
+    namespace: team-a
 - name: ctx-b
   context:
     cluster: test-cluster
@@ -145,6 +148,16 @@ func entriesAt(hook *logtest.Hook, level log.Level) []*log.Entry {
 	return out
 }
 
+// fetchObjects is Fetch for the tests that only look at the objects.
+func fetchObjects(ctx context.Context, client dynamic.Interface, opts Options) ([]*unstructured.Unstructured, error) {
+	result, err := Fetch(ctx, client, opts)
+	return result.Objects, err
+}
+
+func kind(group, name string) schema.GroupKind {
+	return schema.GroupKind{Group: group, Kind: name}
+}
+
 func writeKubeconfig(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "kubeconfig")
@@ -154,57 +167,75 @@ func writeKubeconfig(t *testing.T) string {
 }
 
 func TestSupportedResources_Table(t *testing.T) {
-	assert.Len(t, supportedResources, 20)
+	assert.Len(t, supportedResources, 24)
 
 	seen := make(map[schema.GroupVersionResource]bool)
-	var clusterScoped []string
+	clusterScoped := make(map[schema.GroupVersionResource]schema.GroupKind)
 	for _, rt := range supportedResources {
 		assert.False(t, seen[rt.gvr], "duplicate GVR %s", rt.gvr)
 		seen[rt.gvr] = true
 		assert.NotEmpty(t, rt.listKind, rt.gvr.String())
 		if rt.clusterScoped {
-			clusterScoped = append(clusterScoped, rt.gvr.Resource)
+			clusterScoped[rt.gvr] = rt.groupKind()
 		}
 	}
-	assert.ElementsMatch(t, []string{"clusterroles", "clusterrolebindings"}, clusterScoped)
+	gvr := func(group, resource string) schema.GroupVersionResource {
+		return schema.GroupVersionResource{Group: group, Version: "v1", Resource: resource}
+	}
+	const rbac = "rbac.authorization.k8s.io"
+	assert.Equal(t, map[schema.GroupVersionResource]schema.GroupKind{
+		gvr(rbac, "clusterroles"):                  kind(rbac, "ClusterRole"),
+		gvr(rbac, "clusterrolebindings"):           kind(rbac, "ClusterRoleBinding"),
+		gvr("", "persistentvolumes"):               kind("", "PersistentVolume"),
+		gvr("storage.k8s.io", "storageclasses"):    kind("storage.k8s.io", "StorageClass"),
+		gvr("networking.k8s.io", "ingressclasses"): kind("networking.k8s.io", "IngressClass"),
+		gvr("scheduling.k8s.io", "priorityclasses"): kind(
+			"scheduling.k8s.io", "PriorityClass",
+		),
+	}, clusterScoped)
 }
 
-func TestNewClient(t *testing.T) {
-	t.Run("explicit path and context", func(t *testing.T) {
-		path := writeKubeconfig(t)
-		client, err := NewClient(path, "ctx-b")
-		require.NoError(t, err)
-		assert.NotNil(t, client)
-	})
-
-	t.Run("explicit path and default context", func(t *testing.T) {
-		path := writeKubeconfig(t)
-		client, err := NewClient(path, "")
-		require.NoError(t, err)
-		assert.NotNil(t, client)
-	})
-
-	t.Run("path resolved from KUBECONFIG", func(t *testing.T) {
-		writeKubeconfig(t)
-		client, err := NewClient("", "")
-		require.NoError(t, err)
-		assert.NotNil(t, client)
-	})
+func TestConnect(t *testing.T) {
+	contexts := []struct {
+		name          string
+		explicit      bool
+		context       string
+		wantContext   string
+		wantNamespace string
+	}{
+		{name: "explicit path and context", explicit: true, context: "ctx-b", wantContext: "ctx-b"},
+		{name: "explicit path and current context", explicit: true, wantContext: "ctx-a", wantNamespace: "team-a"},
+		{name: "path resolved from KUBECONFIG", wantContext: "ctx-a", wantNamespace: "team-a"},
+		{name: "context without a path", context: "ctx-b", wantContext: "ctx-b"},
+	}
+	for _, tc := range contexts {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeKubeconfig(t)
+			if !tc.explicit {
+				path = ""
+			}
+			conn, err := Connect(path, tc.context)
+			require.NoError(t, err)
+			assert.NotNil(t, conn.Client)
+			assert.Equal(t, tc.wantContext, conn.Context)
+			assert.Equal(t, tc.wantNamespace, conn.Namespace)
+		})
+	}
 
 	t.Run("nonexistent context", func(t *testing.T) {
 		path := writeKubeconfig(t)
-		client, err := NewClient(path, "no-such-context")
+		conn, err := Connect(path, "no-such-context")
 		require.Error(t, err)
-		assert.Nil(t, client)
+		assert.Zero(t, conn)
 		assert.Contains(t, err.Error(), "failed to build kubeconfig")
 	})
 
 	t.Run("nonexistent path", func(t *testing.T) {
 		writeKubeconfig(t)
 		missing := filepath.Join(t.TempDir(), "missing")
-		client, err := NewClient(missing, "")
+		conn, err := Connect(missing, "")
 		require.Error(t, err)
-		assert.Nil(t, client)
+		assert.Zero(t, conn)
 		assert.Contains(t, err.Error(), "failed to build kubeconfig")
 	})
 
@@ -212,16 +243,127 @@ func TestNewClient(t *testing.T) {
 		writeKubeconfig(t)
 		bad := filepath.Join(t.TempDir(), "bad")
 		require.NoError(t, os.WriteFile(bad, []byte("clusters: [not: valid"), 0o600))
-		client, err := NewClient(bad, "")
+		conn, err := Connect(bad, "")
 		require.Error(t, err)
-		assert.Nil(t, client)
+		assert.Zero(t, conn)
 	})
+
+	t.Run("logs nothing from the kubeconfig", func(t *testing.T) {
+		hook := captureLogs(t, log.TraceLevel)
+		_, err := Connect(writeKubeconfig(t), "")
+		require.NoError(t, err)
+		assert.Empty(t, hook.AllEntries())
+	})
+}
+
+func TestConnect_Paths(t *testing.T) {
+	// place writes the kubeconfig at rel under dir.
+	place := func(t *testing.T, dir, rel string) {
+		t.Helper()
+		file := filepath.Join(dir, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o700))
+		require.NoError(t, os.WriteFile(file, []byte(testKubeconfig), 0o600))
+	}
+
+	tests := []struct {
+		name   string
+		path   string
+		inHome string
+		inWork string
+	}{
+		{name: "~/ is the home directory", path: "~/.config/kube", inHome: ".config/kube"},
+		{name: "a relative path is under the working directory", path: "sub/kube", inWork: "sub/kube"},
+		{name: "~user/ is taken literally", path: "~someone/kube", inWork: "~someone/kube"},
+		{name: "~ later in the path is taken literally", path: "sub/~/kube", inWork: "sub/~/kube"},
+		{name: "a leading ./ keeps ~ literal", path: "./~/kube", inWork: "~/kube"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home, work := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "absent"))
+			t.Chdir(work)
+			if tc.inHome != "" {
+				place(t, home, tc.inHome)
+			}
+			if tc.inWork != "" {
+				place(t, work, tc.inWork)
+			}
+
+			conn, err := Connect(tc.path, "")
+			require.NoError(t, err)
+			assert.Equal(t, "ctx-a", conn.Context)
+		})
+	}
+
+	t.Run("~/ does not look in the working directory", func(t *testing.T) {
+		work := t.TempDir()
+		t.Setenv("HOME", t.TempDir())
+		t.Chdir(work)
+		place(t, work, "~/kube")
+
+		_, err := Connect("~/kube", "")
+		require.ErrorContains(t, err, "failed to build kubeconfig")
+	})
+
+	for name, home := range map[string]string{"empty": "", "relative": "."} {
+		t.Run("~/ with "+name+" HOME is an error", func(t *testing.T) {
+			work := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Chdir(work)
+			place(t, work, "kube")
+
+			conn, err := Connect("~/kube", "")
+			require.ErrorContains(t, err, `failed to expand "~/kube"`)
+			assert.Zero(t, conn)
+		})
+	}
+}
+
+func TestContextInUse(t *testing.T) {
+	raw := func(current string) clientcmdapi.Config {
+		return clientcmdapi.Config{
+			CurrentContext: current,
+			Clusters: map[string]*clientcmdapi.Cluster{
+				"served":   {Server: "https://127.0.0.1:1"},
+				"unserved": {},
+			},
+			Contexts: map[string]*clientcmdapi.Context{
+				"good":     {Cluster: "served", Namespace: "prod"},
+				"empty":    {Cluster: "unserved", Namespace: "prod"},
+				"dangling": {Cluster: "gone", Namespace: "prod"},
+			},
+		}
+	}
+
+	tests := []struct {
+		name          string
+		raw           clientcmdapi.Config
+		context       string
+		wantContext   string
+		wantNamespace string
+	}{
+		{name: "current context", raw: raw("good"), wantContext: "good", wantNamespace: "prod"},
+		{name: "named context wins", raw: raw("empty"), context: "good", wantContext: "good", wantNamespace: "prod"},
+		{name: "in a cluster there is no kubeconfig", raw: clientcmdapi.Config{}},
+		{name: "no current context", raw: raw("")},
+		{name: "current context does not exist", raw: raw("gone")},
+		{name: "cluster names no server", raw: raw("empty")},
+		{name: "cluster does not exist", raw: raw("dangling")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			name, namespace := contextInUse(tc.raw, tc.context)
+			assert.Equal(t, tc.wantContext, name)
+			assert.Equal(t, tc.wantNamespace, namespace)
+		})
+	}
 }
 
 func TestBuildRESTConfig_Timeout(t *testing.T) {
 	path := writeKubeconfig(t)
 
-	config, err := buildRESTConfig(path, "")
+	config, err := buildRESTConfig(newClientConfig(path, ""))
 	require.NoError(t, err)
 	assert.Equal(t, defaultRequestTimeout, config.Timeout)
 	assert.Equal(t, 60*time.Second, defaultRequestTimeout)
@@ -230,7 +372,7 @@ func TestBuildRESTConfig_Timeout(t *testing.T) {
 func TestBuildRESTConfig_NoClientRateLimit(t *testing.T) {
 	path := writeKubeconfig(t)
 
-	config, err := buildRESTConfig(path, "")
+	config, err := buildRESTConfig(newClientConfig(path, ""))
 	require.NoError(t, err)
 	assert.Equal(t, float32(-1), config.QPS)
 }
@@ -253,14 +395,14 @@ func TestApplyDefaultTimeout(t *testing.T) {
 	}
 }
 
-func TestFetchResources_Basic(t *testing.T) {
+func TestFetch_Basic(t *testing.T) {
 	client := newFakeClient(
 		makeObj("apps/v1", "Deployment", "default", "web"),
 		makeObj("v1", "Service", "default", "web-svc"),
 		makeObj("v1", "Secret", "default", "db-creds"),
 	)
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.Len(t, result, 3)
 
@@ -270,31 +412,31 @@ func TestFetchResources_Basic(t *testing.T) {
 	assert.True(t, names["db-creds"])
 }
 
-func TestFetchResources_AllNamespaces(t *testing.T) {
+func TestFetch_AllNamespaces(t *testing.T) {
 	client := newFakeClient(
 		makeObj("apps/v1", "Deployment", "ns1", "app1"),
 		makeObj("apps/v1", "Deployment", "ns2", "app2"),
 		makeObj("v1", "Service", "ns1", "svc1"),
 	)
 
-	result, err := FetchResources(context.Background(), client, "", true)
+	result, err := fetchObjects(context.Background(), client, Options{AllNamespaces: true})
 	require.NoError(t, err)
 	assert.Len(t, result, 3)
 }
 
-func TestFetchResources_NamespaceScoped(t *testing.T) {
+func TestFetch_NamespaceScoped(t *testing.T) {
 	client := newFakeClient(
 		makeObj("apps/v1", "Deployment", "ns1", "app1"),
 		makeObj("apps/v1", "Deployment", "ns2", "app2"),
 	)
 
-	result, err := FetchResources(context.Background(), client, "ns1", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "ns1"})
 	require.NoError(t, err)
 	require.Len(t, result, 1)
 	assert.Equal(t, "app1", result[0].GetName())
 }
 
-func TestFetchResources_ClusterScopedInNamespaceMode(t *testing.T) {
+func TestFetch_ClusterScopedInNamespaceMode(t *testing.T) {
 	objs := []runtime.Object{
 		makeObj("apps/v1", "Deployment", "default", "web"),
 		makeObj("rbac.authorization.k8s.io/v1", "ClusterRole", "", "admin"),
@@ -303,13 +445,13 @@ func TestFetchResources_ClusterScopedInNamespaceMode(t *testing.T) {
 	client := newFakeClient(objs...)
 
 	// Namespace mode: no ClusterRoles, and a binding with no ServiceAccount subject is dropped.
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 	require.Len(t, result, 1)
 	assert.Equal(t, "Deployment", result[0].GetKind())
 
 	// All-namespaces: includes cluster-scoped resources.
-	resultAll, err := FetchResources(context.Background(), client, "", true)
+	resultAll, err := fetchObjects(context.Background(), client, Options{AllNamespaces: true})
 	require.NoError(t, err)
 	kinds := kindsOf(resultAll)
 	assert.True(t, kinds["Deployment"])
@@ -317,7 +459,7 @@ func TestFetchResources_ClusterScopedInNamespaceMode(t *testing.T) {
 	assert.True(t, kinds["ClusterRoleBinding"])
 }
 
-func TestFetchResources_NamespaceModeClusterRoleBindings(t *testing.T) {
+func TestFetch_NamespaceModeClusterRoleBindings(t *testing.T) {
 	const ns = "myns"
 	client := newFakeClient(
 		makeObj("apps/v1", "Deployment", ns, "web"),
@@ -340,7 +482,7 @@ func TestFetchResources_NamespaceModeClusterRoleBindings(t *testing.T) {
 	)
 
 	t.Run("namespace mode keeps only bindings granting the namespace's ServiceAccounts", func(t *testing.T) {
-		result, err := FetchResources(context.Background(), client, ns, false)
+		result, err := fetchObjects(context.Background(), client, Options{Namespace: ns})
 		require.NoError(t, err)
 
 		names := namesOf(result)
@@ -358,7 +500,7 @@ func TestFetchResources_NamespaceModeClusterRoleBindings(t *testing.T) {
 	})
 
 	t.Run("all-namespaces mode keeps every binding", func(t *testing.T) {
-		result, err := FetchResources(context.Background(), client, "", true)
+		result, err := fetchObjects(context.Background(), client, Options{AllNamespaces: true})
 		require.NoError(t, err)
 
 		crbs := 0
@@ -384,7 +526,7 @@ func hasEdge(g *dependency.Graph, from, to, reason string) bool {
 	return false
 }
 
-func TestFetchResources_NamespaceModeProducesCleanGraph(t *testing.T) {
+func TestFetch_NamespaceModeProducesCleanGraph(t *testing.T) {
 	const ns = "myns"
 	appLabels := map[string]any{"app": "web"}
 	deploy := makeObj("apps/v1", "Deployment", ns, "web")
@@ -405,7 +547,7 @@ func TestFetchResources_NamespaceModeProducesCleanGraph(t *testing.T) {
 		makeCRB("app-sa-admin", subject("ServiceAccount", ns, "app-sa")),
 	)
 
-	result, err := FetchResources(context.Background(), client, ns, false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: ns})
 	require.NoError(t, err)
 
 	for _, obj := range result {
@@ -428,16 +570,19 @@ func TestFetchResources_NamespaceModeProducesCleanGraph(t *testing.T) {
 	assert.NotContains(t, jsonOut, "system:controller:deployment-controller")
 }
 
-func TestFetchResources_NotFoundIsSkippedQuietly(t *testing.T) {
+func TestFetch_NotFoundIsSkippedQuietly(t *testing.T) {
 	hook := captureLogs(t, log.DebugLevel)
 	client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 	failList(client, "ingresses", apierrors.NewNotFound(
 		schema.GroupResource{Group: "networking.k8s.io", Resource: "ingresses"}, "",
 	))
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
-	assert.True(t, kindsOf(result)["Deployment"])
+	assert.True(t, kindsOf(result.Objects)["Deployment"])
+	assert.Empty(t, result.Skipped, "a type that is not served is not worth a warning")
+	assert.NotContains(t, result.Listed, kind("networking.k8s.io", "Ingress"))
+	assert.Len(t, result.Listed, 18)
 
 	assert.Empty(t, entriesAt(hook, log.WarnLevel), "NotFound must not warn")
 	var debugMessages []string
@@ -447,81 +592,166 @@ func TestFetchResources_NotFoundIsSkippedQuietly(t *testing.T) {
 	assert.Contains(t, debugMessages, "Resource type not served")
 }
 
-func TestFetchResources_ForbiddenWarnsAndContinues(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
-	client := newFakeClient(
-		makeObj("apps/v1", "Deployment", "default", "web"),
-		makeObj("v1", "Secret", "default", "db-creds"),
-		makeObj("v1", "Service", "default", "web-svc"),
-	)
-	failList(client, "secrets", apierrors.NewForbidden(
-		schema.GroupResource{Resource: "secrets"}, "", fmt.Errorf("forbidden"),
-	))
-
-	result, err := FetchResources(context.Background(), client, "default", false)
-	require.NoError(t, err)
-
-	kinds := kindsOf(result)
-	assert.True(t, kinds["Deployment"])
-	assert.True(t, kinds["Service"])
-	assert.False(t, kinds["Secret"])
-
-	warns := entriesAt(hook, log.WarnLevel)
-	require.Len(t, warns, 2, "one per-type warning plus the summary")
-	assert.Equal(t, "Not permitted to list resource type", warns[0].Message)
-	assert.Equal(t, "/v1, Resource=secrets", warns[0].Data["gvr"])
-	assert.Equal(t, "default", warns[0].Data["namespace"])
-	assert.Contains(t, warns[1].Message, "skipped resource types: [secrets (forbidden)]")
-}
-
-func TestFetchResources_OtherErrorSkipsTypeAndContinues(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
-	client := newFakeClient(
-		makeObj("apps/v1", "Deployment", "default", "web"),
-		makeObj("v1", "Secret", "default", "db-creds"),
-	)
-	failList(client, "horizontalpodautoscalers", serviceUnavailable())
-	failList(client, "secrets", apierrors.NewForbidden(
-		schema.GroupResource{Resource: "secrets"}, "", fmt.Errorf("forbidden"),
-	))
-
-	result, err := FetchResources(context.Background(), client, "default", false)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"Deployment": true}, kindsOf(result))
-
-	warns := entriesAt(hook, log.WarnLevel)
-	require.Len(t, warns, 3)
-	var failed *log.Entry
-	for _, w := range warns {
-		if w.Message == "Failed to list resource type" {
-			failed = w
-		}
+func TestFetch_OneTypeFailing(t *testing.T) {
+	hpa := schema.GroupResource{Group: "autoscaling", Resource: "horizontalpodautoscalers"}
+	refused := errors.New("connection refused")
+	tests := []struct {
+		name   string
+		err    error
+		reason string
+		// cause is Skipped.Err; nil for a refusal.
+		cause error
+	}{
+		{name: "forbidden", err: apierrors.NewForbidden(hpa, "", errors.New("no")), reason: "forbidden"},
+		{name: "service unavailable", err: serviceUnavailable(), reason: "503", cause: serviceUnavailable()},
+		{
+			name: "server timeout", err: apierrors.NewTimeoutError("slow", 1), reason: "504",
+			cause: apierrors.NewTimeoutError("slow", 1),
+		},
+		{
+			name: "too many requests", err: apierrors.NewTooManyRequests("slow down", 1), reason: "429",
+			cause: apierrors.NewTooManyRequests("slow down", 1),
+		},
+		{name: "connection error", err: refused, reason: "unreachable", cause: refused},
+		{
+			name:   "client timeout",
+			err:    &url.Error{Op: "Get", URL: "https://api.example.test/", Err: context.DeadlineExceeded},
+			reason: "unreachable",
+			cause:  context.DeadlineExceeded,
+		},
 	}
-	require.NotNil(t, failed)
-	assert.Equal(t, "autoscaling/v2, Resource=horizontalpodautoscalers", failed.Data["gvr"])
-	assert.Error(t, failed.Data["error"].(error))
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hook := captureLogs(t, log.InfoLevel)
+			client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
+			failList(client, hpa.Resource, tc.err)
 
-	summary := warns[len(warns)-1].Message
-	assert.Contains(t, summary, "secrets (forbidden)")
-	assert.Contains(t, summary, "horizontalpodautoscalers (503)")
+			result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]bool{"web": true}, namesOf(result.Objects))
+			assert.Equal(t, []Skipped{{
+				Kind: kind("autoscaling", "HorizontalPodAutoscaler"), Reason: tc.reason, Err: tc.cause,
+			}}, result.Skipped)
+			assert.NotContains(t, result.Listed, kind("autoscaling", "HorizontalPodAutoscaler"))
+			assert.Len(t, result.Listed, 18)
+			assert.Empty(t, entriesAt(hook, log.WarnLevel), "the caller reports skips")
+		})
+	}
 }
 
-func TestFetchResources_ShortReasonsInSummary(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
-	client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
-	failList(client, "pods", apierrors.NewTooManyRequests("slow down", 1))
+func TestFetch_SkippedErrOmitsRequestURL(t *testing.T) {
+	cause := errors.New("EOF")
+	hook := captureLogs(t, log.TraceLevel)
+	client := newFakeClient()
+	failList(client, "secrets", &url.Error{
+		Op: "Get", URL: "https://someone@api.example.test:6443/api/v1/secrets?limit=500", Err: cause,
+	})
 
-	_, err := FetchResources(context.Background(), client, "default", false)
+	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 
-	warns := entriesAt(hook, log.WarnLevel)
-	require.NotEmpty(t, warns)
-	summary := warns[len(warns)-1].Message
-	assert.Contains(t, summary, "pods (429)")
-	assert.NotContains(t, summary, "slow down")
+	require.Len(t, result.Skipped, 1)
+	assert.Equal(t, cause, result.Skipped[0].Err)
+	for _, e := range hook.AllEntries() {
+		line, err := e.String()
+		require.NoError(t, err)
+		assert.NotContains(t, line, "someone")
+	}
 }
 
-func TestFetchResources_OnlyTransportErrors(t *testing.T) {
+func TestFetch_Listed(t *testing.T) {
+	const (
+		apps = "apps"
+		rbac = "rbac.authorization.k8s.io"
+		net  = "networking.k8s.io"
+	)
+	namespaced := []schema.GroupKind{
+		kind(apps, "Deployment"), kind(apps, "DaemonSet"), kind(apps, "StatefulSet"), kind(apps, "ReplicaSet"),
+		kind("batch", "Job"), kind("batch", "CronJob"), kind("", "Pod"), kind("", "Service"),
+		kind(net, "Ingress"), kind(net, "NetworkPolicy"),
+		kind("", "ConfigMap"), kind("", "Secret"), kind("", "PersistentVolumeClaim"),
+		kind(rbac, "Role"), kind(rbac, "RoleBinding"), kind(rbac, "ClusterRoleBinding"),
+		kind("", "ServiceAccount"),
+		kind("autoscaling", "HorizontalPodAutoscaler"), kind("policy", "PodDisruptionBudget"),
+	}
+	clusterOnly := []schema.GroupKind{
+		kind("", "PersistentVolume"), kind("storage.k8s.io", "StorageClass"), kind(net, "IngressClass"),
+		kind("scheduling.k8s.io", "PriorityClass"), kind(rbac, "ClusterRole"),
+	}
+
+	t.Run("one namespace", func(t *testing.T) {
+		result, err := Fetch(context.Background(), newFakeClient(), Options{Namespace: "default"})
+		require.NoError(t, err)
+		assert.ElementsMatch(t, namespaced, result.Listed)
+		assert.Empty(t, result.Skipped)
+	})
+
+	t.Run("all namespaces", func(t *testing.T) {
+		result, err := Fetch(context.Background(), newFakeClient(), Options{AllNamespaces: true})
+		require.NoError(t, err)
+		assert.ElementsMatch(t, append(clusterOnly, namespaced...), result.Listed)
+		assert.Empty(t, result.Skipped)
+	})
+}
+
+func TestFetch_NeitherNamespaceNorAllNamespaces(t *testing.T) {
+	client := newFakeClient()
+
+	result, err := Fetch(context.Background(), client, Options{})
+	require.ErrorContains(t, err, "either a namespace or all namespaces")
+	assert.Zero(t, result)
+	assert.Empty(t, client.Actions(), "nothing is listed")
+}
+
+func TestFetch_ForbiddenSkipDoesNotCarryTheUsersName(t *testing.T) {
+	hook := captureLogs(t, log.TraceLevel)
+	client := newFakeClient()
+	failList(client, "secrets", apierrors.NewForbidden(
+		schema.GroupResource{Resource: "secrets"}, "", errors.New(`User "alice" cannot list resource "secrets"`),
+	))
+
+	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+	require.NoError(t, err)
+	assert.Equal(t, []Skipped{{Kind: kind("", "Secret"), Reason: "forbidden"}}, result.Skipped)
+	for _, e := range hook.AllEntries() {
+		line, err := e.String()
+		require.NoError(t, err)
+		assert.NotContains(t, line, "alice")
+	}
+}
+
+func TestFetch_ClusterScopedStorageAndClassTypes(t *testing.T) {
+	client := newFakeClient(
+		makeObj("v1", "PersistentVolume", "", "pv"),
+		makeObj("storage.k8s.io/v1", "StorageClass", "", "fast"),
+		makeObj("networking.k8s.io/v1", "IngressClass", "", "nginx"),
+		makeObj("scheduling.k8s.io/v1", "PriorityClass", "", "high"),
+	)
+
+	t.Run("listed with all namespaces", func(t *testing.T) {
+		result, err := Fetch(context.Background(), client, Options{AllNamespaces: true})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{"pv": true, "fast": true, "nginx": true, "high": true}, namesOf(result.Objects))
+	})
+
+	t.Run("not listed with one namespace", func(t *testing.T) {
+		result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+		require.NoError(t, err)
+		assert.Empty(t, result.Objects)
+		assert.Empty(t, result.Skipped)
+	})
+}
+
+func TestFetch_NamespaceWithAllNamespaces(t *testing.T) {
+	client := newFakeClient()
+
+	result, err := Fetch(context.Background(), client, Options{Namespace: "prod", AllNamespaces: true})
+	require.ErrorContains(t, err, "mutually exclusive")
+	assert.Zero(t, result)
+	assert.Empty(t, client.Actions(), "nothing is listed")
+}
+
+func TestFetch_OnlyTransportErrors(t *testing.T) {
 	refused := errors.New("dial tcp 127.0.0.1:6443: connect: connection refused")
 
 	tests := []struct {
@@ -576,7 +806,7 @@ func TestFetchResources_OnlyTransportErrors(t *testing.T) {
 				return true, nil, tc.err
 			})
 
-			result, err := FetchResources(context.Background(), client, "default", false)
+			result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 			require.Error(t, err)
 			assert.Nil(t, result)
 			assert.Equal(t, tc.wantMsg, err.Error())
@@ -587,30 +817,14 @@ func TestFetchResources_OnlyTransportErrors(t *testing.T) {
 	}
 }
 
-func TestFetchResources_WarningOmitsRequestURL(t *testing.T) {
-	cause := errors.New("EOF")
-	hook := captureLogs(t, log.InfoLevel)
-	client := newFakeClient()
-	failList(client, "secrets", &url.Error{
-		Op: "Get", URL: "https://someone@api.example.test:6443/api/v1/secrets?limit=500", Err: cause,
-	})
-
-	_, err := FetchResources(context.Background(), client, "default", false)
-	require.NoError(t, err)
-
-	warns := entriesAt(hook, log.WarnLevel)
-	require.Len(t, warns, 2)
-	assert.Equal(t, cause, warns[0].Data["error"])
-}
-
-func TestFetchResources_AllTypesFailing(t *testing.T) {
+func TestFetch_AllTypesFailing(t *testing.T) {
 	cause := apierrors.NewServiceUnavailable("api server down")
 
 	t.Run("no successful list returns one short error naming the count and first cause", func(t *testing.T) {
 		client := newFakeClient()
 		failList(client, "*", cause)
 
-		result, err := FetchResources(context.Background(), client, "default", false)
+		result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 		require.Error(t, err)
 		assert.Nil(t, result)
 		assert.ErrorIs(t, err, cause)
@@ -620,12 +834,21 @@ func TestFetchResources_AllTypesFailing(t *testing.T) {
 		assert.NotContains(t, err.Error(), "daemonsets", "only the first cause is reported")
 	})
 
+	t.Run("all namespaces", func(t *testing.T) {
+		client := newFakeClient()
+		failList(client, "*", cause)
+
+		result, err := Fetch(context.Background(), client, Options{AllNamespaces: true})
+		require.ErrorContains(t, err, "failed to list any resource type (24 failed)")
+		assert.Zero(t, result)
+	})
+
 	t.Run("a NotFound among the failures does not rescue the run", func(t *testing.T) {
 		client := newFakeClient()
 		failList(client, "*", cause)
 		failList(client, "ingresses", apierrors.NewNotFound(schema.GroupResource{Resource: "ingresses"}, ""))
 
-		result, err := FetchResources(context.Background(), client, "default", false)
+		result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 		require.Error(t, err)
 		assert.Nil(t, result)
 		assert.Contains(t, err.Error(), "(18 failed)")
@@ -635,42 +858,45 @@ func TestFetchResources_AllTypesFailing(t *testing.T) {
 		client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 		failList(client, "secrets", cause)
 
-		result, err := FetchResources(context.Background(), client, "default", false)
+		result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 		require.NoError(t, err)
 		assert.Len(t, result, 1)
 	})
 }
 
-func TestFetchResources_NothingServed(t *testing.T) {
+func TestFetch_NothingServed(t *testing.T) {
 	hook := captureLogs(t, log.InfoLevel)
 	client := newFakeClient()
 	failList(client, "*", apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, ""))
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
-	assert.Empty(t, result)
+	assert.Zero(t, result)
 
 	warns := entriesAt(hook, log.WarnLevel)
 	require.Len(t, warns, 1)
 	assert.Equal(t, "no supported resource types are served by this cluster", warns[0].Message)
 }
 
-func TestFetchResources_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
+func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
 	forbidden := apierrors.NewForbidden(
 		schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"}, "",
 		fmt.Errorf("forbidden"),
 	)
+	bindings := kind("rbac.authorization.k8s.io", "ClusterRoleBinding")
 
 	t.Run("namespace mode logs at Info and is not a skipped type", func(t *testing.T) {
 		hook := captureLogs(t, log.InfoLevel)
 		client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 		failList(client, "clusterrolebindings", forbidden)
 
-		result, err := FetchResources(context.Background(), client, "default", false)
+		result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 		require.NoError(t, err)
-		assert.True(t, kindsOf(result)["Deployment"])
+		assert.True(t, kindsOf(result.Objects)["Deployment"])
+		assert.Empty(t, result.Skipped, "expected for namespace-limited users")
+		assert.NotContains(t, result.Listed, bindings)
 
-		assert.Empty(t, entriesAt(hook, log.WarnLevel), "expected for namespace-limited users")
+		assert.Empty(t, entriesAt(hook, log.WarnLevel))
 		var infos []string
 		for _, e := range entriesAt(hook, log.InfoLevel) {
 			infos = append(infos, e.Message)
@@ -685,26 +911,23 @@ func TestFetchResources_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T)
 		failList(client, "*", apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, ""))
 		failList(client, "clusterrolebindings", forbidden)
 
-		result, err := FetchResources(context.Background(), client, "default", false)
+		result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 		require.NoError(t, err)
-		assert.Empty(t, result)
+		assert.Zero(t, result)
 	})
 
-	t.Run("all-namespaces mode still warns", func(t *testing.T) {
-		hook := captureLogs(t, log.InfoLevel)
+	t.Run("all-namespaces mode reports it", func(t *testing.T) {
 		client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 		failList(client, "clusterrolebindings", forbidden)
 
-		_, err := FetchResources(context.Background(), client, "", true)
+		result, err := Fetch(context.Background(), client, Options{AllNamespaces: true})
 		require.NoError(t, err)
-
-		warns := entriesAt(hook, log.WarnLevel)
-		require.Len(t, warns, 2)
-		assert.Contains(t, warns[1].Message, "clusterrolebindings (forbidden)")
+		assert.Equal(t, []Skipped{{Kind: bindings, Reason: "forbidden"}}, result.Skipped)
+		assert.NotContains(t, result.Listed, bindings)
 	})
 }
 
-func TestFetchResources_OutcomeTable(t *testing.T) {
+func TestFetch_OutcomeTable(t *testing.T) {
 	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, "")
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "", errors.New("forbidden"))
 	transport := &url.Error{
@@ -714,19 +937,19 @@ func TestFetchResources_OutcomeTable(t *testing.T) {
 	tests := []struct {
 		name string
 		// every is the error for each type that perType does not name; nil lists it.
-		every    error
-		perType  map[string]error
-		wantErr  []string
-		wantIs   error
-		wantWarn []string
+		every       error
+		perType     map[string]error
+		wantErr     []string
+		wantIs      error
+		wantSkipped []Skipped
+		wantWarn    []string
 	}{
 		{
-			name:    "one listed type turns every failure into a warning, in table order",
+			name:    "one listed type turns every failure into a skip, in table order",
 			perType: map[string]error{"secrets": transport, "pods": serviceUnavailable(), "jobs": notFound},
-			wantWarn: []string{
-				"Failed to list resource type",
-				"Failed to list resource type",
-				"Graph is incomplete, skipped resource types: [pods (503), secrets (unreachable)]",
+			wantSkipped: []Skipped{
+				{Kind: kind("", "Pod"), Reason: "503", Err: serviceUnavailable()},
+				{Kind: kind("", "Secret"), Reason: "unreachable", Err: transport.Err},
 			},
 		},
 		{
@@ -773,12 +996,12 @@ func TestFetchResources_OutcomeTable(t *testing.T) {
 				return tc.every != nil, nil, tc.every
 			})
 
-			result, err := FetchResources(context.Background(), client, "default", false)
+			result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 			if tc.wantErr == nil {
 				require.NoError(t, err)
 			} else {
 				require.Error(t, err)
-				assert.Nil(t, result)
+				assert.Zero(t, result)
 				for _, want := range tc.wantErr {
 					assert.Contains(t, err.Error(), want)
 				}
@@ -786,6 +1009,7 @@ func TestFetchResources_OutcomeTable(t *testing.T) {
 			if tc.wantIs != nil {
 				assert.ErrorIs(t, err, tc.wantIs)
 			}
+			assert.Equal(t, tc.wantSkipped, result.Skipped)
 
 			var warns []string
 			for _, e := range entriesAt(hook, log.WarnLevel) {
@@ -796,7 +1020,7 @@ func TestFetchResources_OutcomeTable(t *testing.T) {
 	}
 }
 
-func TestFetchResources_Pagination(t *testing.T) {
+func TestFetch_Pagination(t *testing.T) {
 	client := newFakeClient()
 	var seen []metav1.ListOptions
 	client.PrependReactor("list", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
@@ -815,7 +1039,7 @@ func TestFetchResources_Pagination(t *testing.T) {
 		return true, page, nil
 	})
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 
 	names := namesOf(result)
@@ -830,7 +1054,7 @@ func TestFetchResources_Pagination(t *testing.T) {
 	assert.Equal(t, "page-2", seen[1].Continue)
 }
 
-func TestFetchResources_ExpiredContinueTokenFallsBackToFullList(t *testing.T) {
+func TestFetch_ExpiredContinueTokenFallsBackToFullList(t *testing.T) {
 	client := newFakeClient(makeObj("v1", "Service", "default", "web-svc"))
 	client.PrependReactor("list", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		opts := a.(k8stesting.ListActionImpl).ListOptions
@@ -849,7 +1073,7 @@ func TestFetchResources_ExpiredContinueTokenFallsBackToFullList(t *testing.T) {
 		return true, page, nil
 	})
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.Len(t, result, 3, "the full list replaces the pages read so far")
 	names := namesOf(result)
@@ -858,8 +1082,7 @@ func TestFetchResources_ExpiredContinueTokenFallsBackToFullList(t *testing.T) {
 	assert.True(t, names["second"])
 }
 
-func TestFetchResources_OtherErrorOnLaterPageSkipsTypeWhole(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
+func TestFetch_OtherErrorOnLaterPageSkipsTypeWhole(t *testing.T) {
 	client := newFakeClient(makeObj("v1", "Service", "default", "web-svc"))
 	client.PrependReactor("list", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		if a.(k8stesting.ListActionImpl).ListOptions.Continue != "" {
@@ -873,21 +1096,20 @@ func TestFetchResources_OtherErrorOnLaterPageSkipsTypeWhole(t *testing.T) {
 		return true, page, nil
 	})
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"web-svc": true}, namesOf(result))
-
-	warns := entriesAt(hook, log.WarnLevel)
-	require.Len(t, warns, 2)
-	assert.Contains(t, warns[1].Message, "deployments (503)")
+	assert.Equal(t, map[string]bool{"web-svc": true}, namesOf(result.Objects))
+	assert.Equal(t,
+		[]Skipped{{Kind: kind("apps", "Deployment"), Reason: "503", Err: serviceUnavailable()}}, result.Skipped)
+	assert.NotContains(t, result.Listed, kind("apps", "Deployment"), "a type read in part is not listed")
 }
 
-func TestFetchResources_ContextCancellation(t *testing.T) {
+func TestFetch_ContextCancellation(t *testing.T) {
 	t.Run("cancelled before start", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		result, err := FetchResources(ctx, newFakeClient(), "default", false)
+		result, err := fetchObjects(ctx, newFakeClient(), Options{Namespace: "default"})
 		require.Error(t, err)
 		assert.Nil(t, result)
 		assert.ErrorIs(t, err, context.Canceled)
@@ -908,7 +1130,7 @@ func TestFetchResources_ContextCancellation(t *testing.T) {
 			return false, nil, nil
 		})
 
-		result, err := FetchResources(ctx, client, "default", false)
+		result, err := fetchObjects(ctx, client, Options{Namespace: "default"})
 		require.Error(t, err)
 		assert.Nil(t, result)
 		assert.ErrorIs(t, err, context.Canceled)
@@ -918,18 +1140,18 @@ func TestFetchResources_ContextCancellation(t *testing.T) {
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		t.Cleanup(cancel)
 
-		_, err := FetchResources(ctx, newFakeClient(), "default", false)
+		_, err := fetchObjects(ctx, newFakeClient(), Options{Namespace: "default"})
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
 
-func TestFetchResources_EmptyCluster(t *testing.T) {
-	result, err := FetchResources(context.Background(), newFakeClient(), "default", false)
+func TestFetch_EmptyCluster(t *testing.T) {
+	result, err := fetchObjects(context.Background(), newFakeClient(), Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.Empty(t, result)
 }
 
-func TestFetchResources_ListScopes(t *testing.T) {
+func TestFetch_ListScopes(t *testing.T) {
 	client := newFakeClient()
 	var seen []k8stesting.Action
 	client.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
@@ -937,7 +1159,7 @@ func TestFetchResources_ListScopes(t *testing.T) {
 		return false, nil, nil
 	})
 
-	_, err := FetchResources(context.Background(), client, "ns1", false)
+	_, err := fetchObjects(context.Background(), client, Options{Namespace: "ns1"})
 	require.NoError(t, err)
 	require.Len(t, seen, 19, "20 types minus ClusterRoles in namespace mode")
 
@@ -950,7 +1172,7 @@ func TestFetchResources_ListScopes(t *testing.T) {
 	}
 }
 
-func TestFetchResources_WithBuildDependencies(t *testing.T) {
+func TestFetch_WithBuildDependencies(t *testing.T) {
 	deploy := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "apps/v1",
@@ -1011,7 +1233,7 @@ func TestFetchResources_WithBuildDependencies(t *testing.T) {
 
 	client := newFakeClient(deploy, secret, svc)
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.Len(t, result, 3)
 

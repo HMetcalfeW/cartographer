@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/HMetcalfeW/cartographer/pkg/cluster"
@@ -16,6 +19,8 @@ import (
 
 const (
 	defaultNamespace = "default"
+	// reasonForbidden is the cluster.Skipped reason for a refused list.
+	reasonForbidden = "forbidden"
 )
 
 func newAnalyzeCmd(global *globalOptions) *cobra.Command {
@@ -93,14 +98,13 @@ func runAnalyze(cmd *cobra.Command, configFile string) error {
 
 	switch {
 	case clusterMode:
-		client, err := cluster.NewClient(cfg.Cluster.Kubeconfig, cfg.Cluster.Context)
-		if err != nil {
-			return fmt.Errorf("failed to create cluster client: %w", err)
+		opts := cluster.Options{Namespace: namespace}
+		if allNamespaces {
+			opts = cluster.Options{AllNamespaces: true}
 		}
-
-		objs, err = cluster.FetchResources(cmd.Context(), client, namespace, allNamespaces)
+		objs, err = readCluster(cmd.Context(), cfg.Cluster, opts)
 		if err != nil {
-			return fmt.Errorf("failed to fetch cluster resources: %w", err)
+			return err
 		}
 
 	default:
@@ -135,6 +139,46 @@ func runAnalyze(cmd *cobra.Command, configFile string) error {
 	}
 
 	return writeOutput(cmd, g, outputFormat, outputFile)
+}
+
+// readCluster returns the objects of the configured cluster and warns about the
+// types that could not be listed.
+func readCluster(ctx context.Context, cfg clusterConfig, opts cluster.Options) ([]*unstructured.Unstructured, error) {
+	conn, err := cluster.Connect(cfg.Kubeconfig, cfg.Context)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create cluster client: %w", err)
+	}
+
+	result, err := cluster.Fetch(ctx, conn.Client, opts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch cluster resources: %w", err)
+	}
+	warnSkipped(result.Skipped, opts.Namespace)
+	return result.Objects, nil
+}
+
+// warnSkipped tells the user which resource types the graph lacks. namespace is
+// the one that was read, or "" for all of them.
+func warnSkipped(skipped []cluster.Skipped, namespace string) {
+	if len(skipped) == 0 {
+		return
+	}
+
+	summary := make([]string, len(skipped))
+	for i, s := range skipped {
+		// The guess gives the resource name of every kind that is listed.
+		plural, _ := meta.UnsafeGuessKindToResource(s.Kind.WithVersion(""))
+		summary[i] = fmt.Sprintf("%s (%s)", plural.Resource, s.Reason)
+
+		logger := log.WithFields(log.Fields{"func": "warnSkipped", "resource": plural.GroupResource().String()})
+		if s.Reason == reasonForbidden {
+			logger.WithField("namespace", namespace).Warn("Not permitted to list resource type")
+			continue
+		}
+		logger.WithField("error", s.Err).Warn("Failed to list resource type")
+	}
+	log.WithFields(log.Fields{"func": "warnSkipped", "skipped": len(summary)}).
+		Warnf("Graph is incomplete, skipped resource types: [%s]", strings.Join(summary, ", "))
 }
 
 // excludeObjects applies the configured exclusions to the namespace that each
