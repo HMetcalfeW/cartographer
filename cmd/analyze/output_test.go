@@ -149,7 +149,7 @@ func TestAnalyzeCommand_SimilarNames_JSON(t *testing.T) {
 	for _, n := range graph.Nodes {
 		ids = append(ids, n.ID)
 	}
-	assert.Equal(t, []string{"Deployment/web", "Secret/my-app", "Secret/my.app"}, ids)
+	assert.Equal(t, []string{"default/Deployment/web", "default/Secret/my-app", "default/Secret/my.app"}, ids)
 	assert.Len(t, graph.Edges, 2)
 }
 

@@ -10,21 +10,21 @@ import (
 
 // TestGenerateDOT ensures the DOT output includes reason labels.
 func TestGenerateDOT(t *testing.T) {
-	deps := map[string][]dependency.Edge{
+	deps := map[string][]dep{
 		"Deployment/my-deploy": {
-			{ChildID: "Secret/my-secret", Reason: "secretRef"},
-			{ChildID: "ServiceAccount/my-sa", Reason: "serviceAccountName"},
+			{ChildID: "Secret/my-secret", Reason: "volume"},
+			{ChildID: "ServiceAccount/my-sa", Reason: "serviceAccount"},
 		},
 	}
-	dot := dependency.GenerateDOT(deps)
+	dot := dependency.GenerateDOT(graphOf(deps))
 	t.Log(dot)
-	assert.Contains(t, dot, "[label=\"secretRef\"]")
-	assert.Contains(t, dot, "[label=\"serviceAccountName\"]")
+	assert.Contains(t, dot, "[label=\"volume\"]")
+	assert.Contains(t, dot, "[label=\"serviceAccount\"]")
 }
 
 // TestGenerateDOT_EmptyDeps verifies DOT output for an empty dependency map.
 func TestGenerateDOT_EmptyDeps(t *testing.T) {
-	dot := dependency.GenerateDOT(map[string][]dependency.Edge{})
+	dot := dependency.GenerateDOT(graphOf(map[string][]dep{}))
 	assert.Contains(t, dot, "digraph G {")
 	assert.Contains(t, dot, "}")
 	// No edges should be present
@@ -34,22 +34,22 @@ func TestGenerateDOT_EmptyDeps(t *testing.T) {
 // TestGenerateDOT_OrphansOmitted verifies that resources with no edges
 // are not emitted in the DOT output.
 func TestGenerateDOT_OrphansOmitted(t *testing.T) {
-	deps := map[string][]dependency.Edge{
+	deps := map[string][]dep{
 		"ConfigMap/standalone": {},
 		"Deployment/web": {
-			{ChildID: "Secret/db-pass", Reason: "secretRef"},
+			{ChildID: "Secret/db-pass", Reason: "volume"},
 		},
 	}
-	dot := dependency.GenerateDOT(deps)
+	dot := dependency.GenerateDOT(graphOf(deps))
 	assert.Contains(t, dot, `"Deployment/web" -> "Secret/db-pass"`)
 	assert.NotContains(t, dot, "ConfigMap/standalone")
 }
 
 // TestGenerateDOT_ColorCoded verifies nodes are color-coded by category.
 func TestGenerateDOT_ColorCoded(t *testing.T) {
-	deps := map[string][]dependency.Edge{
+	deps := map[string][]dep{
 		"Deployment/web": {
-			{ChildID: "Secret/db-creds", Reason: "secretRef"},
+			{ChildID: "Secret/db-creds", Reason: "volume"},
 		},
 		"Service/frontend": {
 			{ChildID: "Deployment/web", Reason: "selector"},
@@ -58,7 +58,7 @@ func TestGenerateDOT_ColorCoded(t *testing.T) {
 			{ChildID: "Role/reader", Reason: "roleRef"},
 		},
 	}
-	dot := dependency.GenerateDOT(deps)
+	dot := dependency.GenerateDOT(graphOf(deps))
 
 	// Nodes should have fillcolor attributes
 	assert.Contains(t, dot, `"Deployment/web" [fillcolor=`)
@@ -71,7 +71,7 @@ func TestGenerateDOT_ColorCoded(t *testing.T) {
 	assert.NotContains(t, dot, "subgraph cluster_workloads")
 
 	// Edges still present
-	assert.Contains(t, dot, `"Deployment/web" -> "Secret/db-creds" [label="secretRef"]`)
+	assert.Contains(t, dot, `"Deployment/web" -> "Secret/db-creds" [label="volume"]`)
 	assert.Contains(t, dot, `"Service/frontend" -> "Deployment/web" [label="selector"]`)
 	assert.Contains(t, dot, `"RoleBinding/bind" -> "Role/reader" [label="roleRef"]`)
 }
@@ -85,7 +85,7 @@ const (
 		"  \"Secret/db-pass\" [fillcolor=\"#FFF2CC\"];\n" +
 		"  \"Service/web\" [fillcolor=\"#E2EFDA\"];\n" +
 		"\n" +
-		"  \"Deployment/web\" -> \"Secret/db-pass\" [label=\"secretRef\"];\n" +
+		"  \"Deployment/web\" -> \"Secret/db-pass\" [label=\"volume\"];\n" +
 		"  \"Service/web\" -> \"Deployment/web\" [label=\"selector\"];\n" +
 		"\n" +
 		"  \"legend\" [shape=plaintext, style=\"\", label=<\n" +
@@ -101,26 +101,26 @@ const (
 )
 
 // smallGraphDeps contains one orphan, which must not appear in any format.
-func smallGraphDeps() map[string][]dependency.Edge {
-	return map[string][]dependency.Edge{
+func smallGraphDeps() map[string][]dep {
+	return map[string][]dep{
 		"ConfigMap/orphan": {},
 		"Service/web":      {{ChildID: "Deployment/web", Reason: "selector"}},
-		"Deployment/web":   {{ChildID: "Secret/db-pass", Reason: "secretRef"}},
+		"Deployment/web":   {{ChildID: "Secret/db-pass", Reason: "volume"}},
 	}
 }
 
 // TestGenerateDOT_ExactOutput pins the full DOT output, including the legend
 // node's explicit empty style so its cells are not filled grey.
 func TestGenerateDOT_ExactOutput(t *testing.T) {
-	assert.Equal(t, smallGraphDOT, dependency.GenerateDOT(smallGraphDeps()))
+	assert.Equal(t, smallGraphDOT, dependency.GenerateDOT(graphOf(smallGraphDeps())))
 }
 
 // TestGenerateDOT_LegendOnlyActiveCategories verifies the legend lists only
 // categories present in the graph.
 func TestGenerateDOT_LegendOnlyActiveCategories(t *testing.T) {
-	dot := dependency.GenerateDOT(map[string][]dependency.Edge{
+	dot := dependency.GenerateDOT(graphOf(map[string][]dep{
 		"Service/web": {{ChildID: "Deployment/web", Reason: "selector"}},
-	})
+	}))
 	assert.Contains(t, dot, "<TD>Workloads</TD>")
 	assert.Contains(t, dot, "<TD>Networking</TD>")
 	assert.NotContains(t, dot, "<TD>RBAC</TD>")
@@ -130,16 +130,16 @@ func TestGenerateDOT_LegendOnlyActiveCategories(t *testing.T) {
 // TestGenerateDOT_DeterministicOrder verifies output is byte-identical across runs.
 func TestGenerateDOT_DeterministicOrder(t *testing.T) {
 	deps := smallGraphDeps()
-	first := dependency.GenerateDOT(deps)
+	first := dependency.GenerateDOT(graphOf(deps))
 	for i := range 20 {
-		require.Equal(t, first, dependency.GenerateDOT(deps), "run %d differs", i)
+		require.Equal(t, first, dependency.GenerateDOT(graphOf(deps)), "run %d differs", i)
 	}
 }
 
 func TestGenerateDOT_EscapesQuotesAndBackslashes(t *testing.T) {
-	dot := dependency.GenerateDOT(map[string][]dependency.Edge{
+	dot := dependency.GenerateDOT(graphOf(map[string][]dep{
 		`ClusterRoleBinding/team "a"`: {{ChildID: `ClusterRole/back\slash`, Reason: "roleRef"}},
-	})
+	}))
 
 	assert.Contains(t, dot, `"ClusterRoleBinding/team \"a\"" [fillcolor=`)
 	assert.Contains(t, dot, `"ClusterRole/back\\slash" [fillcolor=`)

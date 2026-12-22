@@ -1,0 +1,414 @@
+package dependency_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+)
+
+// object writes a manifest document with an optional namespace. rest holds the
+// lines after metadata.
+func object(apiVersion, kind, name, namespace string, rest ...string) string {
+	meta := "name: " + name
+	if namespace != "" {
+		meta += ", namespace: " + namespace
+	}
+	doc := fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata: {%s}\n", apiVersion, kind, meta)
+	return doc + strings.Join(rest, "\n") + "\n---\n"
+}
+
+func deployment(namespace string, podSpec ...string) string {
+	spec := "{}"
+	if len(podSpec) > 0 {
+		spec = podSpec[0]
+	}
+	return object("apps/v1", "Deployment", "web", namespace,
+		"spec: {template: {metadata: {labels: {app: web}}, spec: "+spec+"}}")
+}
+
+// mounting is a Deployment "web" that mounts the Secret "s".
+func mounting(namespace string) string {
+	return deployment(namespace, "{volumes: [{secret: {secretName: s}}]}")
+}
+
+func secret(namespace string) string { return object("v1", "Secret", "s", namespace) }
+
+func serviceAccount(namespace string) string {
+	return object("v1", "ServiceAccount", "bot", namespace)
+}
+
+// binding is a RoleBinding "rb" of the ClusterRole "view" to the subject "bot".
+func binding(namespace, subjectNamespace string) string {
+	subject := "{kind: ServiceAccount, name: bot}"
+	if subjectNamespace != "" {
+		subject = "{kind: ServiceAccount, name: bot, namespace: " + subjectNamespace + "}"
+	}
+	return object("rbac.authorization.k8s.io/v1", "RoleBinding", "rb", namespace,
+		"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}",
+		"subjects: ["+subject+"]")
+}
+
+type resolveCase struct {
+	name     string
+	manifest string
+	want     []string // every edge
+	phantom  []string // every undeclared node
+}
+
+func runResolveCases(t *testing.T, tests []resolveCase) {
+	t.Helper()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{})
+			assert.Equal(t, tt.want, edgeList(g))
+			assert.Equal(t, tt.phantom, nodeIDs(g, false))
+		})
+	}
+}
+
+func secretEdge(from, to string) []string {
+	return []string{from + "/Deployment/web -volume-> " + to + "/Secret/s"}
+}
+
+// Step 1: the declared target in the reference's namespace.
+func TestBuild_Resolve_DeclaredInNamespace(t *testing.T) {
+	runResolveCases(t, []resolveCase{
+		{
+			name:     "explicit namespaces",
+			manifest: mounting("prod") + secret("dev") + secret("prod"),
+			want:     secretEdge("prod", "prod"),
+		},
+		{
+			name:     "the exact namespace beats an unwritten one",
+			manifest: mounting("prod") + secret("prod") + secret(""),
+			want:     secretEdge("prod", "prod"),
+		},
+		{
+			name:     "both omitted",
+			manifest: mounting("") + secret(""),
+			want:     secretEdge("default", "default"),
+		},
+		{
+			name:     "omitted source and explicit default",
+			manifest: mounting("") + secret("default") + secret("dev"),
+			want:     secretEdge("default", "default"),
+		},
+	})
+}
+
+// Step 2: the only declared object whose namespace, or the reference's, was
+// omitted.
+func TestBuild_Resolve_OmittedNamespace(t *testing.T) {
+	runResolveCases(t, []resolveCase{
+		{
+			name:     "reference omitted, target in prod",
+			manifest: mounting("") + secret("prod"),
+			want:     secretEdge("default", "prod"),
+		},
+		{
+			name:     "reference in prod, target omitted",
+			manifest: mounting("prod") + secret(""),
+			want:     secretEdge("prod", "default"),
+		},
+		{
+			name:     "a target declared twice without a namespace is still unwritten",
+			manifest: mounting("prod") + secret("") + secret(""),
+			want:     secretEdge("prod", "default"),
+		},
+		{
+			name:     "an explicit other namespace does not make it ambiguous",
+			manifest: mounting("prod") + secret("dev") + secret(""),
+			want:     secretEdge("prod", "default"),
+		},
+		{
+			name:     "an explicit other namespace is not a candidate",
+			manifest: mounting("prod") + secret("dev"),
+			want:     secretEdge("prod", "prod"),
+			phantom:  []string{"prod/Secret/s"},
+		},
+		{
+			name:     "two candidates",
+			manifest: mounting("") + secret("dev") + secret("prod"),
+			want:     secretEdge("default", "default"),
+			phantom:  []string{"default/Secret/s"},
+		},
+		{
+			name:     "a written namespace on one declaration counts as written",
+			manifest: mounting("prod") + secret("") + secret("default"),
+			want:     secretEdge("prod", "prod"),
+			phantom:  []string{"prod/Secret/s"},
+		},
+		{
+			name: "a pod spec needs the core group",
+			manifest: mounting("") + object("example.com/v1", "Secret", "s", "") +
+				object("example.com/v1", "Secret", "s", "prod"),
+			want:    secretEdge("default", "default"),
+			phantom: []string{"default/Secret/s"},
+		},
+	})
+}
+
+// Step 3: an undeclared node in the reference's namespace.
+func TestBuild_Resolve_Undeclared(t *testing.T) {
+	runResolveCases(t, []resolveCase{
+		{
+			name:     "source namespace",
+			manifest: mounting("prod"),
+			want:     secretEdge("prod", "prod"),
+			phantom:  []string{"prod/Secret/s"},
+		},
+		{
+			name:     "no namespace anywhere",
+			manifest: mounting(""),
+			want:     secretEdge("default", "default"),
+			phantom:  []string{"default/Secret/s"},
+		},
+	})
+}
+
+func TestBuild_Resolve_ChartWithPartNamespaces(t *testing.T) {
+	g := buildYAML(t, object("v1", "Service", "web", "", "spec: {selector: {app: web}}")+
+		object("networking.k8s.io/v1", "Ingress", "web", "",
+			"spec: {tls: [{secretName: s}], rules: [{http: {paths: [{backend: {service: {name: web}}}]}}]}")+
+		deployment("prod")+secret("prod"), dependency.Options{})
+
+	assert.Equal(t, []string{
+		"default/Ingress/web -ingressBackend-> default/Service/web",
+		"default/Ingress/web -tlsSecret-> prod/Secret/s",
+		"default/Service/web -selector-> prod/Deployment/web",
+	}, edgeList(g))
+	assert.Empty(t, nodeIDs(g, false))
+}
+
+func TestBuild_Resolve_ClusterScoped(t *testing.T) {
+	clusterRole := object("rbac.authorization.k8s.io/v1", "ClusterRole", "view", "ignored")
+
+	runResolveCases(t, []resolveCase{
+		{
+			name:     "an undeclared ClusterRole has no namespace",
+			manifest: binding("prod", "") + serviceAccount("prod"),
+			want: []string{
+				"prod/RoleBinding/rb -roleRef-> ClusterRole/view",
+				"prod/RoleBinding/rb -subject-> prod/ServiceAccount/bot",
+			},
+			phantom: []string{"ClusterRole/view"},
+		},
+		{
+			name:     "a written namespace is dropped",
+			manifest: binding("prod", "") + serviceAccount("prod") + clusterRole,
+			want: []string{
+				"prod/RoleBinding/rb -roleRef-> ClusterRole/view",
+				"prod/RoleBinding/rb -subject-> prod/ServiceAccount/bot",
+			},
+		},
+		{
+			name: "a ClusterRoleBinding has no namespace to give its subject",
+			manifest: object("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "crb", "ignored",
+				"subjects: [{kind: ServiceAccount, name: bot}]") + serviceAccount("monitoring"),
+			want: []string{"ClusterRoleBinding/crb -subject-> monitoring/ServiceAccount/bot"},
+		},
+		{
+			name: "a cluster-scoped owner of a namespaced object",
+			manifest: object("v1", "Pod", "p", "prod",
+				"spec: {}") + object("v1", "ConfigMap", "c", "prod") +
+				strings.Replace(object("v1", "ConfigMap", "owned", "prod"), "namespace: prod",
+					"namespace: prod, ownerReferences: [{apiVersion: v1, kind: Node, name: n1}]", 1),
+			want:    []string{"Node/n1 -ownerRef-> prod/ConfigMap/owned"},
+			phantom: []string{"Node/n1"},
+		},
+	})
+}
+
+func TestBuild_Resolve_Subjects(t *testing.T) {
+	roleEdge := func(namespace string) string {
+		return namespace + "/RoleBinding/rb -roleRef-> ClusterRole/view"
+	}
+	subjectEdge := func(from, to string) string {
+		return from + "/RoleBinding/rb -subject-> " + to + "/ServiceAccount/bot"
+	}
+
+	runResolveCases(t, []resolveCase{
+		{
+			name:     "a subject's own namespace beats a same-named account",
+			manifest: binding("", "kube-system") + serviceAccount("monitoring"),
+			want:     []string{roleEdge("default"), subjectEdge("default", "kube-system")},
+			phantom:  []string{"ClusterRole/view", "kube-system/ServiceAccount/bot"},
+		},
+		{
+			name:     "a RoleBinding in prod names a subject in monitoring",
+			manifest: binding("prod", "monitoring") + serviceAccount("monitoring") + serviceAccount("prod"),
+			want:     []string{roleEdge("prod"), subjectEdge("prod", "monitoring")},
+			phantom:  []string{"ClusterRole/view"},
+		},
+		{
+			name:     "no namespace on binding or subject, account in prod",
+			manifest: binding("", "") + serviceAccount("prod"),
+			want:     []string{roleEdge("default"), subjectEdge("default", "prod")},
+			phantom:  []string{"ClusterRole/view"},
+		},
+		{
+			name:     "a subject in prod finds an account with no namespace",
+			manifest: binding("", "prod") + serviceAccount(""),
+			want:     []string{roleEdge("default"), subjectEdge("default", "default")},
+			phantom:  []string{"ClusterRole/view"},
+		},
+		{
+			name:     "a subject without a namespace takes the binding's",
+			manifest: binding("prod", "") + serviceAccount("prod") + serviceAccount("dev"),
+			want:     []string{roleEdge("prod"), subjectEdge("prod", "prod")},
+			phantom:  []string{"ClusterRole/view"},
+		},
+	})
+}
+
+func TestBuild_Resolve_LooseGroup(t *testing.T) {
+	hpa := func(apiVersion string) string {
+		ref := "kind: Deployment, name: web"
+		if apiVersion != "" {
+			ref += ", apiVersion: " + apiVersion
+		}
+		return object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "",
+			"spec: {scaleTargetRef: {"+ref+"}}")
+	}
+	scales := []string{"default/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/Deployment/web"}
+	widget := func(group string) string { return object(group+"/v1", "Widget", "w", "") }
+	scalesWidget := object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "",
+		"spec: {scaleTargetRef: {kind: Widget, name: w}}")
+	owned := func(apiVersion, namespace string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: " + namespace +
+			"\n  ownerReferences: [{apiVersion: " + apiVersion + ", kind: Widget, name: w}]\n---\n"
+	}
+
+	runResolveCases(t, []resolveCase{
+		{name: "HPA target without apiVersion", manifest: hpa("") + deployment("prod"), want: scales},
+		{name: "HPA target with an old group", manifest: hpa("extensions/v1beta1") + deployment("prod"), want: scales},
+		{
+			name: "the same namespace comes before an unwritten one",
+			manifest: object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "prod",
+				"spec: {scaleTargetRef: {kind: Deployment, name: web}}") +
+				deployment("prod") + deployment(""),
+			want: []string{"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/Deployment/web"},
+		},
+		{
+			name: "HPA and Deployment in prod, target with an old group",
+			manifest: object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "prod",
+				"spec: {scaleTargetRef: {apiVersion: extensions/v1beta1, kind: Deployment, name: web}}") +
+				deployment("prod"),
+			want: []string{"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/Deployment/web"},
+		},
+		{
+			// Built-in groups share an ID, so only a custom group shows that the
+			// target in the same namespace was chosen.
+			name: "HPA and custom target in prod, target with an old group",
+			manifest: object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "prod",
+				"spec: {scaleTargetRef: {apiVersion: old.example.com/v1, kind: Rollout, name: web}}") +
+				object("example.com/v1", "Rollout", "web", "prod"),
+			want: []string{"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/Rollout.example.com/web"},
+		},
+		{
+			name:     "two objects that fit",
+			manifest: scalesWidget + widget("a.example.com") + widget("b.example.com"),
+			want:     []string{"default/HorizontalPodAutoscaler/h -scaleTargetRef-> default/Widget/w"},
+			phantom:  []string{"default/Widget/w"},
+		},
+		{
+			name:     "the exact group wins",
+			manifest: owned("b.example.com/v1", "prod") + widget("a.example.com") + widget("b.example.com"),
+			want:     []string{"default/Widget.b.example.com/w -ownerRef-> prod/ConfigMap/c"},
+		},
+		{
+			name:     "an owner with a wrong group",
+			manifest: owned("old.example.com/v1", "default") + widget("a.example.com"),
+			want:     []string{"default/Widget.a.example.com/w -ownerRef-> default/ConfigMap/c"},
+		},
+		{
+			name: "a roleRef without apiGroup",
+			manifest: object("rbac.authorization.k8s.io/v1", "RoleBinding", "rb", "",
+				"roleRef: {kind: Role, name: r}") +
+				object("rbac.authorization.k8s.io/v1", "Role", "r", "prod"),
+			want: []string{"default/RoleBinding/rb -roleRef-> prod/Role/r"},
+		},
+	})
+}
+
+// A loose reference to a built-in cluster-scoped kind takes its group, so that
+// it has no namespace.
+func TestBuild_Resolve_LooseClusterScoped(t *testing.T) {
+	owned := func(owner string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: prod\n" +
+			"  ownerReferences: [{" + owner + ", name: x}]\n---\n"
+	}
+	clusterRole := object("rbac.authorization.k8s.io/v1", "ClusterRole", "x", "")
+	ownedBy := func(owner string) []string { return []string{owner + " -ownerRef-> prod/ConfigMap/c"} }
+
+	runResolveCases(t, []resolveCase{
+		{
+			name:     "no apiVersion, declared",
+			manifest: owned("kind: ClusterRole") + clusterRole,
+			want:     ownedBy("ClusterRole/x"),
+		},
+		{
+			name:     "no apiVersion, undeclared",
+			manifest: owned("kind: StorageClass"),
+			want:     ownedBy("StorageClass/x"),
+			phantom:  []string{"StorageClass/x"},
+		},
+		{
+			name:     "an outdated built-in group",
+			manifest: owned("apiVersion: extensions/v1beta1, kind: IngressClass"),
+			want:     ownedBy("IngressClass/x"),
+			phantom:  []string{"IngressClass/x"},
+		},
+		{
+			name:     "a custom group is left alone",
+			manifest: owned("apiVersion: example.com/v1, kind: ClusterRole") + clusterRole,
+			want:     ownedBy("prod/ClusterRole.example.com/x"),
+			phantom:  []string{"prod/ClusterRole.example.com/x"},
+		},
+	})
+}
+
+func TestBuild_Resolve_LooseLimits(t *testing.T) {
+	ownedWidget := func(group, ownerGroup string) string {
+		return "apiVersion: " + group + "/v1\nkind: Widget\nmetadata:\n  name: w\n  namespace: prod\n" +
+			"  ownerReferences: [{apiVersion: " + ownerGroup + "/v1, kind: Widget, name: w}]\n---\n"
+	}
+	dep := func(apiVersion, namespace string) string { return object(apiVersion, "Deployment", "web", namespace) }
+
+	runResolveCases(t, []resolveCase{
+		{
+			name:     "the referring object is never the target",
+			manifest: ownedWidget("a.example.com", "old.example.com"),
+			want: []string{
+				"prod/Widget.old.example.com/w -ownerRef-> prod/Widget.a.example.com/w",
+			},
+			phantom: []string{"prod/Widget.old.example.com/w"},
+		},
+		{
+			name: "the referring object does not make a match ambiguous",
+			manifest: ownedWidget("a.example.com", "old.example.com") +
+				object("b.example.com/v1", "Widget", "w", "prod"),
+			want: []string{"prod/Widget.b.example.com/w -ownerRef-> prod/Widget.a.example.com/w"},
+		},
+		{
+			name: "an ambiguous exact group does not fall back to another group",
+			manifest: object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "",
+				"spec: {scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: web}}") +
+				dep("apps/v1", "dev") + dep("apps/v1", "prod") + dep("custom.example.com/v1", "default"),
+			want:    []string{"default/HorizontalPodAutoscaler/h -scaleTargetRef-> default/Deployment/web"},
+			phantom: []string{"default/Deployment/web"},
+		},
+		{
+			name: "two matches in the namespace do not fall back to an unwritten one",
+			manifest: object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "prod",
+				"spec: {scaleTargetRef: {kind: Deployment, name: web}}") +
+				dep("apps/v1", "prod") + dep("custom.io/v1", "prod") + dep("apps/v1", ""),
+			// The reference's ID is that of the apps Deployment in prod.
+			want: []string{"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/Deployment/web"},
+		},
+	})
+}

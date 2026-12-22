@@ -1,15 +1,12 @@
 package dependency_test
 
 import (
-	"encoding/json"
-	"regexp"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -19,7 +16,7 @@ func init() {
 	log.SetLevel(log.ErrorLevel)
 }
 
-// TestBuildDependencies verifies the main BuildDependencies function end-to-end.
+// TestBuildDependencies verifies Build end-to-end.
 func TestBuildDependencies(t *testing.T) {
 	// Create a Deployment referencing a Secret, ServiceAccount, etc.
 	deployment := &unstructured.Unstructured{
@@ -205,10 +202,10 @@ func TestBuildDependencies(t *testing.T) {
 		helmRelease, secret, cm, sa, tlsSecret,
 	}
 
-	deps := dependency.BuildDependencies(objs)
+	deps := dependencies(objs)
 
 	// Confirm the HelmRelease -> Deployment
-	hrEdges := deps["HelmRelease/my-release"]
+	hrEdges := deps["HelmRelease.helm.example.com/my-release"]
 	require.Len(t, hrEdges, 1)
 	assert.Equal(t, "Deployment/my-deploy", hrEdges[0].ChildID)
 	assert.Equal(t, "ownerRef", hrEdges[0].Reason)
@@ -217,21 +214,21 @@ func TestBuildDependencies(t *testing.T) {
 	depEdges := deps["Deployment/my-deploy"]
 	require.Len(t, depEdges, 3, "expected 3 references from Deployment/my-deploy")
 
-	var secretRef, cmRef, saRef bool
+	var secretVol, cmEnv, saRef bool
 	for _, e := range depEdges {
-		if e.ChildID == "Secret/my-secret" && e.Reason == "secretRef" {
-			secretRef = true
+		if e.ChildID == "Secret/my-secret" && e.Reason == "volume" {
+			secretVol = true
 		}
-		if e.ChildID == "ConfigMap/my-cm" && e.Reason == "configMapRef" {
-			cmRef = true
+		if e.ChildID == "ConfigMap/my-cm" && e.Reason == "env" {
+			cmEnv = true
 		}
-		if e.ChildID == "ServiceAccount/my-sa" && e.Reason == "serviceAccountName" {
+		if e.ChildID == "ServiceAccount/my-sa" && e.Reason == "serviceAccount" {
 			saRef = true
 		}
 	}
-	assert.True(t, secretRef, "Expected secretRef to my-secret")
-	assert.True(t, cmRef, "Expected configMapRef to my-cm")
-	assert.True(t, saRef, "Expected serviceAccountName to my-sa")
+	assert.True(t, secretVol, "Expected volume reference to my-secret")
+	assert.True(t, cmEnv, "Expected env reference to my-cm")
+	assert.True(t, saRef, "Expected serviceAccount reference to my-sa")
 
 	// Confirm the Service -> Pod (label selector)
 	svcEdges := deps["Service/my-service"]
@@ -399,7 +396,7 @@ spec:
 	require.NoError(t, err)
 	require.Len(t, objs, 10, "expected 10 resources in manifest")
 
-	deps := dependency.BuildDependencies(objs)
+	deps := dependencies(objs)
 
 	// Deployment → Secret (volume), Secret (env secretKeyRef), ConfigMap (envFrom), ServiceAccount
 	deployEdges := deps["Deployment/web"]
@@ -407,10 +404,10 @@ spec:
 	for _, e := range deployEdges {
 		edgeSet[e.ChildID] = e.Reason
 	}
-	assert.Equal(t, "secretRef", edgeSet["Secret/tls-cert"], "Deployment should ref tls-cert volume")
-	assert.Equal(t, "secretRef", edgeSet["Secret/db-credentials"], "Deployment should ref db-credentials env")
-	assert.Equal(t, "configMapRef", edgeSet["ConfigMap/app-config"], "Deployment should ref app-config envFrom")
-	assert.Equal(t, "serviceAccountName", edgeSet["ServiceAccount/web-sa"], "Deployment should ref web-sa")
+	assert.Equal(t, "volume", edgeSet["Secret/tls-cert"], "Deployment should ref tls-cert volume")
+	assert.Equal(t, "env", edgeSet["Secret/db-credentials"], "Deployment should ref db-credentials env")
+	assert.Equal(t, "envFrom", edgeSet["ConfigMap/app-config"], "Deployment should ref app-config envFrom")
+	assert.Equal(t, "serviceAccount", edgeSet["ServiceAccount/web-sa"], "Deployment should ref web-sa")
 
 	// Service → Deployment (selector)
 	svcEdges := deps["Service/web-svc"]
@@ -446,11 +443,7 @@ spec:
 	assert.Equal(t, "Deployment/web", npEdges[0].ChildID)
 	assert.Equal(t, "podSelector", npEdges[0].Reason)
 
-	// Verify DOT output is valid
-	dot := dependency.GenerateDOT(deps)
-	assert.Contains(t, dot, "digraph G {")
-	assert.Contains(t, dot, `"Service/web-svc" -> "Deployment/web"`)
-	assert.Contains(t, dot, `"Ingress/web-ingress" -> "Service/web-svc"`)
+	assertInEveryFormat(t, build(objs...), "Service/web-svc", "Deployment/web", "Ingress/web-ingress")
 }
 
 // TestBuildDependencies_MatchExpressions tests matchExpressions across multiple
@@ -545,7 +538,7 @@ spec:
 	require.NoError(t, err)
 	require.Len(t, objs, 6)
 
-	deps := dependency.BuildDependencies(objs)
+	deps := dependencies(objs)
 
 	// NetworkPolicy/prod-only → web + api (env In [prod])
 	npProdEdges := deps["NetworkPolicy/prod-only"]
@@ -657,7 +650,7 @@ spec:
 	require.NoError(t, err)
 	require.Len(t, objs, 6)
 
-	deps := dependency.BuildDependencies(objs)
+	deps := dependencies(objs)
 
 	// redis-master-only → only redis-master (name=redis AND component In [master])
 	npMasterEdges := deps["NetworkPolicy/redis-master-only"]
@@ -761,31 +754,8 @@ spec:
 	objs, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 
-	deps := dependency.BuildDependencies(objs)
-
-	// DOT: verify color-coded nodes (no subgraph clusters)
-	dot := dependency.GenerateDOT(deps)
-	assert.Contains(t, dot, `"Deployment/web" [fillcolor=`)
-	assert.Contains(t, dot, `"Service/web-svc" [fillcolor=`)
-	assert.Contains(t, dot, `"Secret/db-creds" [fillcolor=`)
-	assert.NotContains(t, dot, "subgraph cluster_workloads")
-
-	// Mermaid: verify color-coded nodes (no subgraph clusters)
-	mermaid := dependency.GenerateMermaid(deps)
-	assert.NotContains(t, mermaid, "subgraph")
-	assert.Contains(t, mermaid, "classDef workloads fill:#DAEEF3")
-	assert.Contains(t, mermaid, "classDef networking fill:#E2EFDA")
-	assert.Contains(t, mermaid, "classDef config fill:#FFF2CC")
-	assert.Contains(t, mermaid, "classDef rbac fill:#E2D9F3")
-	assert.Contains(t, mermaid, "classDef autoscaling fill:#FCE4D6")
-
-	// JSON: verify group field
-	jsonOut := dependency.GenerateJSON(deps)
-	assert.Contains(t, jsonOut, `"group": "workloads"`)
-	assert.Contains(t, jsonOut, `"group": "networking"`)
-	assert.Contains(t, jsonOut, `"group": "config"`)
-	assert.Contains(t, jsonOut, `"group": "rbac"`)
-	assert.Contains(t, jsonOut, `"group": "autoscaling"`)
+	assertInEveryFormat(t, build(objs...), "Deployment/web", "Service/web-svc", "Secret/db-creds",
+		"ServiceAccount/app-sa", "RoleBinding/app-binding", "Role/app-role", "HorizontalPodAutoscaler/web-hpa")
 }
 
 // TestBuildDependencies_RBAC tests the full ServiceAccount → RoleBinding → Role chain.
@@ -843,7 +813,7 @@ spec:
 	require.NoError(t, err)
 	require.Len(t, objs, 4)
 
-	deps := dependency.BuildDependencies(objs)
+	deps := dependencies(objs)
 
 	// RoleBinding → Role (roleRef)
 	rbEdges := deps["RoleBinding/app-binding"]
@@ -860,12 +830,9 @@ spec:
 	for _, e := range deployEdges {
 		deployEdgeSet[e.ChildID] = e.Reason
 	}
-	assert.Equal(t, "serviceAccountName", deployEdgeSet["ServiceAccount/app-sa"])
+	assert.Equal(t, "serviceAccount", deployEdgeSet["ServiceAccount/app-sa"])
 
-	// Verify DOT output includes RBAC edges
-	dot := dependency.GenerateDOT(deps)
-	assert.Contains(t, dot, `"RoleBinding/app-binding" -> "Role/app-role"`)
-	assert.Contains(t, dot, `"RoleBinding/app-binding" -> "ServiceAccount/app-sa"`)
+	assertInEveryFormat(t, build(objs...), "RoleBinding/app-binding", "Role/app-role", "ServiceAccount/app-sa")
 }
 
 // TestBuildDependencies_RBAC_HelmStyle tests RBAC with Helm-style labels and
@@ -918,7 +885,7 @@ subjects:
 	require.NoError(t, err)
 	require.Len(t, objs, 4)
 
-	deps := dependency.BuildDependencies(objs)
+	deps := dependencies(objs)
 
 	// ClusterRoleBinding → ClusterRole + 2 ServiceAccounts (Group skipped)
 	crbEdges := deps["ClusterRoleBinding/monitoring-binding"]
@@ -932,12 +899,8 @@ subjects:
 	assert.Equal(t, "subject", edgeSet["ServiceAccount/prometheus"])
 	assert.Equal(t, "subject", edgeSet["ServiceAccount/grafana"])
 
-	// Verify JSON output includes RBAC edges
-	jsonOut := dependency.GenerateJSON(deps)
-	assert.Contains(t, jsonOut, "ClusterRoleBinding/monitoring-binding")
-	assert.Contains(t, jsonOut, "ClusterRole/monitoring-reader")
-	assert.Contains(t, jsonOut, "roleRef")
-	assert.Contains(t, jsonOut, "subject")
+	assertInEveryFormat(t, build(objs...), "ClusterRoleBinding/monitoring-binding",
+		"ClusterRole/monitoring-reader", "ServiceAccount/prometheus", "ServiceAccount/grafana")
 }
 
 // selectorFormatsYAML models the canonical StatefulSet tutorial (labels only on
@@ -1036,36 +999,12 @@ spec:
       app: nginx
 `
 
-var (
-	mermaidNodeRe = regexp.MustCompile(`(?m)^\s*(\w+)\["([^"]+)"\]\s*$`)
-	mermaidEdgeRe = regexp.MustCompile(`(?m)^\s*(\w+)\s*-->\s*\|([^|]+)\|\s*(\w+)\s*$`)
-)
-
-// mermaidEdgeLabels resolves Mermaid node IDs through their declared labels so
-// assertions do not depend on the ID scheme. Each edge is "from -[reason]-> to".
-func mermaidEdgeLabels(t *testing.T, out string) []string {
-	t.Helper()
-	labelOf := map[string]string{}
-	for _, m := range mermaidNodeRe.FindAllStringSubmatch(out, -1) {
-		labelOf[m[1]] = m[2]
-	}
-	var edges []string
-	for _, m := range mermaidEdgeRe.FindAllStringSubmatch(out, -1) {
-		from, ok := labelOf[m[1]]
-		require.True(t, ok, "undeclared Mermaid node %s", m[1])
-		to, ok := labelOf[m[3]]
-		require.True(t, ok, "undeclared Mermaid node %s", m[3])
-		edges = append(edges, from+" -["+m[2]+"]-> "+to)
-	}
-	return edges
-}
-
 func TestBuildDependencies_PodTemplateSelectors_AllFormats(t *testing.T) {
 	objs, err := parser.ParseYAML([]byte(selectorFormatsYAML))
 	require.NoError(t, err)
 	require.Len(t, objs, 7)
 
-	deps := dependency.BuildDependencies(objs)
+	deps := dependencies(objs)
 
 	type edge struct{ from, to, reason string }
 	var want []edge
@@ -1081,39 +1020,18 @@ func TestBuildDependencies_PodTemplateSelectors_AllFormats(t *testing.T) {
 
 	t.Run("edges", func(t *testing.T) {
 		for _, e := range want {
-			assert.Contains(t, deps[e.from], dependency.Edge{ChildID: e.to, Reason: e.reason})
+			assert.Contains(t, deps[e.from], dep{ChildID: e.to, Reason: e.reason})
 		}
 		for _, parent := range []string{"Service/nginx", "NetworkPolicy/allow-nginx", "PodDisruptionBudget/nginx-pdb"} {
 			assert.Len(t, deps[parent], 3, parent)
 		}
 	})
 
-	t.Run("DOT", func(t *testing.T) {
-		out := dependency.GenerateDOT(deps)
-		for _, e := range want {
-			assert.Contains(t, out, `"`+e.from+`" -> "`+e.to+`"`)
-		}
-		assert.NotContains(t, out, "Deployment/decoy")
-	})
-
-	t.Run("Mermaid", func(t *testing.T) {
-		out := dependency.GenerateMermaid(deps)
-		var wantEdges []string
-		for _, e := range want {
-			wantEdges = append(wantEdges, e.from+" -["+e.reason+"]-> "+e.to)
-		}
-		assert.ElementsMatch(t, wantEdges, mermaidEdgeLabels(t, out))
-		assert.NotContains(t, out, "decoy", "metadata labels must not select a controller")
-	})
-
-	t.Run("JSON", func(t *testing.T) {
-		var graph dependency.JSONGraph
-		require.NoError(t, json.Unmarshal([]byte(dependency.GenerateJSON(deps)), &graph))
-		for _, e := range want {
-			assert.Contains(t, graph.Edges, dependency.JSONEdge{From: e.from, To: e.to, Reason: e.reason})
-		}
-		for _, e := range graph.Edges {
-			assert.NotEqual(t, "Deployment/decoy", e.To, "metadata labels must not select a controller")
-		}
+	t.Run("every format", func(t *testing.T) {
+		g := build(objs...)
+		assertInEveryFormat(t, g, "Service/nginx", "NetworkPolicy/allow-nginx", "PodDisruptionBudget/nginx-pdb",
+			"StatefulSet/web", "Pod/bare", "CronJob/nightly")
+		// Metadata labels must not select a controller.
+		assertInNoFormat(t, g, "Deployment/decoy")
 	})
 }
