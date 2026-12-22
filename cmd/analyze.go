@@ -58,6 +58,9 @@ func (o *drawOptions) addFlags(cmd *cobra.Command) {
 // validate rejects flags that do not go with each other, and settles the format
 // and the pattern.
 func (o *drawOptions) validate(cmd *cobra.Command) error {
+	if err := rejectEmptyOut(cmd); err != nil {
+		return err
+	}
 	if err := o.resolveFormat(cmd.Flags().Changed("output")); err != nil {
 		return err
 	}
@@ -153,25 +156,21 @@ func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, d
 		return err
 	}
 
-	cfg, err := loadConfig(global.config)
-	if err != nil {
-		return err
-	}
-	in, err := opts.load(cmd.Context(), cfg, cmd.InOrStdin(), path)
-	if in != nil && !global.quiet {
-		printNotices(cmd.ErrOrStderr(), in.notices)
-	}
+	inputs, err := opts.read(cmd, global, path)
 	if err != nil {
 		return err
 	}
 
+	in := inputs[0]
 	logger := log.WithFields(log.Fields{"func": "analyze", "input": in.title})
 	logger.WithField("count", len(in.objs)).Info("Loaded resources")
 	g := in.graph()
 	if draw.pattern != nil {
-		if g, err = around(g, *draw.pattern, draw.depth); err != nil {
+		roots, err := mustMatch(in, g, *draw.pattern, "--focus ")
+		if err != nil {
 			return err
 		}
+		g = g.Neighborhood(roots, draw.depth)
 	}
 	logger.WithField("nodes", len(g.Connected())).Info("Built dependency graph")
 	if len(g.Connected()) == 0 && !global.quiet {
@@ -183,34 +182,6 @@ func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, d
 		return err
 	}
 	return writeOutput(cmd.OutOrStdout(), draw.out, data)
-}
-
-// around is the part of g near the nodes that match focus.
-func around(g *dependency.Graph, focus dependency.Pattern, depth int) (*dependency.Graph, error) {
-	roots := matching(g, focus)
-	if len(roots) > 0 {
-		return g.Neighborhood(roots, depth), nil
-	}
-
-	err := fmt.Errorf("--focus %s: no resource matches", focus)
-	// A kind without a "/" is read as a name, so show how to write it.
-	entry := focus.String()
-	if !strings.Contains(entry, "/") {
-		if kind, parseErr := dependency.ParsePattern(entry + "/*"); parseErr == nil && len(matching(g, kind)) > 0 {
-			err = fmt.Errorf("%w; for the kind, write --focus '%s/*'", err, entry)
-		}
-	}
-	return nil, err
-}
-
-func matching(g *dependency.Graph, p dependency.Pattern) []dependency.Ref {
-	var refs []dependency.Ref
-	for _, n := range g.Nodes {
-		if p.Matches(n.Ref) {
-			refs = append(refs, n.Ref)
-		}
-	}
-	return refs
 }
 
 func noLinks(resources int) string {

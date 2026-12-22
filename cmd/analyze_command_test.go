@@ -384,7 +384,7 @@ func TestAnalyzeCommand_FilterExcludesKinds(t *testing.T) {
 	configPath := writeTestInput(t, "exclude:\n  kinds: [Service]\n")
 
 	output := analyze(t, multiResourceYAML, "json", false,
-		"--config", configPath, "--cluster=false", "--all-namespaces=false", "--out", "")
+		"--config", configPath, "--cluster=false", "--all-namespaces=false")
 
 	assertNamed(t, output, resources{
 		present: []string{"default/Deployment/web", "default/Secret/db-creds"},
@@ -396,7 +396,7 @@ func TestAnalyzeCommand_FilterExcludesNames(t *testing.T) {
 	configPath := writeTestInput(t, "exclude:\n  names: [web-svc]\n")
 
 	output := analyze(t, multiResourceYAML, "json", false,
-		"--config", configPath, "--cluster=false", "--all-namespaces=false", "--out", "")
+		"--config", configPath, "--cluster=false", "--all-namespaces=false")
 
 	assertNamed(t, output, resources{
 		present: []string{"default/Deployment/web", "default/Secret/db-creds"},

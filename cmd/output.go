@@ -6,6 +6,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
+
+	"github.com/spf13/cobra"
 )
 
 // writeOutput writes data to path, or to stdout when path is empty or "-", which
@@ -27,4 +29,13 @@ func writeOutput(stdout io.Writer, path string, data []byte) error {
 		err = pathErr.Err
 	}
 	return fmt.Errorf("failed to write %q: %w", path, err)
+}
+
+// rejectEmptyOut rejects an --out without a name, as an unset shell variable
+// gives, which would print to stdout and leave the file missing.
+func rejectEmptyOut(cmd *cobra.Command) error {
+	if out := cmd.Flags().Lookup("out"); out.Changed && out.Value.String() == "" {
+		return usagef("--out is empty")
+	}
+	return nil
 }

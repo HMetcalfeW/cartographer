@@ -44,12 +44,21 @@ type inputOptions struct {
 }
 
 func (o *inputOptions) addFlags(cmd *cobra.Command) {
+	o.addClusterFlags(cmd)
+	o.addObjectFlags(cmd, "Namespace to read with --cluster; otherwise the namespace of objects that name none")
+}
+
+func (o *inputOptions) addClusterFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.BoolVar(&o.cluster, "cluster", false, "Read resources from a live Kubernetes cluster")
 	fs.BoolVarP(&o.allNamespaces, "all-namespaces", "A", false, "Read all namespaces (requires --cluster)")
 	fs.StringVar(&o.context, "context", "", "Kubeconfig context to read (requires --cluster)")
-	fs.StringVarP(&o.namespace, "namespace", "n", "",
-		"Namespace to read with --cluster; otherwise the namespace of objects that name none")
+}
+
+// addObjectFlags adds the flags that apply to objects from any source.
+func (o *inputOptions) addObjectFlags(cmd *cobra.Command, namespaceUsage string) {
+	fs := cmd.Flags()
+	fs.StringVarP(&o.namespace, "namespace", "n", "", namespaceUsage)
 	// Not a StringSlice, which reads one CSV record and so drops every line of a
 	// value after the first.
 	fs.StringArrayVar(&o.exclude, "exclude", nil,
@@ -96,6 +105,27 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 		err = in.readPath(path)
 	}
 	return in, err
+}
+
+// read loads the config and then the input at each of paths, and prints what
+// each one lacks unless --quiet is given.
+func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...string) ([]*input, error) {
+	cfg, err := loadConfig(global.config)
+	if err != nil {
+		return nil, err
+	}
+	inputs := make([]*input, len(paths))
+	for i, path := range paths {
+		in, err := o.load(cmd.Context(), cfg, cmd.InOrStdin(), path)
+		if in != nil && !global.quiet {
+			printNotices(cmd.ErrOrStderr(), in.notices)
+		}
+		if err != nil {
+			return nil, err
+		}
+		inputs[i] = in
+	}
+	return inputs, nil
 }
 
 // exclusions are those of --exclude, which replaces both config keys, or else
@@ -160,27 +190,64 @@ type input struct {
 
 	defaultNamespace string
 	exclude          exclusions
+
+	full *dependency.Graph // set by fullGraph
 }
 
 // graph is the dependency graph without what is excluded. Names are matched
 // after references are resolved, so an excluded object does not come back as
 // one that the input lacks.
 func (in *input) graph() *dependency.Graph {
-	g := dependency.Build(in.objs, dependency.Options{
-		DefaultNamespace: in.defaultNamespace,
-		ExcludeKinds:     in.exclude.kinds,
-	})
+	g := in.fullGraph()
 	return g.Without(func(n dependency.Node) bool { return in.excluded(g, n.Ref) })
 }
 
-// fullGraph is the dependency graph of everything that was read.
+// fullGraph is the dependency graph of everything that was read. It is built
+// once, because Build logs a warning for each malformed object.
 func (in *input) fullGraph() *dependency.Graph {
-	return dependency.Build(in.objs, dependency.Options{DefaultNamespace: in.defaultNamespace})
+	if in.full == nil {
+		in.full = dependency.Build(in.objs, dependency.Options{DefaultNamespace: in.defaultNamespace})
+	}
+	return in.full
 }
 
 // excluded reports whether graph leaves out r, a node of g.
 func (in *input) excluded(g *dependency.Graph, r dependency.Ref) bool {
 	return in.exclude.matches(r, g.Object(r))
+}
+
+// mustMatch is matching in g, a graph of in, with an error when nothing does.
+// option is the flag that gave the pattern, with a space after it, or empty for
+// an argument.
+func mustMatch(in *input, g *dependency.Graph, p dependency.Pattern, option string) ([]dependency.Ref, error) {
+	if refs := matching(g, p); len(refs) > 0 {
+		return refs, nil
+	}
+
+	entry := p.String()
+	err := fmt.Errorf("%s%s: no resource matches", option, entry)
+	// Someone who copies the name of a Pod from kubectl must learn that it is
+	// there, and hidden.
+	if len(matching(in.fullGraph(), p)) > 0 {
+		return nil, fmt.Errorf("%w; what it matches is excluded by --exclude, the config or the default "+
+			"(--exclude '' excludes nothing)", err)
+	}
+	// "Kind" alone is read as a name, and "namespace/Kind" as a kind and a name,
+	// so show how to write the kind. ParsePattern rejects a fourth part.
+	if kind, parseErr := dependency.ParsePattern(entry + "/*"); parseErr == nil && len(matching(g, kind)) > 0 {
+		err = fmt.Errorf("%w; for the kind, write %s'%s/*'", err, option, entry)
+	}
+	return nil, err
+}
+
+func matching(g *dependency.Graph, p dependency.Pattern) []dependency.Ref {
+	var refs []dependency.Ref
+	for _, n := range g.Nodes {
+		if p.Matches(n.Ref) {
+			refs = append(refs, n.Ref)
+		}
+	}
+	return refs
 }
 
 func (in *input) readStdin(stdin io.Reader) error {

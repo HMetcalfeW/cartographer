@@ -71,11 +71,7 @@ error.`,
 
 // runCheck writes the report, and returns errFound when it has findings.
 func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, path string) error {
-	assume, err := opts.validate(path)
-	if err != nil {
-		return err
-	}
-	cfg, err := loadConfig(global.config)
+	assume, err := opts.validate(cmd, path)
 	if err != nil {
 		return err
 	}
@@ -87,14 +83,12 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 			return err
 		}
 	}
-	in, err := opts.input.load(cmd.Context(), cfg, cmd.InOrStdin(), path)
-	if in != nil && !global.quiet {
-		printNotices(cmd.ErrOrStderr(), in.notices)
-	}
+	inputs, err := opts.input.read(cmd, global, path)
 	if err != nil {
 		return err
 	}
 
+	in := inputs[0]
 	g := in.fullGraph()
 	report := check.Run(g, check.Options{
 		Excluded:     func(r dependency.Ref) bool { return in.excluded(g, r) },
@@ -120,7 +114,10 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 }
 
 // validate rejects wrong flags and returns the patterns of --assume-exists.
-func (o *checkOptions) validate(path string) ([]dependency.Pattern, error) {
+func (o *checkOptions) validate(cmd *cobra.Command, path string) ([]dependency.Pattern, error) {
+	if err := rejectEmptyOut(cmd); err != nil {
+		return nil, err
+	}
 	if err := o.input.validate(path); err != nil {
 		return nil, err
 	}

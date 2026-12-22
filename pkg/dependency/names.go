@@ -41,6 +41,10 @@ func displayNames(nodes []Node) map[Ref]string {
 	return names
 }
 
+// DisplayNames returns what the tree calls each node of g, before control
+// characters are escaped.
+func (g *Graph) DisplayNames() map[Ref]string { return displayNames(g.Nodes) }
+
 func namespacesOf(nodes []Node) map[string]bool {
 	namespaces := make(map[string]bool)
 	for _, n := range nodes {
