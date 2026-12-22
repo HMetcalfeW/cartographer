@@ -45,25 +45,28 @@ func TestReadBaseline(t *testing.T) {
 		assert.Empty(t, got)
 	})
 
+	const notReport = "not a report from check -o json"
 	rejected := []struct{ name, input, message string }{
 		{"empty file", "", "unexpected end of JSON input"},
 		{"invalid JSON", `{"schemaVersion": 1,`, "unexpected end of JSON input"},
 		{"trailing data", `{"schemaVersion": 1, "findings": []} x`, "invalid character"},
-		{"not an object", `[]`, "cannot unmarshal array"},
+		{"not an object", `[]`, notReport},
+		{"a list of text", `["a"]`, notReport},
+		{"findings of another shape", `{"schemaVersion": 1, "findings": ["a"]}`, notReport},
 		{"null", `null`, "missing schemaVersion"},
 		{"no schemaVersion", `{"findings": []}`, "missing schemaVersion"},
 		{"later schemaVersion", `{"schemaVersion": 2, "findings": []}`, "unsupported schemaVersion 2, want 1"},
-		{"schemaVersion as text", `{"schemaVersion": "1", "findings": []}`, "cannot unmarshal string"},
+		{"schemaVersion as text", `{"schemaVersion": "1", "findings": []}`, notReport},
 		{"no findings", `{"schemaVersion": 1}`, "missing findings array"},
 		{"null findings", `{"schemaVersion": 1, "findings": null}`, "missing findings array"},
-		{"findings not an array", `{"schemaVersion": 1, "findings": {}}`, "cannot unmarshal object"},
+		{"findings not an array", `{"schemaVersion": 1, "findings": {}}`, notReport},
 		{"empty finding", `{"schemaVersion": 1, "findings": [{}]}`, "needs all three"},
 		{"finding without from", `{"schemaVersion": 1, "findings": [{"to": "b", "reason": "r"}]}`, "needs all three"},
 		{"finding without to", `{"schemaVersion": 1, "findings": [{"from": "a", "reason": "r"}]}`, "needs all three"},
 		{"finding without reason", `{"schemaVersion": 1, "findings": [{"from": "a", "to": "b"}]}`, "needs all three"},
 		{"baselined skip without to", `{"schemaVersion": 1, "findings": [],
 			"skipped": [{"from": "a", "reason": "r", "why": "baselined"}]}`, "needs all three"},
-		{"skipped not an array", `{"schemaVersion": 1, "findings": [], "skipped": 7}`, "cannot unmarshal number"},
+		{"skipped not an array", `{"schemaVersion": 1, "findings": [], "skipped": 7}`, notReport},
 	}
 	for _, tt := range rejected {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,6 +77,12 @@ func TestReadBaseline(t *testing.T) {
 			assert.Nil(t, got)
 		})
 	}
+
+	t.Run("another shape is neither quoted nor described in Go", func(t *testing.T) {
+		_, err := check.ReadBaseline(strings.NewReader(`{"schemaVersion": 1, "findings": "hunter2"}`))
+
+		assert.EqualError(t, err, "read baseline: "+notReport)
+	})
 
 	t.Run("an incomplete entry is quoted", func(t *testing.T) {
 		const hostile, quoted = `"a\n\u001b[2K"`, `"a\n\x1b[2K"`

@@ -1,0 +1,802 @@
+package cmd
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+const (
+	// brokenShop has two references to objects it lacks, and an optional one.
+	brokenShop = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: api:1
+          envFrom:
+            - secretRef: {name: api-creds}
+            - configMapRef: {name: flags, optional: true}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web, namespace: shop}
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: web-svc, port: {number: 80}}}
+`
+	// The two things brokenShop lacks.
+	shopObjects = `
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: api-creds, namespace: shop}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web-svc, namespace: shop}
+`
+	missingCreds   = "shop/Deployment/api -> shop/Secret/api-creds (envFrom)"
+	missingService = "shop/Ingress/web -> shop/Service/web-svc (ingressBackend)"
+	optionalFlags  = "shop/Deployment/api -> shop/ConfigMap/flags (envFrom) optional"
+
+	barePod = `
+apiVersion: v1
+kind: Pod
+metadata: {name: once}
+spec:
+  containers:
+    - name: c
+      image: i:1
+      env:
+        - name: TOKEN
+          valueFrom: {secretKeyRef: {name: gone, key: k}}
+`
+	ownedPod = `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-1
+  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: web, uid: u}]
+spec:
+  containers:
+    - name: c
+      image: i:1
+      envFrom: [{secretRef: {name: gone}}]
+`
+)
+
+// wantReport is what check is to say. found holds "FROM -> TO (REASON)" lines,
+// skipped the same followed by why, and summary the last line of the text.
+type wantReport struct {
+	found, skipped []string
+	summary        string
+}
+
+func (w wantReport) code() int {
+	if len(w.found) > 0 {
+		return exitFound
+	}
+	return exitOK
+}
+
+func (w wantReport) text() string {
+	var b strings.Builder
+	for _, line := range w.found {
+		b.WriteString("ERROR " + line + ": not in input\n")
+	}
+	if w.summary != "" {
+		b.WriteString(w.summary + "\n")
+	}
+	return b.String()
+}
+
+// assertJSONReport asserts what a JSON report holds.
+func assertJSONReport(t *testing.T, data []byte, want wantReport) {
+	t.Helper()
+	type entry struct{ From, To, Reason, Why string }
+	var doc struct {
+		SchemaVersion int     `json:"schemaVersion"`
+		Findings      []entry `json:"findings"`
+		Skipped       []entry `json:"skipped"`
+	}
+	require.NoError(t, json.Unmarshal(data, &doc), "%s", data)
+	assert.Equal(t, 1, doc.SchemaVersion)
+
+	line := func(e entry) string { return e.From + " -> " + e.To + " (" + e.Reason + ")" }
+	var found, skipped []string
+	for _, e := range doc.Findings {
+		found = append(found, line(e))
+	}
+	for _, e := range doc.Skipped {
+		skipped = append(skipped, line(e)+" "+e.Why)
+	}
+	assert.ElementsMatch(t, want.found, found, "findings")
+	assert.ElementsMatch(t, want.skipped, skipped, "skipped")
+}
+
+// assertCheck runs "check args" in text and in JSON, each as a subtest, and
+// asserts the report, the exit code and that stderr is empty.
+func assertCheck(t *testing.T, stdin string, want wantReport, args ...string) {
+	t.Helper()
+	for _, format := range []string{formatText, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, stdin, append([]string{"check", "-o", format}, args...)...)
+
+			assert.Equal(t, want.code(), code, stderr)
+			assert.Empty(t, stderr)
+			if format == formatText {
+				assert.Equal(t, want.text(), stdout)
+				return
+			}
+			assertJSONReport(t, []byte(stdout), want)
+		})
+	}
+}
+
+// assertCheckError asserts that "check args" exits 2 and reports nothing.
+func assertCheckError(t *testing.T, stdin, message string, args ...string) {
+	t.Helper()
+	code, stdout, stderr := run(t, stdin, append([]string{"check"}, args...)...)
+
+	assert.Equal(t, exitError, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, message)
+}
+
+func shopBroken() wantReport {
+	return wantReport{
+		found:   []string{missingCreds, missingService},
+		skipped: []string{optionalFlags},
+		summary: "2 broken references; 1 skipped (1 optional)",
+	}
+}
+
+func shopWhole() wantReport {
+	return wantReport{
+		skipped: []string{optionalFlags},
+		summary: "0 broken references; 1 skipped (1 optional)",
+	}
+}
+
+func TestCheckCommand_Sources(t *testing.T) {
+	file := writeTestInput(t, brokenShop)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "shop.yaml"), brokenShop)
+
+	tests := []struct {
+		name  string
+		stdin string
+		args  []string
+	}{
+		{name: "file", args: []string{file}},
+		{name: "directory", args: []string{dir}},
+		{name: "stdin as -", stdin: brokenShop, args: []string{"-"}},
+		{name: "stdin without PATH", stdin: brokenShop},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertCheck(t, tt.stdin, shopBroken(), tt.args...)
+		})
+	}
+
+	t.Run("nothing missing", func(t *testing.T) {
+		assertCheck(t, brokenShop+shopObjects, shopWhole())
+	})
+
+	t.Run("nothing to say", func(t *testing.T) {
+		assertCheck(t, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: alone}\n", wantReport{})
+	})
+}
+
+func TestCheckCommand_ReportDocuments(t *testing.T) {
+	_, text, _ := run(t, brokenShop, "check")
+	assert.Equal(t, "ERROR "+missingCreds+": not in input\n"+
+		"ERROR "+missingService+": not in input\n"+
+		"2 broken references; 1 skipped (1 optional)\n", text)
+
+	_, asText, _ := run(t, brokenShop, "check", "--output", "text")
+	assert.Equal(t, text, asText, "text is the default")
+
+	_, document, _ := run(t, brokenShop, "check", "-o", "json")
+	assert.JSONEq(t, `{
+		"schemaVersion": 1,
+		"findings": [
+			{"from": "shop/Deployment/api", "to": "shop/Secret/api-creds", "reason": "envFrom"},
+			{"from": "shop/Ingress/web", "to": "shop/Service/web-svc", "reason": "ingressBackend"}
+		],
+		"skipped": [
+			{"from": "shop/Deployment/api", "to": "shop/ConfigMap/flags", "reason": "envFrom", "why": "optional"}
+		]
+	}`, document)
+}
+
+func TestCheckCommand_InputErrors(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent")
+
+	tests := []struct {
+		name  string
+		stdin string
+		args  []string
+		want  string
+	}{
+		{name: "missing path", args: []string{absent}, want: "failed to read input file"},
+		{name: "empty stdin", stdin: " \n", want: "stdin was empty"},
+		{name: "not YAML", stdin: "a: [", want: "failed to parse YAML content"},
+		{name: "no objects", stdin: "---\n", want: "no Kubernetes objects in stdin"},
+		{name: "two arguments", args: []string{absent, absent}, want: "Run 'cartographer check --help' for usage."},
+		{name: "empty PATH", args: []string{""}, want: "PATH is empty"},
+		{name: "unreadable config", args: []string{"--config", absent, absent}, want: "config file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertCheckError(t, tt.stdin, tt.want, tt.args...)
+		})
+	}
+}
+
+// A wrong flag is reported before the baseline, the input or the cluster is read.
+func TestCheckCommand_FlagsAreValidatedFirst(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent")
+	const (
+		usage      = "Run 'cartographer check --help' for usage."
+		noBaseline = "failed to open baseline"
+	)
+
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "cluster with PATH", args: []string{"--cluster", absent}, want: []string{"mutually exclusive", usage}},
+		{name: "all namespaces without cluster", args: []string{"-A", absent}, want: []string{"--all-namespaces can only", usage}},
+		{name: "context without cluster", args: []string{"--context", "x", absent}, want: []string{"--context can only", usage}},
+		{name: "namespace with all namespaces", args: []string{"--cluster", "-A", "-n", "shop"}, want: []string{"cannot be used together", usage}},
+		{name: "exclude", args: []string{"--cluster", "--exclude", "Sec*"}, want: []string{"--exclude: invalid kind", usage}},
+		{name: "assume-exists kind alone", args: []string{"--cluster", "--assume-exists", "Secret"}, want: []string{
+			`--assume-exists: "Secret" has no "/": write Kind/name, for example Secret/*`, usage}},
+		{name: "assume-exists name after a pattern", args: []string{"--cluster", "--assume-exists", "Service/web, api-creds"}, want: []string{
+			`--assume-exists: "api-creds" has no "/"`, usage}},
+		{name: "assume-exists parts", args: []string{"--cluster", "--assume-exists", "a/b/c/d"}, want: []string{"--assume-exists: invalid pattern", usage}},
+		{name: "assume-exists glob", args: []string{"--cluster", "--assume-exists", "Secret/["}, want: []string{"--assume-exists: invalid pattern", usage}},
+		{name: "assume-exists empty part", args: []string{"--cluster", "--assume-exists", "Secret/"}, want: []string{"empty part", usage}},
+		{name: "format", args: []string{"--cluster", "-o", "yaml"}, want: []string{"unknown output format: yaml", usage}},
+		{name: "baseline from stdin", args: []string{"--cluster", "--baseline", "-"}, want: []string{"--baseline takes a file", usage}},
+		{name: "baseline that is absent", args: []string{"--cluster", "--baseline", absent}, want: []string{noBaseline}},
+		{name: "baseline without a name", args: []string{"--cluster", "--baseline", ""}, want: []string{noBaseline}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			asked := serveObjects(t, nil)
+
+			code, stdout, stderr := call("", append([]string{"check"}, tt.args...)...)
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			for _, want := range tt.want {
+				assert.Contains(t, stderr, want)
+			}
+			assert.Empty(t, asked(), "the cluster was read")
+		})
+	}
+}
+
+func TestCheckCommand_Exclude(t *testing.T) {
+	excluded := wantReport{
+		found:   []string{missingService},
+		skipped: []string{optionalFlags, missingCreds + " excluded"},
+		summary: "1 broken reference; 2 skipped (1 excluded, 1 optional)",
+	}
+
+	// An object that is left out is not one that the input lacks.
+	for _, entry := range []string{"Secret", "shop/Secret/api-*"} {
+		t.Run("declared but excluded by "+entry, func(t *testing.T) {
+			want := wantReport{
+				found:   []string{missingService},
+				skipped: []string{optionalFlags},
+				summary: "1 broken reference; 1 skipped (1 optional)",
+			}
+			assertCheck(t, brokenShop+"---\napiVersion: v1\nkind: Secret\nmetadata: {name: api-creds, namespace: shop}\n",
+				want, "--exclude", entry)
+		})
+
+		t.Run("missing and excluded by "+entry, func(t *testing.T) {
+			assertCheck(t, brokenShop, excluded, "--exclude", entry)
+		})
+	}
+
+	t.Run("an excluded referrer", func(t *testing.T) {
+		assertCheck(t, brokenShop, wantReport{
+			found:   []string{missingCreds},
+			skipped: []string{optionalFlags, missingService + " excluded"},
+			summary: "1 broken reference; 2 skipped (1 excluded, 1 optional)",
+		}, "--exclude", "Ingress")
+	})
+
+	t.Run("another kind changes nothing", func(t *testing.T) {
+		assertCheck(t, brokenShop, shopBroken(), "--exclude", "Job")
+	})
+
+	t.Run("config", func(t *testing.T) {
+		config := filepath.Join(t.TempDir(), "config.yaml")
+		writeFile(t, config, "exclude:\n  kinds: [Secret]\n")
+
+		assertCheck(t, brokenShop, excluded, "--config", config)
+	})
+}
+
+func TestCheckCommand_DefaultExclusions(t *testing.T) {
+	const gone = "default/Pod/once -> default/Secret/gone (env)"
+
+	t.Run("a bare Pod is checked", func(t *testing.T) {
+		assertCheck(t, barePod, wantReport{found: []string{gone}, summary: "1 broken reference"})
+	})
+
+	t.Run("an owned Pod is not", func(t *testing.T) {
+		assertCheck(t, ownedPod, wantReport{
+			skipped: []string{"default/Pod/web-1 -> default/Secret/gone (envFrom) excluded"},
+			summary: "0 broken references; 1 skipped (1 excluded)",
+		})
+	})
+
+	t.Run("unless nothing is excluded", func(t *testing.T) {
+		assertCheck(t, ownedPod, wantReport{
+			found:   []string{"default/Pod/web-1 -> default/Secret/gone (envFrom)"},
+			summary: "1 broken reference",
+		}, "--exclude", "")
+	})
+}
+
+func TestCheckCommand_Namespace(t *testing.T) {
+	t.Run("for objects that name none", func(t *testing.T) {
+		assertCheck(t, barePod, wantReport{
+			found:   []string{"shop/Pod/once -> shop/Secret/gone (env)"},
+			summary: "1 broken reference",
+		}, "-n", "shop")
+	})
+
+	t.Run("a written one stays", func(t *testing.T) {
+		assertCheck(t, brokenShop, shopBroken(), "--namespace", "other")
+	})
+}
+
+func TestCheckCommand_AssumeExists(t *testing.T) {
+	bothAssumed := wantReport{
+		skipped: []string{optionalFlags, missingCreds + " assumed", missingService + " assumed"},
+		summary: "0 broken references; 3 skipped (1 optional, 2 assumed)",
+	}
+	tests := []struct {
+		name   string
+		values []string
+	}{
+		{name: "repeated", values: []string{"Secret/api-creds", "shop/Service/web-*"}},
+		{name: "commas", values: []string{"Secret/api-creds, Service/web-svc"}},
+		{name: "line breaks", values: []string{"Secret/api-creds\r\nService/web-svc\n"}},
+		{name: "by name", values: []string{"*/api-creds", "*/web-svc"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var args []string
+			for _, value := range tt.values {
+				args = append(args, "--assume-exists", value)
+			}
+
+			assertCheck(t, brokenShop, bothAssumed, args...)
+		})
+	}
+
+	// Another namespace, kind and name each leave the finding.
+	for _, value := range []string{"other/Secret/api-creds", "ConfigMap/api-creds", "Secret/api", "", " , "} {
+		t.Run("no match for "+value, func(t *testing.T) {
+			assertCheck(t, brokenShop, shopBroken(), "--assume-exists", value)
+		})
+	}
+}
+
+func TestCheckCommand_AssumeExistsHelp(t *testing.T) {
+	code, stdout, stderr := run(t, "", "check", "--help")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Contains(t, stdout, "such as 'Secret/*'")
+}
+
+// A volume reserved for the claim that a StatefulSet creates later is normal,
+// but a claim that names a volume needs it.
+func TestCheckCommand_PreBoundVolume(t *testing.T) {
+	const (
+		manifests = `
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: shop}
+spec:
+  template:
+    spec:
+      containers: [{name: db, image: db:1}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec: {accessModes: [ReadWriteOnce]}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: data-db-0}
+spec:
+  claimRef: {namespace: shop, name: data-db-0}
+`
+		claim = `
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: logs, namespace: shop}
+spec: {volumeName: absent}
+`
+		reserved = "PersistentVolume/data-db-0 -> shop/PersistentVolumeClaim/data-db-0 (claimRef) optional"
+		unbound  = "shop/PersistentVolumeClaim/logs -> PersistentVolume/absent (volumeName)"
+	)
+
+	t.Run("its claim is not missing", func(t *testing.T) {
+		assertCheck(t, manifests, wantReport{
+			skipped: []string{reserved},
+			summary: "0 broken references; 1 skipped (1 optional)",
+		})
+	})
+
+	t.Run("a missing volume still is", func(t *testing.T) {
+		assertCheck(t, manifests+claim, wantReport{
+			found:   []string{unbound},
+			skipped: []string{reserved},
+			summary: "1 broken reference; 1 skipped (1 optional)",
+		})
+	})
+}
+
+// writeBaseline runs check on manifests and returns the report it wrote.
+func writeBaseline(t *testing.T, manifests string, args ...string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "baseline.json")
+	code, stdout, stderr := run(t, manifests, append([]string{"check", "-o", "json", "--out", file}, args...)...)
+	require.NotEqual(t, exitError, code, stderr)
+	require.Empty(t, stdout)
+	return file
+}
+
+func TestCheckCommand_Baseline(t *testing.T) {
+	baselined := wantReport{
+		skipped: []string{optionalFlags, missingCreds + " baselined", missingService + " baselined"},
+		summary: "0 broken references; 3 skipped (1 optional, 2 baselined)",
+	}
+
+	t.Run("of the same input", func(t *testing.T) {
+		assertCheck(t, brokenShop, baselined, "--baseline", writeBaseline(t, brokenShop))
+	})
+
+	t.Run("written with a baseline replaces it", func(t *testing.T) {
+		second := writeBaseline(t, brokenShop, "--baseline", writeBaseline(t, brokenShop))
+
+		assertCheck(t, brokenShop, baselined, "--baseline", second)
+	})
+
+	t.Run("a new finding is still reported", func(t *testing.T) {
+		old := writeBaseline(t, brokenShop+"---\napiVersion: v1\nkind: Secret\nmetadata: {name: api-creds, namespace: shop}\n")
+
+		assertCheck(t, brokenShop, wantReport{
+			found:   []string{missingCreds},
+			skipped: []string{optionalFlags, missingService + " baselined"},
+			summary: "1 broken reference; 2 skipped (1 optional, 1 baselined)",
+		}, "--baseline", old)
+	})
+
+	t.Run("an entry that no longer applies is counted", func(t *testing.T) {
+		old := writeBaseline(t, brokenShop)
+
+		assertCheck(t, brokenShop+"---\napiVersion: v1\nkind: Secret\nmetadata: {name: api-creds, namespace: shop}\n",
+			wantReport{
+				skipped: []string{optionalFlags, missingService + " baselined"},
+				summary: "0 broken references; 2 skipped (1 optional, 1 baselined); 1 baseline entry no longer applies",
+			}, "--baseline", old)
+	})
+
+	unusable := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "not JSON", content: "ERROR a -> b", want: "read baseline"},
+		{name: "not a report", content: "{}", want: "missing schemaVersion"},
+		{name: "another shape", content: "[]", want: `baseline.json": read baseline: not a report from check -o json` + "\n"},
+		{name: "another version", content: `{"schemaVersion":2,"findings":[]}`, want: "unsupported schemaVersion 2"},
+	}
+	for _, tt := range unusable {
+		t.Run(tt.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "baseline.json")
+			writeFile(t, file, tt.content)
+
+			assertCheckError(t, brokenShop, tt.want, "--baseline", file)
+			assertCheckError(t, brokenShop, "baseline.json", "--baseline", file, "-o", "json")
+		})
+	}
+}
+
+func TestCheckCommand_Out(t *testing.T) {
+	for _, format := range []string{formatText, formatJSON} {
+		for name, tt := range map[string]struct {
+			manifests string
+			want      wantReport
+		}{
+			"with findings":   {manifests: brokenShop, want: shopBroken()},
+			"nothing missing": {manifests: brokenShop + shopObjects, want: shopWhole()},
+		} {
+			t.Run(format+" "+name, func(t *testing.T) {
+				file := filepath.Join(t.TempDir(), "report")
+
+				code, stdout, stderr := run(t, tt.manifests, "check", "-o", format, "--out", file)
+
+				assert.Equal(t, tt.want.code(), code, stderr)
+				assert.Empty(t, stdout)
+				assert.Empty(t, stderr)
+				data, err := os.ReadFile(file)
+				require.NoError(t, err)
+				if format == formatText {
+					assert.Equal(t, tt.want.text(), string(data))
+					return
+				}
+				assertJSONReport(t, data, tt.want)
+			})
+		}
+
+		t.Run(format+" to a directory that is absent", func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "absent", "report")
+
+			assertCheckError(t, brokenShop, "failed to write", "-o", format, "--out", file)
+			assert.NoFileExists(t, file)
+		})
+	}
+}
+
+// "-" is stdout, as it is stdin for PATH, and not the name of a file.
+func TestCheckCommand_OutDash(t *testing.T) {
+	for _, format := range []string{formatText, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
+			code, stdout, stderr := run(t, brokenShop, "check", "-o", format, "--out", "-")
+
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Empty(t, stderr)
+			assert.NoFileExists(t, "-")
+			if format == formatText {
+				assert.Equal(t, shopBroken().text(), stdout)
+				return
+			}
+			assertJSONReport(t, []byte(stdout), shopBroken())
+		})
+	}
+}
+
+func TestCheckCommand_Warnings(t *testing.T) {
+	annotated := func(value string) string {
+		return strings.Replace(brokenShop, "name: api, namespace: shop",
+			"name: api, namespace: shop, annotations: {cartographer/ignore-missing: \""+value+"\"}", 1)
+	}
+
+	t.Run("a good annotation skips without a warning", func(t *testing.T) {
+		assertCheck(t, annotated("Secret/api-creds: made elsewhere"), wantReport{
+			found:   []string{missingService},
+			skipped: []string{optionalFlags, missingCreds + " annotated"},
+			summary: "1 broken reference; 2 skipped (1 optional, 1 annotated)",
+		})
+	})
+
+	for _, format := range []string{formatText, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, annotated("Secret/api-creds"), "check", "-o", format)
+
+			assert.Equal(t, exitFound, code)
+			assert.Equal(t, "warning: shop/Deployment/api: cartographer/ignore-missing: "+
+				`entry "Secret/api-creds" has no reason, want "PATTERN: reason"`+"\n", stderr)
+			assert.Contains(t, stdout, "api-creds")
+			assert.NotContains(t, stdout, "warning")
+		})
+
+		t.Run(format+" quiet", func(t *testing.T) {
+			code, stdout, stderr := run(t, annotated("Secret/api-creds"), "check", "-o", format, "-q")
+
+			assert.Equal(t, exitFound, code)
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, "api-creds")
+		})
+	}
+
+	t.Run("input notices", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "shop.yaml"), brokenShop)
+		writeFile(t, filepath.Join(dir, "values.yaml"), "replicas: 1\n")
+
+		code, _, stderr := run(t, "", "check", dir)
+		assert.Equal(t, exitFound, code)
+		assert.Contains(t, stderr, "warning: ")
+		assert.Contains(t, stderr, "values.yaml")
+
+		code, _, stderr = run(t, "", "check", dir, "--quiet")
+		assert.Equal(t, exitFound, code)
+		assert.Empty(t, stderr)
+	})
+}
+
+func TestReadKinds(t *testing.T) {
+	read := readKinds([]schema.GroupKind{
+		{Kind: "Secret"},
+		{Group: "apps", Kind: "Deployment"},
+		{Group: "networking.k8s.io", Kind: "Ingress"},
+	})
+
+	tests := []struct {
+		name   string
+		target schema.GroupKind
+		want   bool
+	}{
+		{name: "core kind", target: schema.GroupKind{Kind: "Secret"}, want: true},
+		{name: "no group written", target: schema.GroupKind{Kind: "Deployment"}, want: true},
+		{name: "old group", target: schema.GroupKind{Group: "extensions", Kind: "Deployment"}, want: true},
+		{name: "another built-in group", target: schema.GroupKind{Group: "apps.k8s.io", Kind: "Ingress"}, want: true},
+		{name: "a custom kind", target: schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"}},
+		{name: "a custom kind with a built-in name", target: schema.GroupKind{Group: "kruise.io", Kind: "Deployment"}},
+		{name: "a kind not listed", target: schema.GroupKind{Kind: "Node"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, read(tt.target))
+		})
+	}
+
+	t.Run("files read every kind", func(t *testing.T) {
+		assert.Nil(t, readKinds(nil))
+	})
+}
+
+// serveLists makes a cluster that holds the items given for each resource and
+// refuses those named.
+func serveLists(t *testing.T, items map[string]string, refused ...string) {
+	t.Helper()
+	useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+		resource := path.Base(r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		if slices.Contains(refused, resource) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w,
+				`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"no","code":403}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"List","items":[`+items[resource]+`]}`)
+	})
+}
+
+// clusterLists is a cluster with a Deployment that lacks a Secret, a ConfigMap
+// and a PriorityClass, and two autoscalers: one of a Deployment that is not
+// there, written without an apiVersion, and one of a custom kind.
+func clusterLists() map[string]string {
+	autoscaler := func(name, target string) string {
+		return `{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler",` +
+			`"metadata":{"name":"` + name + `","namespace":"default"},"spec":{"scaleTargetRef":` + target + `}}`
+	}
+	return map[string]string{
+		"deployments": `{"apiVersion":"apps/v1","kind":"Deployment",` +
+			`"metadata":{"name":"web","namespace":"default"},"spec":{"template":{"spec":{` +
+			`"priorityClassName":"high","containers":[{"name":"c","envFrom":[` +
+			`{"secretRef":{"name":"creds"}},{"configMapRef":{"name":"settings"}}]}]}}}}`,
+		"priorityclasses": `{"apiVersion":"scheduling.k8s.io/v1","kind":"PriorityClass",` +
+			`"metadata":{"name":"low"},"value":1}`,
+		"horizontalpodautoscalers": autoscaler("old", `{"kind":"Deployment","name":"old"}`) + "," +
+			autoscaler("roll", `{"apiVersion":"argoproj.io/v1alpha1","kind":"Rollout","name":"roll"}`),
+	}
+}
+
+func TestCheckCommand_Cluster(t *testing.T) {
+	const (
+		secret    = "default/Deployment/web -> default/Secret/creds (envFrom)"
+		settings  = "default/Deployment/web -> default/ConfigMap/settings (envFrom)"
+		priority  = "default/Deployment/web -> PriorityClass/high (priorityClass)"
+		oldTarget = "default/HorizontalPodAutoscaler/old -> default/Deployment/old (scaleTargetRef)"
+		rollout   = "default/HorizontalPodAutoscaler/roll -> default/Rollout.argoproj.io/roll (scaleTargetRef)"
+	)
+
+	tests := []struct {
+		name    string
+		args    []string
+		refused []string
+		want    wantReport
+		notice  string
+	}{
+		{
+			name: "one namespace",
+			args: []string{"--namespace", "default"},
+			want: wantReport{
+				found:   []string{settings, secret, oldTarget},
+				skipped: []string{priority + " unread", rollout + " unread"},
+				summary: "3 broken references; 2 skipped (2 unread)",
+			},
+		},
+		{
+			name: "all namespaces read the cluster-scoped kinds",
+			args: []string{"-A"},
+			want: wantReport{
+				found:   []string{priority, settings, secret, oldTarget},
+				skipped: []string{rollout + " unread"},
+				summary: "4 broken references; 1 skipped (1 unread)",
+			},
+		},
+		{
+			name:    "refused Secrets are not missing",
+			args:    []string{"--context", "x"},
+			refused: []string{"secrets"},
+			want: wantReport{
+				found:   []string{settings, oldTarget},
+				skipped: []string{priority + " unread", secret + " unread", rollout + " unread"},
+				summary: "2 broken references; 3 skipped (3 unread)",
+			},
+			notice: "warning: secrets: forbidden\n",
+		},
+	}
+
+	for _, tt := range tests {
+		for _, format := range []string{formatText, formatJSON} {
+			t.Run(tt.name+" "+format, func(t *testing.T) {
+				isolate(t)
+				serveLists(t, clusterLists(), tt.refused...)
+				args := append([]string{"check", "--cluster", "-o", format}, tt.args...)
+
+				code, stdout, stderr := call("", args...)
+
+				assert.Equal(t, tt.want.code(), code, stderr)
+				assert.Equal(t, tt.notice, stderr)
+				if format == formatJSON {
+					assertJSONReport(t, []byte(stdout), tt.want)
+					return
+				}
+				// The order of the findings is that of the graph.
+				assert.ElementsMatch(t,
+					strings.SplitAfter(tt.want.text(), "\n"), strings.SplitAfter(stdout, "\n"))
+			})
+		}
+	}
+
+	t.Run("quiet hides the notice", func(t *testing.T) {
+		isolate(t)
+		serveLists(t, clusterLists(), "secrets")
+
+		code, stdout, stderr := call("", "check", "--cluster", "-q")
+
+		assert.Equal(t, exitFound, code)
+		assert.Empty(t, stderr)
+		assert.NotContains(t, stdout, "Secret/creds")
+	})
+
+	t.Run("an unknown context", func(t *testing.T) {
+		isolate(t)
+		serveLists(t, clusterLists())
+
+		code, stdout, stderr := call("", "check", "--cluster", "--context", "other")
+
+		assert.Equal(t, exitError, code)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "failed to create cluster client")
+	})
+}

@@ -35,7 +35,7 @@ type reference struct {
 func (b *builder) resolve(ref reference) Ref {
 	// Cluster scope depends on the group, so a missing or old one would give a
 	// cluster-scoped kind a namespace.
-	if group, ok := clusterGroups[ref.gk.Kind]; ok && ref.looseGroup && builtInGroup(ref.gk.Group) {
+	if group, ok := clusterGroups[ref.gk.Kind]; ok && ref.looseGroup && BuiltInGroup(ref.gk.Group) {
 		ref.gk.Group = group
 	}
 	to := newRef(ref.gk, cmp.Or(ref.namespace, b.defaultNamespace), ref.name)

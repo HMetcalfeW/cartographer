@@ -78,6 +78,24 @@ kind: ClusterRoleBinding
 metadata: {name: bind}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: acme-reader}
 `
+	reservedVolume = `
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: data}
+spec:
+  claimRef: {namespace: shop, name: data-db-0}
+`
+	unclaimedVolume = `
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: other}
+`
+	boundClaim = `
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: logs, namespace: shop}
+spec: {volumeName: absent}
+`
 	otherClusterRole = `
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -89,6 +107,8 @@ var (
 	missingSecret = check.Finding{From: "shop/Deployment/api", To: "shop/Secret/api-creds", Reason: "envFrom"}
 	missingRole   = check.Finding{From: "ClusterRoleBinding/bind", To: "ClusterRole/acme-reader", Reason: "roleRef"}
 	missingUser   = check.Finding{From: "shop/RoleBinding/read", To: "monitoring/ServiceAccount/scraper", Reason: "subject"}
+	missingClaim  = check.Finding{From: "PersistentVolume/data", To: "shop/PersistentVolumeClaim/data-db-0", Reason: "claimRef"}
+	missingVolume = check.Finding{From: "shop/PersistentVolumeClaim/logs", To: "PersistentVolume/absent", Reason: "volumeName"}
 )
 
 func docs(manifests ...string) string { return strings.Join(manifests, "\n---\n") }
@@ -244,6 +264,11 @@ func TestRun_Escapes(t *testing.T) {
 		{"optional", []string{optionalDeployment}, check.Options{}, missingSecret, "optional"},
 		{"optional in one use only", []string{requiredToo}, check.Options{}, missingSecret, ""},
 
+		{"claimRef in a namespace of the input", []string{reservedVolume, apiSecret}, check.Options{}, missingClaim, "optional"},
+		{"claimRef before unread and external", []string{reservedVolume}, check.Options{Read: unreadKind("PersistentVolumeClaim")}, missingClaim, "optional"},
+		{"excluded before claimRef", []string{reservedVolume}, check.Options{Excluded: only(missingClaim.From)}, missingClaim, "excluded"},
+		{"volumeName is required", []string{boundClaim, unclaimedVolume}, check.Options{}, missingVolume, ""},
+
 		{"kind not read", []string{apiDeployment}, check.Options{Read: unreadKind("Secret")}, missingSecret, "unread"},
 		{"kind read", []string{apiDeployment}, check.Options{Read: unreadKind("ConfigMap")}, missingSecret, ""},
 
@@ -288,14 +313,15 @@ metadata: {name: unrelated}
 	clusterRole := func(name string) string {
 		return docs(strings.Replace(clusterBinding, "acme-reader", `"`+name+`"`, 1), otherClusterRole)
 	}
-	account := func(name string) string {
+	accountIn := func(namespace, name string) string {
 		return `
 apiVersion: v1
 kind: Pod
-metadata: {name: api, namespace: shop}
+metadata: {name: api, namespace: ` + namespace + `}
 spec:
   serviceAccountName: ` + name
 	}
+	account := func(name string) string { return accountIn("shop", name) }
 	configVolume := func(namespace, name string) string {
 		return `
 apiVersion: v1
@@ -321,6 +347,14 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: extension-apise
 	}{
 		{"default ServiceAccount", account("default"), true},
 		{"other ServiceAccount", account("defaults"), false},
+		{"kube-dns in kube-system", accountIn("kube-system", "kube-dns"), true},
+		{"kube-dns elsewhere", account("kube-dns"), false},
+		{"kube-controller-manager in kube-system", accountIn("kube-system", "kube-controller-manager"), true},
+		{"kube-controller-manager elsewhere", account("kube-controller-manager"), false},
+		{"leader-election-controller in kube-system", accountIn("kube-system", "leader-election-controller"), true},
+		{"leader-election-controller elsewhere", account("leader-election-controller"), false},
+		{"kube-scheduler in kube-system", accountIn("kube-system", "kube-scheduler"), true},
+		{"kube-scheduler elsewhere", account("kube-scheduler"), false},
 		{"root CA", configVolume("shop", "kube-root-ca.crt"), true},
 		{"other ConfigMap", configVolume("shop", "kube-root-ca"), false},
 		{"cluster-admin", clusterRole("cluster-admin"), true},
