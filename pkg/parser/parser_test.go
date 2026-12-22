@@ -4,8 +4,6 @@ import (
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
-	log "github.com/sirupsen/logrus"
-	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -190,7 +188,7 @@ items:
 			want: []kindName{{"ConfigMap", "cm"}},
 		},
 		{
-			name: "generateName object skipped",
+			name: "generateName object kept",
 			input: `apiVersion: batch/v1
 kind: Job
 metadata:
@@ -201,10 +199,10 @@ kind: ConfigMap
 metadata:
   name: cm
 `,
-			want: []kindName{{"ConfigMap", "cm"}},
+			want: []kindName{{"Job", "run-*"}, {"ConfigMap", "cm"}},
 		},
 		{
-			name: "generateName item in List skipped",
+			name: "generateName item in List kept",
 			input: `apiVersion: v1
 kind: List
 items:
@@ -217,7 +215,17 @@ items:
     metadata:
       name: a
 `,
-			want: []kindName{{"Pod", "a"}},
+			want: []kindName{{"Job", "run-*"}, {"Pod", "a"}},
+		},
+		{
+			name: "name wins over generateName",
+			input: `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: run-1
+  generateName: run-
+`,
+			want: []kindName{{"Job", "run-1"}},
 		},
 	}
 
@@ -350,30 +358,146 @@ items:
 	}
 }
 
-func TestParseYAML_GenerateNameWarns(t *testing.T) {
-	hook := logtest.NewGlobal()
-	prev := log.GetLevel()
-	log.SetLevel(log.WarnLevel)
-	t.Cleanup(func() {
-		log.SetLevel(prev)
-		log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
-	})
-
-	objs, err := parser.ParseYAML([]byte(`apiVersion: batch/v1
-kind: Job
-metadata:
-  generateName: run-
-`))
-	require.NoError(t, err)
-	assert.Empty(t, objs)
-
-	var warns []*log.Entry
-	for _, e := range hook.AllEntries() {
-		if e.Level == log.WarnLevel {
-			warns = append(warns, e)
-		}
+func TestParseYAML_TypedList(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  [][3]string
+	}{
+		{
+			name: "items take kind and apiVersion from the list",
+			input: `apiVersion: apps/v1
+kind: DeploymentList
+items:
+  - metadata: {name: a}
+  - kind: null
+    apiVersion: null
+    metadata: {name: b}
+`,
+			want: [][3]string{{"apps/v1", "Deployment", "a"}, {"apps/v1", "Deployment", "b"}},
+		},
+		{
+			name:  "JSON list",
+			input: `{"apiVersion":"v1","kind":"SecretList","items":[{"metadata":{"name":"s"}}]}`,
+			want:  [][3]string{{"v1", "Secret", "s"}},
+		},
+		{
+			name: "item values win over the list",
+			input: `apiVersion: apps/v1
+kind: DeploymentList
+items:
+  - kind: StatefulSet
+    metadata: {name: a}
+  - apiVersion: apps/v1beta2
+    metadata: {name: b}
+`,
+			want: [][3]string{{"apps/v1", "StatefulSet", "a"}, {"apps/v1beta2", "Deployment", "b"}},
+		},
 	}
-	require.Len(t, warns, 1)
-	assert.Equal(t, "Job", warns[0].Data["kind"])
-	assert.Equal(t, "run-", warns[0].Data["generateName"])
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objs, err := parser.ParseYAML([]byte(tt.input))
+			require.NoError(t, err)
+
+			var got [][3]string
+			for _, o := range objs {
+				got = append(got, [3]string{o.GetAPIVersion(), o.GetKind(), o.GetName()})
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestParseYAML_NamedList(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  []kindName
+	}{
+		{
+			name: "named custom kind keeps its items unread",
+			input: `apiVersion: example.com/v1
+kind: WhiteList
+metadata: {name: allowed}
+items: [nope, {name: x}]
+`,
+			want: []kindName{{"WhiteList", "allowed"}},
+		},
+		{
+			name: "custom kind with only a generateName is kept",
+			input: `apiVersion: example.com/v1
+kind: WhiteList
+metadata: {generateName: w-}
+spec: {a: 1}
+`,
+			want: []kindName{{"WhiteList", "w-*"}},
+		},
+		{
+			name: "named typed list is one object",
+			input: `apiVersion: apps/v1
+kind: DeploymentList
+metadata: {name: d}
+items: [{metadata: {name: a}}]
+`,
+			want: []kindName{{"DeploymentList", "d"}},
+		},
+		{
+			name: "typed list with list metadata is flattened",
+			input: `apiVersion: apps/v1
+kind: DeploymentList
+metadata: {resourceVersion: "1"}
+items: [{metadata: {name: a}}]
+`,
+			want: []kindName{{"Deployment", "a"}},
+		},
+		{
+			name: "named plain List is still a list",
+			input: `apiVersion: v1
+kind: List
+metadata: {name: x}
+items: [{apiVersion: v1, kind: Pod, metadata: {name: a}}]
+`,
+			want: []kindName{{"Pod", "a"}},
+		},
+		{
+			name: "named plain List without items is empty",
+			input: `apiVersion: v1
+kind: List
+metadata: {name: x}
+`,
+			want: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objs, err := parser.ParseYAML([]byte(tt.input))
+			require.NoError(t, err)
+
+			var got []kindName
+			for _, o := range objs {
+				got = append(got, kindName{o.GetKind(), o.GetName()})
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestParseYAML_PlainListItemsMustNameTheirKind(t *testing.T) {
+	tests := []struct {
+		name    string
+		item    string
+		wantErr string
+	}{
+		{name: "no kind", item: "{apiVersion: v1, metadata: {name: a}}", wantErr: "List item 1: missing kind"},
+		{name: "no apiVersion", item: "{kind: Pod, metadata: {name: a}}", wantErr: "List item 1: Pod is missing apiVersion"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parser.ParseYAML([]byte("apiVersion: v1\nkind: List\nitems:\n  - " + tt.item + "\n"))
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }

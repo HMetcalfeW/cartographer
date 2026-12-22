@@ -1,0 +1,109 @@
+package parser
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"unicode"
+
+	yamlv3 "go.yaml.in/yaml/v3"
+	"k8s.io/apimachinery/pkg/util/yaml"
+)
+
+const documentEnd = "..."
+
+// checkLostObjects reports the first document that holds more than the decoder
+// reads from it. The decoder keeps only the first YAML document of each piece,
+// and the last of any repeated key, so a missing `---` drops an object silently.
+// It expects input that the decoder has read to the end without an error.
+func checkLostObjects(data []byte) error {
+	rest, jsonDocs := yamlPart(data)
+	reader := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(rest)))
+	for n := jsonDocs + 1; ; n++ {
+		piece, err := reader.Read()
+		if err != nil {
+			return nil
+		}
+		if holdsLostObject(piece) {
+			return fmt.Errorf("document %d: content would be dropped: missing `---` between objects, or repeated `kind` or `metadata` key", n)
+		}
+	}
+}
+
+// yamlPart returns the input that the decoder reads as YAML, and the number of
+// documents it reads as JSON before that. It must mirror YAMLOrJSONDecoder:
+// when the first bufferBytes start with `{`, the input is read as a stream of
+// JSON values, and whatever follows the last of them is read as YAML.
+func yamlPart(data []byte) (rest []byte, jsonDocs int) {
+	if !yaml.IsJSONBuffer(data[:min(len(data), bufferBytes)]) {
+		return data, 0
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	var offset int64
+	for {
+		var value any
+		if decoder.Decode(&value) != nil {
+			return skipSpaceToNewline(data[offset:]), jsonDocs
+		}
+		offset = decoder.InputOffset()
+		jsonDocs++
+	}
+}
+
+// skipSpaceToNewline drops the white space the decoder drops when it turns to
+// YAML: up to and including the first newline.
+func skipSpaceToNewline(data []byte) []byte {
+	trimmed := bytes.TrimLeftFunc(data, unicode.IsSpace)
+	if i := bytes.IndexByte(data[:len(data)-len(trimmed)], '\n'); i >= 0 {
+		return data[i+1:]
+	}
+	return trimmed
+}
+
+// holdsLostObject drops the trailing markers, comments and directives first,
+// because yaml/v3 fails on a %YAML 1.2 directive that the decoder never reads.
+func holdsLostObject(piece []byte) bool {
+	lines := strings.Split(string(piece), "\n")
+	for len(lines) > 0 && !holdsContent(lines[len(lines)-1]) {
+		lines = lines[:len(lines)-1]
+	}
+	decoder := yamlv3.NewDecoder(strings.NewReader(strings.Join(lines, "\n")))
+	var first yamlv3.Node
+	if err := decoder.Decode(&first); err != nil {
+		return false
+	}
+	return repeatsObjectKey(&first) || !errors.Is(decoder.Decode(&yamlv3.Node{}), io.EOF)
+}
+
+// repeatsObjectKey needs no check of the node's type: the decoder has already
+// rejected any first document that is neither a mapping nor null.
+func repeatsObjectKey(doc *yamlv3.Node) bool {
+	seen := map[string]bool{}
+	pairs := doc.Content[0].Content
+	for i := 0; i < len(pairs); i += 2 {
+		// An alias node's Value is its anchor's name, not the key.
+		key := pairs[i].Value
+		if pairs[i].Kind != yamlv3.ScalarNode || key != "kind" && key != "metadata" {
+			continue
+		}
+		if seen[key] {
+			return true
+		}
+		seen[key] = true
+	}
+	return false
+}
+
+// holdsContent reports whether line is more than a marker, comment, directive or
+// blank.
+func holdsContent(line string) bool {
+	if strings.HasPrefix(line, "%") {
+		return false
+	}
+	line = strings.TrimSpace(strings.TrimPrefix(line, documentEnd))
+	return line != "" && !strings.HasPrefix(line, "#")
+}
