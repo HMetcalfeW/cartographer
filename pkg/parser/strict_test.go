@@ -180,7 +180,7 @@ func TestParseYAML_LostObjectCheckKeepsDecoderErrors(t *testing.T) {
 		input   string
 		wantErr string
 	}{
-		{name: "content on the separator line", input: cmA + "--- foo\n" + cmB, wantErr: "invalid Yaml document separator: foo"},
+		{name: "content on the separator line", input: cmA + "--- foo\n" + cmB, wantErr: "invalid Yaml document separator: only a comment may follow `---`"},
 		{name: "first object does not parse", input: cmA + "---\nkind: [x\n", wantErr: "document 2: error converting YAML to JSON"},
 		{name: "two JSON values, then YAML", input: jsonA + jsonB + cmA, wantErr: "document 3: invalid character"},
 		{
@@ -191,7 +191,7 @@ func TestParseYAML_LostObjectCheckKeepsDecoderErrors(t *testing.T) {
 		{
 			name:    "unrendered Helm template",
 			input:   "{{ if .Values.enabled }}\n" + cmA + "{{ end }}\n",
-			wantErr: "document 1: json: offset 2: invalid character '{'",
+			wantErr: "document 1: json: offset 2: invalid character looking for beginning of object key string",
 		},
 		{name: "scalar then more text", input: "\"404: Not Found\"\nfoo\n", wantErr: "document 1: expected a mapping"},
 		{
