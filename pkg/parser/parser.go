@@ -7,7 +7,6 @@ import (
 	"io"
 	"strings"
 
-	log "github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
@@ -19,10 +18,11 @@ const (
 
 // ParseYAML parses raw YAML or JSON bytes (potentially multi-document) and
 // returns the Kubernetes objects it contains. Empty and comment-only documents
-// are skipped, `kind: List` documents are flattened into their items, and any
-// decode or validation failure is reported with its 1-based document number.
-// The number counts YAML documents as the decoder splits them (empty documents
-// included), not file lines.
+// are skipped, List documents are flattened into their items, and any decode or
+// validation failure is reported with its 1-based document number, as is an
+// object that a missing `---` would silently drop. The number counts YAML
+// documents as the decoder splits them (empty documents included), not file
+// lines.
 func ParseYAML(data []byte) ([]*unstructured.Unstructured, error) {
 	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), bufferBytes)
 
@@ -30,10 +30,14 @@ func ParseYAML(data []byte) ([]*unstructured.Unstructured, error) {
 	for n := 1; ; n++ {
 		var doc any
 		if err := decoder.Decode(&doc); err != nil {
-			if errors.Is(err, io.EOF) {
-				return objs, nil
+			if !errors.Is(err, io.EOF) {
+				return nil, fmt.Errorf("document %d: %w", n, err)
 			}
-			return nil, fmt.Errorf("document %d: %w", n, err)
+			// Checked last, so that input the decoder rejects keeps its own error.
+			if err := checkLostObjects(data); err != nil {
+				return nil, err
+			}
+			return objs, nil
 		}
 		if doc == nil {
 			continue
@@ -70,18 +74,14 @@ func appendObject(objs []*unstructured.Unstructured, obj map[string]any, where s
 		return appendListItems(objs, u, where)
 	}
 
-	if u.GetName() != "" {
-		return append(objs, u), nil
+	if u.GetName() == "" {
+		gn := u.GetGenerateName()
+		if gn == "" {
+			return nil, fmt.Errorf("%s: %s is missing metadata.name", where, u.GetKind())
+		}
+		u.SetName(gn + "*")
 	}
-	if gn := u.GetGenerateName(); gn != "" {
-		log.WithFields(log.Fields{
-			"func":         "appendObject",
-			"kind":         u.GetKind(),
-			"generateName": gn,
-		}).Warn("Skipping object with generateName and no name")
-		return objs, nil
-	}
-	return nil, fmt.Errorf("%s: %s is missing metadata.name", where, u.GetKind())
+	return append(objs, u), nil
 }
 
 func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstructured, where string) ([]*unstructured.Unstructured, error) {
@@ -99,6 +99,7 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 		if !ok {
 			return nil, fmt.Errorf("%s: expected a mapping, got %T", itemWhere, item)
 		}
+		fillFromList(m, list)
 		objs, err = appendObject(objs, m, itemWhere)
 		if err != nil {
 			return nil, err
@@ -107,12 +108,24 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 	return objs, nil
 }
 
-// isList reports whether u is a List-style kind. A *List kind with null or
-// missing items is an empty list, unless it carries a metadata.name, in which
-// case it is an ordinary custom resource that happens to end in "List".
-func isList(u *unstructured.Unstructured) bool {
-	if !strings.HasSuffix(u.GetKind(), listKind) {
-		return false
+// fillFromList gives an item of a typed list, such as DeploymentList, the kind
+// and apiVersion that raw API responses leave out.
+func fillFromList(item map[string]any, list *unstructured.Unstructured) {
+	kind := strings.TrimSuffix(list.GetKind(), listKind)
+	if kind == "" {
+		return
 	}
-	return u.Object["items"] != nil || u.GetName() == ""
+	if item["kind"] == nil {
+		item["kind"] = kind
+	}
+	if item["apiVersion"] == nil {
+		item["apiVersion"] = list.GetAPIVersion()
+	}
+}
+
+// isList reports whether u is a list to flatten. List metadata has no name, so
+// a named *List kind is an ordinary custom resource; a plain List is always one.
+func isList(u *unstructured.Unstructured) bool {
+	kind := u.GetKind()
+	return kind == listKind || strings.HasSuffix(kind, listKind) && u.GetName() == ""
 }
