@@ -13,6 +13,17 @@ import (
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
+var (
+	// mermaidNames joins the two lines of each Mermaid label and writes the
+	// abbreviated kinds out, so that a node reads as Kind/name.
+	mermaidNames = strings.NewReplacer(
+		`["HPA<br/>`, `["HorizontalPodAutoscaler/`,
+		`["PDB<br/>`, `["PodDisruptionBudget/`,
+		`["PVC<br/>`, `["PersistentVolumeClaim/`,
+		"<br/>", "/",
+	)
+)
+
 // assertInEveryFormat fails unless every name appears in the DOT, Mermaid, JSON
 // and tree output of g, and, when dot is installed, g renders to PNG and to an
 // SVG that contains every name.
@@ -60,7 +71,7 @@ func textOutputs(t *testing.T, g *dependency.Graph) map[string]string {
 
 	outputs := map[string]string{
 		"DOT":     dependency.GenerateDOT(g),
-		"Mermaid": dependency.GenerateMermaid(g),
+		"Mermaid": mermaidNames.Replace(dependency.GenerateMermaid(g)),
 		"JSON":    strings.Join(ids, "\n"),
 		"tree":    dependency.GenerateTree(g, dependency.TreeOptions{}),
 	}

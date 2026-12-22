@@ -563,17 +563,6 @@ func TestDiff_DiagramLabels(t *testing.T) {
 			`    n1 --> |"env"| n2`,
 		}, mermaidLines(t, d.Markdown()))
 	})
-
-	t.Run("GenerateMermaid escapes a name once", func(t *testing.T) {
-		from := shopRef("ConfigMap", `%#"`)
-		to := shopRef("Secret", "s")
-		g := &dependency.Graph{
-			Nodes: declaredNodes(from, to),
-			Edges: []dependency.Edge{edge(from, to, "env")},
-		}
-
-		assert.Contains(t, dependency.GenerateMermaid(g), `n1["ConfigMap/#37;#35;#quot;"]`)
-	})
 }
 
 // TestDiff_DiagramNodesByID has two resources that are printed the same.

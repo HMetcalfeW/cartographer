@@ -94,8 +94,15 @@ type resources struct {
 
 func assertNamed(t *testing.T, output []byte, want resources) {
 	t.Helper()
-	// Undo the escaping that each format applies to a name.
-	text := strings.NewReplacer(`\"`, `"`, "#quot;", `"`).Replace(html.UnescapeString(string(output)))
+	// Undo the escaping that each format applies to a name, and join the two
+	// lines of a Mermaid label, writing an abbreviated kind out.
+	text := strings.NewReplacer(
+		`\"`, `"`, "#quot;", `"`,
+		`["HPA<br/>`, `["HorizontalPodAutoscaler/`,
+		`["PDB<br/>`, `["PodDisruptionBudget/`,
+		`["PVC<br/>`, `["PersistentVolumeClaim/`,
+		"<br/>", "/",
+	).Replace(html.UnescapeString(string(output)))
 	for _, name := range want.present {
 		assert.True(t, named(text, name), "%s is not named in:\n%s", name, text)
 	}
