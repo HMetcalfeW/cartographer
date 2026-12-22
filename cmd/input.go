@@ -30,8 +30,8 @@ const (
 	stdinName = "stdin"
 	noInput   = "no input: give a PATH, pipe manifests on stdin, or use --cluster"
 	// notInKind is what no kind holds: an entry with any of it was meant as a
-	// glob, or has a stray space after a comma.
-	notInKind = `*?[\ `
+	// glob or a name, or has a stray space or tab next to it.
+	notInKind = "*?[\\/ \t"
 )
 
 // inputOptions are the flags of a command that reads manifests or a cluster.
@@ -49,9 +49,12 @@ func (o *inputOptions) addFlags(cmd *cobra.Command) {
 	fs.StringVar(&o.context, "context", "", "Kubeconfig context to read (requires --cluster)")
 	fs.StringVarP(&o.namespace, "namespace", "n", "",
 		"Namespace to read with --cluster; otherwise the namespace of objects that name none")
-	fs.StringSliceVar(&o.exclude, "exclude", nil,
-		"Kinds (Kind or Kind.group), or [namespace/]Kind/name globs, to leave out; "+
-			"replaces the config's exclude keys ('' leaves out nothing)")
+	// Not a StringSlice, which reads one CSV record and so drops every line of a
+	// value after the first.
+	fs.StringArrayVar(&o.exclude, "exclude", nil,
+		"Leave out these `entries` (Kind, Kind.group or [namespace/]Kind/name globs); replaces "+
+			"the config's exclude keys and the default, which hides Pods and ReplicaSets that "+
+			"belong to another object ('' leaves out nothing)")
 }
 
 // validate rejects flags that do not go with each other or with path.
@@ -100,7 +103,7 @@ func (o *inputOptions) exclusions(cfg excludeConfig) (exclusions, error) {
 	if o.exclude != nil {
 		return parseExclude(o.exclude)
 	}
-	patterns, err := cfg.patterns()
+	patterns, err := cfg.parse()
 	if err != nil {
 		return exclusions{}, err
 	}
@@ -282,18 +285,21 @@ type exclusions struct {
 	owned bool
 }
 
-// parseExclude reads the entries of --exclude. One with a "/" is a pattern, any
-// other a kind.
-func parseExclude(entries []string) (exclusions, error) {
+// parseExclude reads the values of --exclude, each a list separated by commas or
+// line breaks. An entry with a "/" is a pattern, any other a kind.
+func parseExclude(values []string) (exclusions, error) {
+	separator := func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }
 	var kinds, names []string
-	for _, entry := range entries {
-		switch {
-		case strings.Contains(entry, "/"):
-			names = append(names, entry)
-		case entry == "" || strings.ContainsAny(entry, notInKind):
-			return exclusions{}, fmt.Errorf("invalid kind %q: a glob is written as Kind/name or */name", entry)
-		default:
-			kinds = append(kinds, entry)
+	for _, value := range values {
+		for _, entry := range strings.FieldsFunc(value, separator) {
+			switch {
+			case strings.Contains(entry, "/"):
+				names = append(names, entry)
+			case !validKind(entry):
+				return exclusions{}, fmt.Errorf("invalid kind %q: a glob is written as Kind/name or */name", entry)
+			default:
+				kinds = append(kinds, entry)
+			}
 		}
 	}
 	patterns, err := parsePatterns(names)
@@ -301,6 +307,12 @@ func parseExclude(entries []string) (exclusions, error) {
 		return exclusions{}, err
 	}
 	return exclusions{kinds: kinds, patterns: patterns}, nil
+}
+
+// validKind reports whether entry can name a kind. One that cannot would exclude
+// nothing without a word.
+func validKind(entry string) bool {
+	return entry != "" && !strings.ContainsAny(entry, notInKind)
 }
 
 func parsePatterns(entries []string) ([]dependency.Pattern, error) {

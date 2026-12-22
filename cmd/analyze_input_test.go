@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -101,6 +102,23 @@ kind: Secret
 metadata:
   name: internal-cert
   ownerReferences: [{apiVersion: example.com/v1, kind: Certificate, name: internal, uid: "2"}]
+`
+
+	// ownedOthersYAML adds to controllersYAML objects of other kinds that have
+	// an owner.
+	ownedOthersYAML = `---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: owned-job
+  ownerReferences: [{apiVersion: batch/v1, kind: CronJob, name: nightly, uid: "3"}]
+spec: {template: {spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}}}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: web-tls
+  ownerReferences: [{apiVersion: cert-manager.io/v1, kind: Certificate, name: web, uid: "4"}]
 `
 
 	valuesYAML = "replicaCount: 2\nimage:\n  tag: latest\n"
@@ -346,15 +364,56 @@ func TestAnalyzeCommand_ExcludeFlag_ReplacesConfig(t *testing.T) {
 	}
 }
 
-// Without a choice, only what a controller created is left out.
+// A value is a list separated by commas or line breaks, as one read from a file
+// is, and the values of a repeated flag add up.
+func TestAnalyzeCommand_ExcludeFlag_Lists(t *testing.T) {
+	both := resources{
+		present: []string{"Pod/owned-pod", "Secret/creds"},
+		absent:  []string{"Deployment/web", "bare-pod", "bare-rs"},
+	}
+	nothing := resources{present: []string{
+		"Deployment/web", "ReplicaSet/bare-rs", "Pod/bare-pod", "Pod/owned-pod", "Secret/only-owned",
+	}}
+
+	tests := []struct {
+		name string
+		args []string
+		want resources
+	}{
+		{name: "one per line", args: []string{"--exclude", "Deployment\n*/bare-*"}, want: both},
+		{name: "trailing newline", args: []string{"--exclude", "Deployment\n*/bare-*\n"}, want: both},
+		{name: "carriage returns", args: []string{"--exclude", "Deployment\r\n*/bare-*\r\n"}, want: both},
+		{name: "repeated", args: []string{"--exclude", "Deployment", "--exclude", "*/bare-*"}, want: both},
+		{name: "mixed and empty parts", args: []string{"--exclude", ",Deployment,,\n\n,*/bare-*,"}, want: both},
+		{name: "empty", args: []string{"--exclude", ""}, want: nothing},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertEveryFormat(t, controllersYAML, tt.want, tt.want, tt.args...)
+		})
+	}
+}
+
+func TestAnalyzeCommand_ExcludeFlag_Help(t *testing.T) {
+	code, stdout, _ := run(t, "", "analyze", "--help")
+
+	require.Equal(t, 0, code)
+	assert.Contains(t, stdout, "--exclude entries ")
+	assert.Contains(t, stdout, "and the default, which hides Pods and ReplicaSets that belong to another object")
+	assert.NotContains(t, stdout, "stringArray")
+}
+
+// Without a choice, only the Pods and ReplicaSets that have an owner are left
+// out.
 func TestAnalyzeCommand_DefaultExclude(t *testing.T) {
 	want := resources{
-		present: []string{"Pod/bare-pod", "ReplicaSet/bare-rs", "Secret/creds"},
+		present: []string{"Pod/bare-pod", "ReplicaSet/bare-rs", "Secret/creds", "Job/owned-job", "Secret/web-tls"},
 		// only-owned is absent from the input and referred to by an owned Pod
 		// alone. Deployment/web has no edge but those of its ReplicaSet.
 		absent: []string{"owned-pod", "web-owned-rs", "only-owned", "Deployment/web"},
 	}
-	assertEveryFormat(t, controllersYAML, want, want)
+	assertEveryFormat(t, controllersYAML+ownedOthersYAML, want, want)
 
 	t.Run("names in the config keep the default", func(t *testing.T) {
 		config := writeTestInput(t, "exclude:\n  names: [bare-pod]\n")
@@ -489,7 +548,7 @@ func TestAnalyzeCommand_UsageErrors(t *testing.T) {
 		{name: "bad glob", args: []string{"--exclude", "Secret/[", missing}, want: pattern + `"Secret/[": syntax error in pattern`},
 		{name: "glob as a kind", args: []string{"--exclude", "kube-*", missing}, want: `--exclude: invalid kind "kube-*"` + glob},
 		{name: "space after a comma", args: []string{"--exclude", "Pod, Secret", missing}, want: `--exclude: invalid kind " Secret"` + glob},
-		{name: "trailing comma", args: []string{"--exclude", "Pod,", missing}, want: `--exclude: invalid kind ""` + glob},
+		{name: "indented line", args: []string{"--exclude", "Pod\n\tSecret", missing}, want: `--exclude: invalid kind "\tSecret"` + glob},
 		{name: "unknown format", args: []string{"--output-format", "gif", missing}, want: "unknown output format: gif"},
 		{name: "image on stdout", args: []string{"--output-format", "png", missing}, want: "--output-file is required for png format (binary data cannot be printed to stdout)"},
 		{name: "with stdin", args: []string{"--output-format", "gif"}, want: "unknown output format: gif"},
@@ -538,6 +597,41 @@ func TestAnalyzeCommand_InvalidConfigExcludeName(t *testing.T) {
 				"Error: config file \""+config+"\": exclude.names: invalid pattern \"a//b\": empty part\n", stderr)
 		})
 	}
+}
+
+// A kind that can name nothing would exclude nothing and turn the default off.
+func TestAnalyzeCommand_InvalidConfigExcludeKind(t *testing.T) {
+	tests := []struct {
+		name, kinds, invalid string
+	}{
+		{name: "glob", kinds: `["Secret*"]`, invalid: "Secret*"},
+		{name: "name", kinds: `[ConfigMap/foo]`, invalid: "ConfigMap/foo"},
+		{name: "two in one", kinds: `["Pod, Secret"]`, invalid: "Pod, Secret"},
+		{name: "null", kinds: `[null]`},
+		{name: "after a valid one", kinds: `[Pod, ""]`},
+	}
+
+	for _, tt := range tests {
+		config := writeTestInput(t, "exclude:\n  kinds: "+tt.kinds+"\n")
+		for source, extra := range map[string][]string{"alone": nil, "with --exclude": {"--exclude", "Secret"}} {
+			t.Run(tt.name+" "+source, func(t *testing.T) {
+				code, stdout, stderr := runWith(t, unread{t}, append([]string{"analyze", "--config", config}, extra...)...)
+
+				assert.Equal(t, 2, code)
+				assert.Empty(t, stdout)
+				assert.Equal(t, fmt.Sprintf("Error: config file %q: exclude.kinds: invalid kind %q: "+
+					"names and globs go in exclude.names\n", config, tt.invalid), stderr)
+			})
+		}
+	}
+
+	t.Run("a kind with its group is valid", func(t *testing.T) {
+		config := writeTestInput(t, "exclude:\n  kinds: [Certificate.cert-manager.io]\n")
+
+		code, _, stderr := run(t, twoGroupsYAML, "analyze", "--config", config)
+
+		assert.Equal(t, 0, code, stderr)
+	})
 }
 
 func TestAnalyzeCommand_NoObjects(t *testing.T) {

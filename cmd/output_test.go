@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,16 +27,12 @@ func mode(t *testing.T, path string) fs.FileMode {
 	return info.Mode()
 }
 
-// assertOnly fails if a temporary file or directory was left next to the output.
-func assertOnly(t *testing.T, dir string, names ...string) {
+// skipAsRoot skips a test of permissions, which do not bind root.
+func skipAsRoot(t *testing.T) {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	found := make([]string, len(entries))
-	for i, e := range entries {
-		found[i] = e.Name()
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
 	}
-	assert.ElementsMatch(t, names, found)
 }
 
 func TestWriteOutput(t *testing.T) {
@@ -48,10 +45,9 @@ func TestWriteOutput(t *testing.T) {
 	})
 
 	t.Run("a new file has the usual mode", func(t *testing.T) {
-		dir := t.TempDir()
 		usual := filepath.Join(t.TempDir(), "usual")
 		require.NoError(t, os.WriteFile(usual, nil, 0o644))
-		path := filepath.Join(dir, "graph.dot")
+		path := filepath.Join(t.TempDir(), "graph.dot")
 		var stdout bytes.Buffer
 
 		require.NoError(t, writeOutput(&stdout, path, []byte("graph")))
@@ -59,19 +55,16 @@ func TestWriteOutput(t *testing.T) {
 		assertContent(t, path, "graph")
 		assert.Equal(t, mode(t, usual), mode(t, path))
 		assert.Empty(t, stdout.String())
-		assertOnly(t, dir, "graph.dot")
 	})
 
-	t.Run("a replaced file keeps its mode", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "graph.dot")
+	t.Run("a longer file is truncated and keeps its mode", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "graph.dot")
 		require.NoError(t, os.WriteFile(path, []byte("an older, longer graph"), 0o600))
 
 		require.NoError(t, writeOutput(nil, path, []byte("graph")))
 
 		assertContent(t, path, "graph")
 		assert.Equal(t, fs.FileMode(0o600), mode(t, path))
-		assertOnly(t, dir, "graph.dot")
 	})
 
 	t.Run("a symlink is written through", func(t *testing.T) {
@@ -92,6 +85,31 @@ func TestWriteOutput(t *testing.T) {
 		assert.NotZero(t, mode(t, os.DevNull)&fs.ModeCharDevice)
 	})
 
+	t.Run("a file in a directory that takes no new files", func(t *testing.T) {
+		skipAsRoot(t)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "graph.dot")
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
+		require.NoError(t, os.Chmod(dir, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+		require.NoError(t, writeOutput(nil, path, []byte("graph")))
+
+		assertContent(t, path, "graph")
+	})
+
+	t.Run("a read-only file is refused", func(t *testing.T) {
+		skipAsRoot(t)
+		path := filepath.Join(t.TempDir(), "graph.dot")
+		require.NoError(t, os.WriteFile(path, []byte("keep me"), 0o444))
+
+		err := writeOutput(nil, path, []byte("graph"))
+
+		assert.EqualError(t, err, fmt.Sprintf("failed to write %q: permission denied", path))
+		assertContent(t, path, "keep me")
+		assert.Equal(t, fs.FileMode(0o444), mode(t, path))
+	})
+
 	for name, path := range map[string]string{
 		"a missing directory":         filepath.Join(t.TempDir(), "absent", "graph.dot"),
 		"a directory in its place":    t.TempDir(),
@@ -102,7 +120,7 @@ func TestWriteOutput(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), fmt.Sprintf("failed to write %q: ", path))
-			assert.NotContains(t, err.Error(), ".cartographer-")
+			assert.Equal(t, 1, strings.Count(err.Error(), path), err.Error())
 		})
 	}
 }
