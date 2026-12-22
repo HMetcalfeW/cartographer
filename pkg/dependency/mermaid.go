@@ -12,8 +12,8 @@ import (
 var mermaidEscaper = strings.NewReplacer(`"`, "#quot;")
 
 // GenerateMermaid produces a Mermaid flowchart (left-to-right) with resources
-// color-coded by category via classDef directives. Only nodes that participate
-// in at least one edge are emitted.
+// color-coded by category via classDef directives. Only the nodes that Connected
+// returns are emitted.
 // Nodes get sequential IDs (n1, n2, ...) in graph order. Names cannot be
 // sanitized into Mermaid identifiers without collisions, because Kubernetes
 // names may contain both "-" and "."; the readable name goes in the quoted
