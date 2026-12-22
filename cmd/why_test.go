@@ -267,7 +267,13 @@ func TestWhyCommand_Path(t *testing.T) {
 		{
 			name: "through an excluded object",
 			args: []string{"Secret/db-creds", "Ingress/shop", "--exclude", "Deployment"},
-			want: "no path from default/Ingress/shop to default/Secret/db-creds\n",
+			want: "no path from default/Ingress/shop to default/Secret/db-creds" +
+				" except through excluded resources; --exclude '' shows it\n",
+		},
+		{
+			name: "none, and something else excluded",
+			args: []string{"Secret/unused", "Ingress/shop", "--exclude", "Deployment"},
+			want: "no path from default/Ingress/shop to default/Secret/unused\n",
 		},
 	}
 	for _, tt := range noPath {
@@ -398,6 +404,30 @@ func TestWhyCommand_Excluded(t *testing.T) {
 		assert.Contains(t, assertWhy(t, ownedPod, "Secret/gone", "--exclude", ""), "Pod/web-1")
 	})
 
+	const (
+		hidden   = "only excluded resources depend on default/Secret/gone; --exclude '' shows them\n"
+		declared = "\n---\napiVersion: v1\nkind: Secret\nmetadata: {name: gone}\n"
+		unused   = "---\napiVersion: v1\nkind: Secret\nmetadata: {name: spare}\n"
+	)
+
+	t.Run("what depends on TARGET", func(t *testing.T) {
+		assert.Equal(t, hidden, assertWhy(t, ownedPod+declared, "Secret/gone"))
+		assert.Equal(t, hidden, assertWhy(t, ownedPod+declared, "Secret/gone", "-q"))
+	})
+
+	t.Run("what depends on one of two", func(t *testing.T) {
+		assert.Equal(t, hidden+"nothing in the input depends on default/Secret/spare\n",
+			assertWhy(t, ownedPod+declared+unused, "Secret/*"))
+	})
+
+	t.Run("beside one that has a tree", func(t *testing.T) {
+		got := assertWhy(t, whyShop+"---"+ownedPod+declared, "Secret/*")
+
+		assert.Contains(t, treeNames(got), "Deployment/api")
+		assert.True(t, strings.HasSuffix(got, "\n"+hidden), got)
+		assert.NotContains(t, got, "nothing in the input", "the tree shows that default/Secret/unused is alone")
+	})
+
 	t.Run("a name that nothing has", func(t *testing.T) {
 		stderr := assertWhyError(t, ownedPod, "Pod/web-2: no resource matches\n", "Pod/web-2")
 
@@ -494,6 +524,15 @@ func TestWhyCommand_Cluster(t *testing.T) {
 		assert.Contains(t, stdout.String(), "Deployment/api")
 	})
 
+	t.Run("at a terminal", func(t *testing.T) {
+		isolate(t)
+		serveObjects(t, items)
+
+		code := Main([]string{"why", "Secret/creds", "--cluster", "-A"}, terminal{unread{t}}, io.Discard, io.Discard)
+
+		assert.Equal(t, exitOK, code)
+	})
+
 	t.Run("that fails", func(t *testing.T) {
 		isolate(t)
 		useCluster(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
@@ -557,7 +596,7 @@ metadata: {name: "s\e[31m"}
 ---
 apiVersion: v1
 kind: Secret
-metadata: {name: "t\u009b2J"}
+metadata: {name: "t\u009b2J\nerror: forged"}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -578,9 +617,9 @@ spec:
 		{name: "tree", args: []string{"Secret/s*"}, want: `Secret/s\x1b[31m`},
 		{name: "nothing depends", args: []string{"ConfigMap/*"}, want: `default/ConfigMap/c\x1b]0;x\a`},
 		{name: "path", args: []string{"Secret/s*", "Pod/*"}, want: `Pod/p\rq`},
-		{name: "no path", args: []string{"Secret/t*", "Pod/*"}, code: exitFound, want: `default/Secret/t\u009b2J`},
+		{name: "no path", args: []string{"Secret/t*", "Pod/*"}, code: exitFound, want: `default/Secret/t\u009b2J\nerror: forged`},
 		{name: "same resource", args: []string{"Pod/*", "Pod/*"}, want: `default/Pod/p\rq`},
-		{name: "matches", args: []string{"Secret/*", "Pod/*"}, code: exitError, want: `default/Secret/s\x1b[31m`},
+		{name: "matches", args: []string{"Secret/*", "Pod/*"}, code: exitError, want: "\n\tdefault/Secret/s\\x1b[31m\n\tdefault/Secret/t\\u009b2J\\nerror: forged\n"},
 		{name: "no match", args: []string{"a\x1b2J"}, code: exitError, want: `a\x1b2J: no resource matches`},
 	}
 	for _, tt := range tests {
@@ -589,7 +628,7 @@ spec:
 
 			assert.Equal(t, tt.code, code, stderr)
 			assert.Contains(t, stdout+stderr, tt.want)
-			for _, raw := range []string{"\x1b", "\u009b", "\r", "\a"} {
+			for _, raw := range []string{"\x1b", "\u009b", "\r", "\a", "\nerror: forged"} {
 				assert.NotContains(t, stdout+stderr, raw)
 			}
 		})
