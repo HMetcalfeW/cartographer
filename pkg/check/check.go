@@ -46,7 +46,8 @@ var (
 )
 
 // Finding is one way in which From depends on To, which is not in the input.
-// From and To are IDs, as dependency.Ref.ID writes them.
+// From and To are IDs, as dependency.Ref.ID writes them. For the reason
+// "unpinnedImage", To is instead an image of From, as written.
 type Finding struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
@@ -61,7 +62,8 @@ type Skip struct {
 }
 
 // Report is the result of Run. Findings and Skipped have the order of the
-// graph's edges, which Build sorts by From, To and Reason.
+// graph's edges, which Build sorts by From, To and Reason. Those about images
+// follow, by From and To.
 type Report struct {
 	Findings []Finding
 	Skipped  []Skip
@@ -82,6 +84,10 @@ type Options struct {
 	AssumeExists []dependency.Pattern
 	// Baseline lists findings that are already known.
 	Baseline []Finding
+	// Images also reports container images that have no digest and either no
+	// tag or the tag "latest". Without it, Baseline entries about images are
+	// neither used nor counted as stale.
+	Images bool
 }
 
 // candidate is one reason of an edge whose To is not declared.
@@ -114,21 +120,30 @@ func Run(g *dependency.Graph, opts Options) Report {
 	for _, x := range c.candidates(g) {
 		f := x.finding()
 		matched[f] = true
-		if why := c.escape(x); why != "" {
-			report.Skipped = append(report.Skipped, Skip{Finding: f, Why: why})
-			continue
-		}
-		report.Findings = append(report.Findings, f)
+		report.add(f, c.escape(x))
+	}
+	if opts.Images {
+		c.checkImages(g, &report, matched)
 	}
 	// Against every candidate, so that an entry which an earlier escape took
 	// over is not reported as out of date.
 	for _, f := range opts.Baseline {
-		if !matched[f] {
+		// An image entry can only be judged when the images were read.
+		if !matched[f] && (opts.Images || f.Reason != reasonUnpinnedImage) {
 			report.Stale++
 		}
 	}
 
 	return report
+}
+
+// add files f under the findings, or under the skips when why names an escape.
+func (r *Report) add(f Finding, why string) {
+	if why != "" {
+		r.Skipped = append(r.Skipped, Skip{Finding: f, Why: why})
+		return
+	}
+	r.Findings = append(r.Findings, f)
 }
 
 func newChecker(g *dependency.Graph, opts Options) *checker {

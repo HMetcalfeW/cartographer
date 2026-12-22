@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -800,4 +801,215 @@ func TestCheckCommand_Cluster(t *testing.T) {
 		assert.Empty(t, stdout)
 		assert.Contains(t, stderr, "failed to create cluster client")
 	})
+}
+
+// floating has a broken reference and two images without a fixed version, one
+// of them in an owned Pod, which is excluded by default.
+const floating = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec:
+  template:
+    spec:
+      initContainers: [{name: init, image: busybox}]
+      containers:
+        - {name: a, image: "nginx:latest", envFrom: [{secretRef: {name: gone}}]}
+        - {name: b, image: "nginx:latest"}
+        - {name: c, image: "redis:7"}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-1
+  namespace: shop
+  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: web-abc, uid: u}]
+spec:
+  containers: [{name: a, image: "nginx:latest"}]
+`
+
+const (
+	missingGone  = "shop/Deployment/web -> shop/Secret/gone (envFrom)"
+	imageBusybox = "shop/Deployment/web -> busybox (unpinnedImage)"
+	imageNginx   = "shop/Deployment/web -> nginx:latest (unpinnedImage)"
+	imageOwned   = "shop/Pod/web-1 -> nginx:latest (unpinnedImage)"
+
+	errorGone   = "ERROR " + missingGone + ": not in input\n"
+	warnBusybox = "WARN shop/Deployment/web -> busybox: image has no fixed tag or digest\n"
+	warnNginx   = "WARN shop/Deployment/web -> nginx:latest: image has no fixed tag or digest\n"
+)
+
+// assertImages runs "check --images args" in text and in JSON, on stdout and in
+// a file, each with and without -q, and asserts the report, the exit code and
+// that stderr is empty. text is the whole text report.
+func assertImages(t *testing.T, stdin, text string, want wantReport, args ...string) {
+	t.Helper()
+	for _, format := range []string{formatText, formatJSON} {
+		for _, toFile := range []bool{false, true} {
+			for _, quiet := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s file=%v quiet=%v", format, toFile, quiet), func(t *testing.T) {
+					all := append([]string{"check", "--images", "-o", format}, args...)
+					file := filepath.Join(t.TempDir(), "report")
+					if toFile {
+						all = append(all, "--out", file)
+					}
+					if quiet {
+						all = append(all, "-q")
+					}
+
+					code, stdout, stderr := run(t, stdin, all...)
+
+					assert.Equal(t, want.code(), code, stderr)
+					assert.Empty(t, stderr)
+					if toFile {
+						assert.Empty(t, stdout)
+						data, err := os.ReadFile(file)
+						require.NoError(t, err)
+						stdout = string(data)
+					}
+					if format == formatText {
+						assert.Equal(t, text, stdout)
+						return
+					}
+					assertJSONReport(t, []byte(stdout), want)
+				})
+			}
+		}
+	}
+}
+
+func TestCheckCommand_Images(t *testing.T) {
+	t.Run("with a broken reference", func(t *testing.T) {
+		assertImages(t, floating,
+			errorGone+warnBusybox+warnNginx+"1 broken reference; 2 unpinned images; 1 skipped (1 excluded)\n",
+			wantReport{found: []string{missingGone, imageBusybox, imageNginx}, skipped: []string{imageOwned + " excluded"}})
+	})
+
+	t.Run("images alone fail the run", func(t *testing.T) {
+		assertImages(t, floating,
+			warnBusybox+warnNginx+"0 broken references; 2 unpinned images; 2 skipped (1 excluded, 1 assumed)\n",
+			wantReport{
+				found:   []string{imageBusybox, imageNginx},
+				skipped: []string{missingGone + " assumed", imageOwned + " excluded"},
+			}, "--assume-exists", "Secret/gone")
+	})
+
+	t.Run("pinned images pass", func(t *testing.T) {
+		assertImages(t, brokenShop+shopObjects, "0 broken references; 1 skipped (1 optional)\n", shopWhole())
+	})
+
+	t.Run("an owned Pod that is not excluded", func(t *testing.T) {
+		assertImages(t, floating,
+			errorGone+warnBusybox+warnNginx+
+				"WARN shop/Pod/web-1 -> nginx:latest: image has no fixed tag or digest\n"+
+				"1 broken reference; 3 unpinned images\n",
+			wantReport{found: []string{missingGone, imageBusybox, imageNginx, imageOwned}}, "--exclude", "")
+	})
+
+	for _, entry := range []string{"Deployment", "shop/Deployment/web"} {
+		t.Run("excluded by "+entry, func(t *testing.T) {
+			assertImages(t, floating,
+				"0 broken references; 4 skipped (4 excluded)\n",
+				wantReport{skipped: []string{
+					missingGone + " excluded", imageBusybox + " excluded", imageNginx + " excluded", imageOwned + " excluded",
+				}}, "--exclude", "Pod", "--exclude", entry)
+		})
+	}
+
+	t.Run("without the flag", func(t *testing.T) {
+		const report = errorGone + "1 broken reference\n"
+
+		code, stdout, stderr := run(t, floating, "check")
+		assert.Equal(t, exitFound, code)
+		assert.Equal(t, report, stdout)
+		assert.Empty(t, stderr)
+
+		_, off, _ := run(t, floating, "check", "--images=false")
+		assert.Equal(t, report, off)
+
+		_, document, _ := run(t, floating, "check", "-o", "json")
+		assert.Equal(t, `{
+  "schemaVersion": 1,
+  "findings": [
+    {
+      "from": "shop/Deployment/web",
+      "to": "shop/Secret/gone",
+      "reason": "envFrom"
+    }
+  ],
+  "skipped": []
+}
+`, document)
+
+		code, stdout, _ = run(t, "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec: {containers: [{image: nginx}]}\n", "check")
+		assert.Equal(t, exitOK, code)
+		assert.Empty(t, stdout)
+	})
+
+	t.Run("an input error", func(t *testing.T) {
+		assertCheckError(t, "a: [", "failed to parse YAML content", "--images")
+	})
+}
+
+func TestCheckCommand_ImagesBaseline(t *testing.T) {
+	const (
+		baselinedRef = "0 broken references; 1 skipped (1 baselined)"
+		owned        = imageOwned + " excluded"
+	)
+	whole := wantReport{skipped: []string{
+		missingGone + " baselined", imageBusybox + " baselined", imageNginx + " baselined", owned,
+	}}
+	const wholeText = "0 broken references; 4 skipped (1 excluded, 3 baselined)\n"
+
+	t.Run("written and read with images", func(t *testing.T) {
+		assertImages(t, floating, wholeText, whole, "--baseline", writeBaseline(t, floating, "--images"))
+	})
+
+	t.Run("written with a baseline replaces it", func(t *testing.T) {
+		second := writeBaseline(t, floating, "--images", "--baseline", writeBaseline(t, floating, "--images"))
+
+		assertImages(t, floating, wholeText, whole, "--baseline", second)
+	})
+
+	t.Run("written with images, read without", func(t *testing.T) {
+		file := writeBaseline(t, floating, "--images")
+
+		assertCheck(t, floating, wantReport{
+			skipped: []string{missingGone + " baselined"},
+			summary: baselinedRef,
+		}, "--baseline", file)
+	})
+
+	t.Run("written without images, read with", func(t *testing.T) {
+		assertImages(t, floating,
+			warnBusybox+warnNginx+"0 broken references; 2 unpinned images; 2 skipped (1 excluded, 1 baselined)\n",
+			wantReport{
+				found:   []string{imageBusybox, imageNginx},
+				skipped: []string{missingGone + " baselined", owned},
+			}, "--baseline", writeBaseline(t, floating))
+	})
+
+	t.Run("an image that is now pinned is counted", func(t *testing.T) {
+		file := writeBaseline(t, floating, "--images")
+		pinned := strings.ReplaceAll(floating, "image: busybox", "image: \"busybox:1\"")
+
+		assertImages(t, pinned,
+			"0 broken references; 3 skipped (1 excluded, 2 baselined); 1 baseline entry no longer applies\n",
+			wantReport{skipped: []string{missingGone + " baselined", imageNginx + " baselined", owned}},
+			"--baseline", file)
+		assertCheck(t, pinned, wantReport{
+			skipped: []string{missingGone + " baselined"},
+			summary: baselinedRef,
+		}, "--baseline", file)
+	})
+}
+
+func TestCheckCommand_ImagesHelp(t *testing.T) {
+	code, stdout, stderr := run(t, "", "check", "--help")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Contains(t, stdout, "With --images, it also reports")
+	assert.Contains(t, stdout, `no digest and either no tag or the tag "latest"`)
+	assert.Contains(t, stdout, "cartographer check ./manifests --images")
+	assert.Contains(t, stdout, "Also report images that have no digest and either no tag or the tag latest")
 }
