@@ -224,7 +224,7 @@ func (in *input) readDir(dir string) error {
 func (in *input) parse(data []byte, source string) error {
 	objs, err := parser.ParseYAML(data)
 	if err != nil {
-		return fmt.Errorf("failed to parse YAML content: %w", err)
+		return fmt.Errorf("failed to parse YAML content: %s: %w", source, err)
 	}
 	if len(objs) == 0 {
 		return fmt.Errorf("no Kubernetes objects in %s", source)

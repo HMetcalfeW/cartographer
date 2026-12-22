@@ -68,6 +68,8 @@ func TestMain_UsageErrors(t *testing.T) {
 		{name: "unknown root flag", args: []string{"--bogus"}, message: "unknown flag: --bogus", hint: rootHint},
 		{name: "removed log level flag", args: []string{"analyze", "--log-level", "debug"}, message: "unknown flag: --log-level", hint: usageHint},
 		{name: "unknown command", args: []string{"nope"}, message: `unknown command "nope" for "cartographer"`, hint: rootHint},
+		{name: "misspelled command keeps its suggestion lines", args: []string{"analyz"}, message: "unknown command \"analyz\" for \"cartographer\"\n\nDid you mean this?\n\tanalyze\n", hint: rootHint},
+		{name: "control characters in a flag", args: []string{"analyze", "--a\x1b[2J"}, message: `unknown flag: --a\x1b[2J`, hint: usageHint},
 		{name: "flag without its value", args: []string{"analyze", "--exclude"}, message: "flag needs an argument: --exclude", hint: usageHint},
 		{name: "quiet and verbose", args: []string{"analyze", "-q", "-v", manifest}, message: "--quiet and --verbose cannot be used together", hint: usageHint},
 		{name: "quiet and verbose before the command", args: []string{"--quiet", "--verbose", "version"}, message: "--quiet and --verbose cannot be used together", hint: "Run 'cartographer version --help' for usage.\n"},
@@ -114,6 +116,53 @@ func TestMain_RuntimeErrors(t *testing.T) {
 			assert.Equal(t, 1, strings.Count(stderr, tt.want))
 			assert.Contains(t, stderr, tt.also)
 			assert.NotContains(t, stderr, "for usage")
+		})
+	}
+}
+
+// The path of a broken file is from outside, so it cannot control the terminal.
+func TestMain_ErrorEscapesPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a\x1b[2J\rb")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	writeFile(t, filepath.Join(dir, "broken.yaml"), brokenSecondDocYAML)
+
+	code, stdout, stderr := run(t, "", "analyze", dir)
+
+	assert.Equal(t, 2, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, `a\x1b[2J\rb/broken.yaml: document 2: `)
+	assert.NotContains(t, stderr, "\x1b")
+	assert.NotContains(t, stderr, "\r")
+}
+
+// A GraphViz that is missing or fails is reported on the lines it was written on.
+func TestMain_ErrorKeepsGraphVizLines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in for dot is a shell script")
+	}
+	failing := t.TempDir()
+	script := "#!/bin/sh\nprintf 'first\\n\\tsecond \\033[2J\\n' >&2\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(failing, "dot"), []byte(script), 0o700))
+
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "missing", path: t.TempDir(), want: "\n\nInstall GraphViz:\n  macOS:   brew install graphviz\n"},
+		{name: "fails", path: failing, want: "exit status 1\nstderr: first\n\tsecond \\x1b[2J\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PATH", tt.path)
+
+			code, _, stderr := run(t, multiResourceYAML, "analyze",
+				"--out", filepath.Join(t.TempDir(), "graph.svg"))
+
+			assert.Equal(t, 2, code)
+			assert.Contains(t, stderr, tt.want)
+			assert.NotContains(t, stderr, "\x1b")
 		})
 	}
 }
