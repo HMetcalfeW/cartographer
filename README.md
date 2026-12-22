@@ -25,7 +25,7 @@ Cartographer is a lightweight CLI tool written in Go that analyzes and visualize
     - **Label Selectors** (Service → Pod, NetworkPolicy → Pod, PodDisruptionBudget → Pod), including full `matchExpressions` support (In, NotIn, Exists, DoesNotExist).
     - **Ingress** routes (Ingress → Service → TLS Secret).
     - **HPA** scale targets (HPA → Deployment).
-  - Each edge is annotated with a **reason** (e.g., `ownerRef`, `secretRef`, `selector`) to clarify how resources are connected.
+  - Each edge is annotated with a **reason** (e.g., `ownerRef`, `envFrom`, `selector`) to clarify how resources are connected.
 
 - **Multiple Output Formats**
   - DOT, Mermaid, JSON, PNG, and SVG output formats.
@@ -96,7 +96,7 @@ Cartographer offers a flexible CLI with an analyze subcommand that reads Kuberne
 - `--input`: Path to a Kubernetes YAML file, or `/dev/stdin` to read a pipe.
 - `--cluster`: Analyze resources from a live Kubernetes cluster.
 - `-A, --all-namespaces`: Fetch resources from all namespaces (requires `--cluster`).
-- `--namespace`: Namespace to query with `--cluster`.
+- `--namespace`: Namespace to query with `--cluster`; with `--input`, the namespace of objects that name none (`default` if not set).
 - `--output-format`: Output format — `dot` (default), `mermaid`, `json`, `png`, `svg`.
 - `--output-file`: Output file path. Required for `png` and `svg` formats.
 - `--config`: (Optional) Path to a configuration file for advanced settings.
@@ -170,7 +170,7 @@ cartographer analyze --input manifest.yaml --output-format mermaid
 
 #### Generate JSON (pipe to jq or integrate with other tools)
 ```bash
-cartographer analyze --input manifest.yaml --output-format json | jq '.edges[] | select(.reason == "secretRef")'
+cartographer analyze --input manifest.yaml --output-format json | jq '.edges[] | select(.reason == "envFrom")'
 ```
 
 #### Generate SVG
@@ -216,10 +216,30 @@ Cartographer detects dependencies across the following Kubernetes resource types
 
 DOT, Mermaid, and JSON include only resources that take part in at least one edge; JSON `nodes` and `edges` are always arrays (empty `[]` when there is nothing to show).
 
+### Resource IDs
+
+| Resource | ID | Example |
+|---|---|---|
+| Namespaced | `namespace/Kind/name` | `prod/Deployment/web` |
+| Cluster-scoped | `Kind/name` | `ClusterRole/view` |
+| Custom kind (API group outside Kubernetes) | `namespace/Kind.group/name` | `prod/Certificate.cert-manager.io/web-tls` |
+
+JSON uses these IDs as they are. DOT and Mermaid labels leave the namespace out when the whole graph is in one namespace.
+
+Each JSON node has:
+
+- `id`: the resource ID.
+- `group`: the color category (`workloads`, `networking`, `config`, `rbac`, `autoscaling` or `other`).
+- `apiGroup`: the Kubernetes API group, empty for the core group.
+- `namespace`: empty for a cluster-scoped kind.
+- `declared`: `false` when the resource is not in the input and is only known because another one refers to it.
+
+Each JSON edge has `from` and `to` (node IDs) and `reason`.
+
 ## Known Limitations
 
 - **No CRD support** — Custom Resource Definitions are parsed but their internal references are not analyzed.
-- **Namespaces are not part of a node's identity** — Same-named resources of one kind in different namespaces are drawn as one node.
+- **Custom cluster-scoped kinds show a namespace** — A kind such as cert-manager's `ClusterIssuer` is drawn with a namespace, because manifests do not say that a kind is cluster-scoped.
 - **No Kustomize support** — Only raw YAML files and live clusters are supported as input.
 
 ## Configuration
@@ -253,7 +273,7 @@ exclude:
     - ClusterRoleBinding/system:*  # (example) ClusterRoleBindings whose name starts with system:
 ```
 
-The `exclude` stanzas apply to every input mode. Kind matching is case-insensitive (`configmap` matches `ConfigMap`); name and namespace matching is case-sensitive. A `kinds` entry is an exact kind name and takes no globs. A `names` entry is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use globs (`*`, `?`, `[a-z]`), with `\` to escape a glob character, as in `team\[1\]`; single-quote an entry that starts with `*` or `[`, as YAML requires (in double quotes `\[` is invalid YAML, and the whole config is then ignored). A plain `name` matches objects of any kind in any namespace. A three-part entry matches an object that has no `metadata.namespace` only if its namespace part is `*`. An entry with a bad pattern, an empty part or more than three parts is ignored with a warning. An excluded object is still drawn while another resource refers to it.
+The `exclude` stanzas apply to every input mode. Kind matching is case-insensitive (`configmap` matches `ConfigMap`); name and namespace matching is case-sensitive. A `kinds` entry is an exact kind name and takes no globs. A `names` entry is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use globs (`*`, `?`, `[a-z]`), with `\` to escape a glob character, as in `team\[1\]`; single-quote an entry that starts with `*` or `[`, as YAML requires (in double quotes `\[` is invalid YAML, and the whole config is then ignored). A plain `name` matches objects of any kind in any namespace. The kind part is the bare kind, without the `.group` suffix that an ID may show: write `Certificate/web-tls`, not `Certificate.cert-manager.io/web-tls`. A three-part entry matches the namespace shown in the node ID (so `default/Deployment/web` matches a Deployment with no `metadata.namespace` unless `--namespace` names another one), and matches a cluster-scoped object, which has none, only if its namespace part is `*`. An entry with a bad pattern, an empty part or more than three parts is ignored with a warning. A kind listed in `kinds` is not drawn at all, and every edge to or from it is dropped; an object excluded by `names` is still drawn while another resource refers to it by name.
 
 ## Repo Maintenance
 

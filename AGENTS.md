@@ -52,23 +52,23 @@ This document defines the coding standards, testing expectations, and convention
 - `cmd/` — CLI commands (Cobra). Thin layer that parses flags and delegates to `pkg/`.
 - `cmd/analyze/` — The `analyze` subcommand.
 - `cmd/version/` — The `version` subcommand. Version injected via `-ldflags` at build time.
-- `pkg/dependency/` — Core dependency analysis engine: graph building, handlers, output generation.
+- `pkg/dependency/` — Core dependency analysis engine: namespace-aware graph (`Graph{Nodes, Edges}`), reference rules, selectors, output generation.
 - `pkg/parser/` — YAML parsing into Kubernetes unstructured objects.
 
 ### Adding New Dependency Handlers
 When adding support for a new Kubernetes resource type:
-1. Add a handler function in `pkg/dependency/handlers.go` following the existing pattern (accept the resource, the selector targets from `buildSelectorTargets`, and the deps map).
-2. Add the handler dispatch in `BuildDependencies()` in `pkg/dependency/dependency.go`.
-3. Add unit tests in `handlers_test.go` with inline unstructured objects.
+1. A field that names a core-group object in the referring object's namespace is a row in the rule table in `pkg/dependency/rules.go`. Anything else is an `add...` method on the builder that names each target through `resolve` (never build a target `Ref` by hand) and records the edge with `link`.
+2. Dispatch it from `addReferences` in `rules.go`, and record `Reason.Optional` where the API marks the reference optional.
+3. Add unit tests in `rules_test.go` or `handlers_test.go` with inline objects or YAML.
 4. Add integration tests in `dependency_test.go` with embedded YAML manifests.
 5. Add CLI integration tests in `cmd/analyze/analyze_test.go` covering all output formats.
 6. Update the "Supported Resource Types" table in `README.md`.
 
 ### Label Selector Matching
 - Selectors match within a namespace, and an omitted namespace on either side matches any.
-- Selectors match pod labels: `buildSelectorTargets` reads `spec.template.metadata.labels` (`spec.jobTemplate.spec.template...` for CronJob, `metadata.labels` for Pod), never the controller's own labels.
+- Selectors match pod labels: `addTarget` reads `spec.template.metadata.labels` (`spec.jobTemplate.spec.template...` for CronJob, `metadata.labels` for Pod), never the controller's own labels.
 - Services use flat `map[string]string` selectors — build a `labels.Selector` with `labels.ValidatedSelectorFromSet`.
-- NetworkPolicy and PDB use full `metav1.LabelSelector` — use `handleSelector`, which converts with the unstructured converter and `metav1.LabelSelectorAsSelector`. Do not hand-roll matchLabels or matchExpressions matching.
+- NetworkPolicy and PDB use full `metav1.LabelSelector` — use `labelSelector`, which converts with the unstructured converter and `metav1.LabelSelectorAsSelector`. Do not hand-roll matchLabels or matchExpressions matching.
 
 ## Commit & Release Standards
 

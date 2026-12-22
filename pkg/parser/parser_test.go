@@ -271,12 +271,12 @@ metadata:
 		{
 			name:    "scalar document",
 			input:   "just a string\n",
-			wantErr: []string{"document 1", "expected a mapping"},
+			wantErr: []string{"document 1: expected a mapping, got a single value"},
 		},
 		{
 			name:    "sequence document",
 			input:   "- a\n- b\n",
-			wantErr: []string{"document 1", "expected a mapping"},
+			wantErr: []string{"document 1: expected a mapping, got a list"},
 		},
 		{
 			name: "missing kind",
@@ -337,7 +337,16 @@ kind: List
 items:
   - nope
 `,
-			wantErr: []string{"document 1", "item 1", "expected a mapping"},
+			wantErr: []string{"document 1: List item 1: expected a mapping, got a single value"},
+		},
+		{
+			name: "sequence List item",
+			input: `apiVersion: v1
+kind: List
+items:
+  - [a, b]
+`,
+			wantErr: []string{"document 1: List item 1: expected a mapping, got a list"},
 		},
 		{
 			name:    "invalid JSON",

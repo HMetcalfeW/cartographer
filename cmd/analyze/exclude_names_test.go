@@ -84,11 +84,28 @@ var (
 		"Deployment/web->ConfigMap/app-config",
 		"RoleBinding/system:reader->Role/system:reader",
 	}
+
+	// JSON has IDs, which keep the namespace that a diagram of one leaves out.
+	keptIDs = []string{
+		"default/ConfigMap/app-config",
+		"default/Deployment/web",
+		"default/Role/system:reader",
+		"default/RoleBinding/system:reader",
+	}
+	keptIDEdges = []string{
+		"default/Deployment/web->default/ConfigMap/app-config",
+		"default/RoleBinding/system:reader->default/Role/system:reader",
+	}
 )
 
-// runExcludeNames runs analyze with the given config, cut off from the user's
-// own config and kubeconfig and from state that earlier tests left behind.
 func runExcludeNames(t *testing.T, config string, args ...string) []byte {
+	t.Helper()
+	return runConfigured(t, excludeNamesYAML, config, args...)
+}
+
+// runConfigured runs analyze with the given config, cut off from the user's
+// own config and kubeconfig and from state that earlier tests left behind.
+func runConfigured(t *testing.T, yaml, config string, args ...string) []byte {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("KUBECONFIG", writeTestInput(t, ""))
@@ -99,7 +116,7 @@ func runExcludeNames(t *testing.T, config string, args ...string) []byte {
 		require.NoError(t, root.PersistentFlags().Set("config", ""))
 		// By name, and skipping absent ones, so that removing a flag does not
 		// break this.
-		for _, name := range []string{"input", "chart", "cluster", "all-namespaces", "output-format", "output-file"} {
+		for _, name := range []string{"input", "chart", "cluster", "all-namespaces", "namespace", "output-format", "output-file"} {
 			if f := analyze.AnalyzeCmd.Flags().Lookup(name); f != nil {
 				require.NoError(t, f.Value.Set(f.DefValue))
 			}
@@ -111,7 +128,7 @@ func runExcludeNames(t *testing.T, config string, args ...string) []byte {
 	root.SetArgs(append([]string{
 		"analyze",
 		"--config", writeTestInput(t, config),
-		"--input", writeTestInput(t, excludeNamesYAML),
+		"--input", writeTestInput(t, yaml),
 	}, args...))
 	out, errOut := new(bytes.Buffer), new(bytes.Buffer)
 	root.SetOut(out)
@@ -201,8 +218,12 @@ func TestAnalyzeCommand_ExcludeNames(t *testing.T) {
 				return
 			}
 			nodes, edges := tt.parse(t, output)
-			assert.ElementsMatch(t, keptNodes, nodes)
-			assert.ElementsMatch(t, keptEdges, edges)
+			wantNodes, wantEdges := keptNodes, keptEdges
+			if tt.format == "json" {
+				wantNodes, wantEdges = keptIDs, keptIDEdges
+			}
+			assert.ElementsMatch(t, wantNodes, nodes)
+			assert.ElementsMatch(t, wantEdges, edges)
 		})
 	}
 }
@@ -212,6 +233,6 @@ func TestAnalyzeCommand_ExcludeNames(t *testing.T) {
 func TestAnalyzeCommand_ExcludeNames_Unfiltered(t *testing.T) {
 	nodes, _ := jsonGraph(t, runExcludeNames(t, "exclude:\n  names: []\n", "--output-format", "json"))
 
-	assert.Subset(t, nodes, keptNodes)
-	assert.Subset(t, nodes, []string{"Service/web", "ClusterRoleBinding/system:node"})
+	assert.Subset(t, nodes, keptIDs)
+	assert.Subset(t, nodes, []string{"default/Service/web", "ClusterRoleBinding/system:node"})
 }

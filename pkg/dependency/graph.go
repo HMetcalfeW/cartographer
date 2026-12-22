@@ -1,0 +1,119 @@
+// Package dependency builds the dependency graph of Kubernetes objects and
+// renders it.
+package dependency
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+const defaultNamespace = "default"
+
+// Ref identifies one object. It is comparable, so it can be a map key.
+// Namespace is empty for cluster-scoped kinds only. The version is left out:
+// the same object is served at several versions.
+type Ref struct {
+	schema.GroupKind
+	Namespace string
+	Name      string
+}
+
+// RefOf returns the Ref of obj. namespace stands in for one that a namespaced
+// object omits, as Options.DefaultNamespace does. Unlike Build, it cannot tell
+// apart objects that share a generateName.
+func RefOf(obj *unstructured.Unstructured, namespace string) Ref {
+	namespace = cmp.Or(obj.GetNamespace(), namespace, defaultNamespace)
+	return newRef(obj.GroupVersionKind().GroupKind(), namespace, obj.GetName())
+}
+
+func newRef(gk schema.GroupKind, namespace, name string) Ref {
+	if clusterScoped[gk] {
+		namespace = ""
+	}
+	return Ref{GroupKind: gk, Namespace: namespace, Name: name}
+}
+
+// String returns the ID. Without it the embedded GroupKind's String would be
+// promoted, and a printed Ref would lose its namespace and name.
+func (r Ref) String() string { return r.ID() }
+
+// ID is the stable string form of a Ref: "namespace/Kind/name", or
+// "Kind/name" for a cluster-scoped kind. A kind outside the built-in API groups
+// is written "Kind.group". No two nodes of a graph from Build share an ID.
+func (r Ref) ID() string {
+	kind := r.Kind
+	if !builtInGroup(r.Group) {
+		kind += "." + r.Group
+	}
+	if r.Namespace == "" {
+		return kind + "/" + r.Name
+	}
+	return r.Namespace + "/" + kind + "/" + r.Name
+}
+
+// builtInGroup reports whether group is a Kubernetes API group. CRDs reuse
+// built-in kind names (Calico NetworkPolicy, Knative Service).
+func builtInGroup(group string) bool {
+	return !strings.Contains(group, ".") || strings.HasSuffix(group, ".k8s.io")
+}
+
+// Node is one object in a Graph. Declared is false when the object is only
+// known because something refers to it.
+type Node struct {
+	Ref
+	Declared bool
+}
+
+// Reason is one way an edge's From depends on its To, such as "envFrom".
+// Optional is true only if every such reference is marked optional.
+type Reason struct {
+	Name     string
+	Optional bool
+}
+
+// Edge joins two nodes once, however many reasons there are for it.
+type Edge struct {
+	From, To Ref
+	Reasons  []Reason
+}
+
+// Graph is a dependency graph. Build sorts Nodes by ID, Edges by From then To,
+// and Reasons by Name, and the generators write them in the order held. Nodes
+// includes declared objects without edges, and must include both ends of every
+// edge.
+type Graph struct {
+	Nodes []Node
+	Edges []Edge
+	// objects must be copied to any graph derived from this one.
+	objects map[Ref]*unstructured.Unstructured
+}
+
+// Object returns the first object in the input that became the node r, or nil
+// if r is not declared. Graphs derived from g answer the same.
+func (g *Graph) Object(r Ref) *unstructured.Unstructured { return g.objects[r] }
+
+// Connected returns the nodes that take part in at least one edge, which are
+// the ones the generators draw.
+func (g *Graph) Connected() []Node {
+	linked := make(map[Ref]bool, len(g.Nodes))
+	for _, e := range g.Edges {
+		linked[e.From], linked[e.To] = true, true
+	}
+	return slices.DeleteFunc(slices.Clone(g.Nodes), func(n Node) bool { return !linked[n.Ref] })
+}
+
+func compareRefs(a, b Ref) int { return strings.Compare(a.ID(), b.ID()) }
+
+func (g *Graph) sort() {
+	slices.SortFunc(g.Nodes, func(a, b Node) int { return compareRefs(a.Ref, b.Ref) })
+	slices.SortFunc(g.Edges, func(a, b Edge) int {
+		return cmp.Or(compareRefs(a.From, b.From), compareRefs(a.To, b.To))
+	})
+	for _, e := range g.Edges {
+		slices.SortFunc(e.Reasons, func(a, b Reason) int { return strings.Compare(a.Name, b.Name) })
+	}
+}
