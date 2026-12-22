@@ -35,8 +35,13 @@ type excludeConfig struct {
 	Names []string `json:"names"`
 }
 
-// patterns parses exclude.names.
-func (c excludeConfig) patterns() ([]dependency.Pattern, error) {
+// parse checks both keys and returns the patterns of exclude.names.
+func (c excludeConfig) parse() ([]dependency.Pattern, error) {
+	for _, kind := range c.Kinds {
+		if !validKind(kind) {
+			return nil, fmt.Errorf("exclude.kinds: invalid kind %q: names and globs go in exclude.names", kind)
+		}
+	}
 	patterns, err := parsePatterns(c.Names)
 	if err != nil {
 		return nil, fmt.Errorf("exclude.names: %w", err)
@@ -96,7 +101,7 @@ func exists(path string) bool {
 }
 
 // readConfig rejects unknown and repeated keys, a second document and an
-// invalid exclude.names entry.
+// invalid exclude entry.
 func readConfig(file string) (config, error) {
 	var cfg config
 	data, err := os.ReadFile(file)
@@ -107,7 +112,7 @@ func readConfig(file string) (config, error) {
 		err = checkOneDocument(data)
 	}
 	if err == nil {
-		_, err = cfg.Exclude.patterns()
+		_, err = cfg.Exclude.parse()
 	}
 	if err == nil {
 		return cfg, nil
