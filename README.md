@@ -18,24 +18,24 @@ Cartographer is a lightweight CLI tool written in Go that analyzes and visualize
   - `--cluster` flag with optional `-A` / `--all-namespaces` for cross-namespace analysis.
   - Cluster settings (`kubeconfig`, `context`) configurable via `.cartographer.yaml`.
 
-- **Dependency Analysis with Labeled Edges**  
+- **Dependency Analysis with Edge Reasons**  
   - Detect references such as:
     - **Owner References** (e.g., Deployment owned by a HelmRelease).
     - **Pod Spec References** (Secrets, ConfigMaps, PVCs, ServiceAccounts, imagePullSecrets).
     - **Label Selectors** (Service → Pod, NetworkPolicy → Pod, PodDisruptionBudget → Pod), including full `matchExpressions` support (In, NotIn, Exists, DoesNotExist).
     - **Ingress** routes (Ingress → Service → TLS Secret).
     - **HPA** scale targets (HPA → Deployment).
-  - Each edge is annotated with a **reason** (e.g., `ownerRef`, `envFrom`, `selector`) to clarify how resources are connected.
+  - Each edge records a **reason** (e.g., `ownerRef`, `envFrom`, `selector`) to clarify how resources are connected.
 
 - **Multiple Output Formats**
   - DOT, Mermaid, JSON, PNG, and SVG output formats.
   - Mermaid renders natively in GitHub READMEs, Notion, and Confluence.
   - PNG and SVG render directly via built-in GraphViz integration.
   - JSON output for integration with other tools and CI pipelines.
-  - Edges are automatically labeled with the reference reason, making the graph easy to interpret.
+  - Diagrams draw one line per pair of resources, styled by the kind of link: solid for a reference, dashed for a selector, dotted for an owner (a thick arrow in Mermaid). SVG shows the reasons on hover.
 
 - **Color-Coded Resource Categories**
-  - Nodes are color-coded by semantic category: Workloads, Networking, Config & Storage, RBAC, Autoscaling & Policy.
+  - Nodes are color-coded by semantic category: Workloads, Networking, Config & Storage, RBAC, Autoscaling & Policy. A resource that is not in the input has a dashed border and no color.
   - DOT/PNG/SVG output includes a legend table for easy reference.
   - Mermaid output uses `classDef` styling for category colors.
   - JSON output includes a `group` field on each node for programmatic filtering.
@@ -225,7 +225,7 @@ DOT, Mermaid, and JSON include only resources that take part in at least one edg
 | Cluster-scoped | `Kind/name` | `ClusterRole/view` |
 | Custom kind (API group outside Kubernetes) | `namespace/Kind.group/name` | `prod/Certificate.cert-manager.io/web-tls` |
 
-JSON uses these IDs as they are. DOT and Mermaid labels leave the namespace out when the whole graph is in one namespace.
+JSON uses these IDs as they are. DOT, Mermaid, PNG and SVG label a resource with its kind and name, and group resources by namespace when there is more than one.
 
 Each JSON node has:
 

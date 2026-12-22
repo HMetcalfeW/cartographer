@@ -1,6 +1,10 @@
 package dependency_test
 
 import (
+	"html"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -8,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGenerateDOT ensures the DOT output includes reason labels.
+// TestGenerateDOT ensures the DOT output gives reasons as tooltips, not labels.
 func TestGenerateDOT(t *testing.T) {
 	deps := map[string][]dep{
 		"Deployment/my-deploy": {
@@ -18,8 +22,13 @@ func TestGenerateDOT(t *testing.T) {
 	}
 	dot := dependency.GenerateDOT(graphOf(deps))
 	t.Log(dot)
-	assert.Contains(t, dot, "[label=\"volume\"]")
-	assert.Contains(t, dot, "[label=\"serviceAccount\"]")
+	assert.Contains(t, dot, `[tooltip="volume"]`)
+	assert.Contains(t, dot, `[tooltip="serviceAccount"]`)
+	for _, line := range strings.Split(dot, "\n") {
+		if strings.Contains(line, "->") {
+			assert.NotContains(t, line, "label")
+		}
+	}
 }
 
 // TestGenerateDOT_EmptyDeps verifies DOT output for an empty dependency map.
@@ -41,7 +50,7 @@ func TestGenerateDOT_OrphansOmitted(t *testing.T) {
 		},
 	}
 	dot := dependency.GenerateDOT(graphOf(deps))
-	assert.Contains(t, dot, `"Deployment/web" -> "Secret/db-pass"`)
+	assert.Contains(t, dot, `"default/Deployment/web" -> "default/Secret/db-pass"`)
 	assert.NotContains(t, dot, "ConfigMap/standalone")
 }
 
@@ -60,44 +69,52 @@ func TestGenerateDOT_ColorCoded(t *testing.T) {
 	}
 	dot := dependency.GenerateDOT(graphOf(deps))
 
-	// Nodes should have fillcolor attributes
-	assert.Contains(t, dot, `"Deployment/web" [fillcolor=`)
-	assert.Contains(t, dot, `"Service/frontend" [fillcolor=`)
-	assert.Contains(t, dot, `"Secret/db-creds" [fillcolor=`)
-	assert.Contains(t, dot, `"RoleBinding/bind" [fillcolor=`)
-	assert.Contains(t, dot, `"Role/reader" [fillcolor=`)
+	for id, color := range map[string]string{
+		"default/Deployment/web":   "#DAEEF3",
+		"default/Service/frontend": "#E2EFDA",
+		"default/Secret/db-creds":  "#FFF2CC",
+		"default/RoleBinding/bind": "#E2D9F3",
+		"default/Role/reader":      "#E2D9F3",
+	} {
+		assert.Regexp(t, regexp.QuoteMeta(`"`+id+`" [`)+`.*fillcolor="`+color+`"`, dot)
+	}
 
-	// No subgraph clusters (color-coded instead)
-	assert.NotContains(t, dot, "subgraph cluster_workloads")
+	// Categories are colors, not clusters.
+	assert.NotContains(t, dot, "subgraph")
 
-	// Edges still present
-	assert.Contains(t, dot, `"Deployment/web" -> "Secret/db-creds" [label="volume"]`)
-	assert.Contains(t, dot, `"Service/frontend" -> "Deployment/web" [label="selector"]`)
-	assert.Contains(t, dot, `"RoleBinding/bind" -> "Role/reader" [label="roleRef"]`)
+	assert.Contains(t, dot, `"default/Deployment/web" -> "default/Secret/db-creds" [tooltip="volume"];`)
+	assert.Contains(t, dot,
+		`"default/Service/frontend" -> "default/Deployment/web" [tooltip="selector", style=dashed];`)
+	assert.Contains(t, dot, `"default/RoleBinding/bind" -> "default/Role/reader" [tooltip="roleRef"];`)
 }
 
 const (
-	smallGraphDOT = "digraph G {\n" +
-		"  rankdir=\"LR\";\n" +
-		"  node [shape=box, style=filled];\n" +
-		"\n" +
-		"  \"Deployment/web\" [fillcolor=\"#DAEEF3\"];\n" +
-		"  \"Secret/db-pass\" [fillcolor=\"#FFF2CC\"];\n" +
-		"  \"Service/web\" [fillcolor=\"#E2EFDA\"];\n" +
-		"\n" +
-		"  \"Deployment/web\" -> \"Secret/db-pass\" [label=\"volume\"];\n" +
-		"  \"Service/web\" -> \"Deployment/web\" [label=\"selector\"];\n" +
-		"\n" +
-		"  \"legend\" [shape=plaintext, style=\"\", label=<\n" +
-		"    <TABLE BORDER=\"0\" CELLBORDER=\"1\" CELLSPACING=\"0\" CELLPADDING=\"6\">\n" +
-		"    <TR><TD COLSPAN=\"2\"><B>Legend</B></TD></TR>\n" +
-		"    <TR><TD BGCOLOR=\"#DAEEF3\">    </TD><TD>Workloads</TD></TR>\n" +
-		"    <TR><TD BGCOLOR=\"#E2EFDA\">    </TD><TD>Networking</TD></TR>\n" +
-		"    <TR><TD BGCOLOR=\"#FFF2CC\">    </TD><TD>Config &amp; Storage</TD></TR>\n" +
-		"    </TABLE>\n" +
-		"  >];\n" +
-		"  { rank=sink; \"legend\"; }\n" +
-		"}\n"
+	smallGraphDOT = `digraph G {
+  rankdir="LR";
+  graph [fontname="Helvetica"];
+  node [shape=box, style="rounded,filled", fontname="Helvetica"];
+  edge [fontname="Helvetica"];
+
+  "default/Deployment/web" [label="Deployment\nweb", tooltip="default/Deployment/web", fillcolor="#DAEEF3"];
+  "default/Secret/db-pass" [label="Secret\ndb-pass", tooltip="default/Secret/db-pass", fillcolor="#FFF2CC"];
+  "default/Service/web" [label="Service\nweb", tooltip="default/Service/web", fillcolor="#E2EFDA"];
+
+  "default/Deployment/web" -> "default/Secret/db-pass" [tooltip="volume"];
+  "default/Service/web" -> "default/Deployment/web" [tooltip="selector", style=dashed];
+
+  "legend" [shape=plaintext, style="", label=<
+    <TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="6">
+    <TR><TD COLSPAN="2"><B>Legend</B></TD></TR>
+    <TR><TD BGCOLOR="#DAEEF3">    </TD><TD>Workloads</TD></TR>
+    <TR><TD BGCOLOR="#E2EFDA">    </TD><TD>Networking</TD></TR>
+    <TR><TD BGCOLOR="#FFF2CC">    </TD><TD>Config &amp; Storage</TD></TR>
+    <TR><TD>solid</TD><TD>reference</TD></TR>
+    <TR><TD>dashed</TD><TD>selector</TD></TR>
+    </TABLE>
+  >];
+  { rank=sink; "legend"; }
+}
+`
 )
 
 // smallGraphDeps contains one orphan, which must not appear in any format.
@@ -141,8 +158,166 @@ func TestGenerateDOT_EscapesQuotesAndBackslashes(t *testing.T) {
 		`ClusterRoleBinding/team "a"`: {{ChildID: `ClusterRole/back\slash`, Reason: "roleRef"}},
 	}))
 
-	assert.Contains(t, dot, `"ClusterRoleBinding/team \"a\"" [fillcolor=`)
-	assert.Contains(t, dot, `"ClusterRole/back\\slash" [fillcolor=`)
-	assert.Contains(t, dot, `"ClusterRoleBinding/team \"a\"" -> "ClusterRole/back\\slash" [label="roleRef"];`)
+	assert.Contains(t, dot, `"ClusterRoleBinding/team \"a\"" [label="ClusterRoleBinding\nteam \"a\"", `+
+		`tooltip="ClusterRoleBinding/team \"a\"", `)
+	assert.Contains(t, dot, `"ClusterRole/back\\slash" [label="ClusterRole\nback\\slash", `+
+		`tooltip="ClusterRole/back\\slash", `)
+	assert.Contains(t, dot, `"ClusterRoleBinding/team \"a\"" -> "ClusterRole/back\\slash" [tooltip="roleRef"];`)
 	assert.NotContains(t, dot, `team "a"`)
+}
+
+// Each pair would share an identifier, or lose it, under a looser escape.
+func TestGenerateDOT_DistinctIdentifiers(t *testing.T) {
+	names := map[string]string{
+		"a newline":          "a\nb",
+		"a written newline":  `a\nb`,
+		"a quote":            `a"b`,
+		"an escaped quote":   `a\"b`,
+		"an ampersand":       "a&b",
+		"a written entity":   "a&amp;b",
+		"an escape byte":     "a\x1bb",
+		"a written escape":   `a\x1bb`,
+		"a trailing slash":   `a\`,
+		"two trailing slash": `a\\`,
+	}
+	ids := make(map[string]string, len(names))
+	for name, value := range names {
+		dot := dependency.GenerateDOT(graphOf(map[string][]dep{
+			"ClusterRole/" + value: {{ChildID: "ClusterRole/other", Reason: "roleRef"}},
+		}))
+		match := regexp.MustCompile(`(?m)^  ("ClusterRole/a(?:[^"\\]|\\.)*") \[`).FindStringSubmatch(dot)
+		require.Len(t, match, 2, "%s: %s", name, dot)
+		assert.NotContains(t, ids, match[1], "%s and %s share an identifier", name, ids[match[1]])
+		ids[match[1]] = name
+	}
+}
+
+// GraphViz drops a name that starts with "%".
+func TestGenerateDOT_LeadingPercent(t *testing.T) {
+	g := buildYAML(t, `
+apiVersion: v1
+kind: Pod
+metadata: {name: web, namespace: "%ns"}
+spec: {serviceAccountName: web}
+`, dependency.Options{})
+
+	assert.Contains(t, dependency.GenerateDOT(g), `"\%ns/Pod/web" -> "\%ns/ServiceAccount/web"`)
+
+	requireGraphviz(t)
+	svg, err := dependency.RenderImage(t.Context(), g, "svg")
+	require.NoError(t, err)
+	assert.Contains(t, html.UnescapeString(string(svg)), `%ns/Pod/web</title>`)
+}
+
+func TestGenerateDOT_Grouped(t *testing.T) {
+	g := buildYAML(t, groupedYAML, dependency.Options{})
+
+	assert.Equal(t, `digraph G {
+  rankdir="LR";
+  graph [fontname="Helvetica"];
+  node [shape=box, style="rounded,filled", fontname="Helvetica"];
+  edge [fontname="Helvetica"];
+
+  subgraph "cluster_1" {
+    label="namespace one";
+    subgraph "cluster_2" {
+      label="shop";
+      "one/ConfigMap/cfg" [label="ConfigMap\ncfg", tooltip="one/ConfigMap/cfg", fillcolor="#FFF2CC"];
+      "one/Deployment/web" [label="Deployment\nweb", tooltip="one/Deployment/web", fillcolor="#DAEEF3"];
+      "one/Service/web" [label="Service\nweb", tooltip="one/Service/web", fillcolor="#E2EFDA"];
+    }
+    "one/Release.example.com/shop" [label="Release\nshop", tooltip="one/Release.example.com/shop", style="rounded,dashed"];
+  }
+  subgraph "cluster_3" {
+    label="namespace two";
+    subgraph "cluster_4" {
+      label="blog";
+      "two/Deployment/web" [label="Deployment\nweb", tooltip="two/Deployment/web", fillcolor="#DAEEF3"];
+    }
+    "two/ServiceAccount/web" [label="ServiceAccount\nweb", tooltip="two/ServiceAccount/web", style="rounded,dashed"];
+  }
+
+  "one/Deployment/web" -> "one/ConfigMap/cfg" [tooltip="envFrom, volume"];
+  "one/Release.example.com/shop" -> "one/Deployment/web" [tooltip="ownerRef", style=dotted];
+  "one/Service/web" -> "one/Deployment/web" [tooltip="selector", style=dashed];
+  "two/Deployment/web" -> "two/ServiceAccount/web" [tooltip="serviceAccount"];
+
+  "legend" [shape=plaintext, style="", label=<
+    <TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="6">
+    <TR><TD COLSPAN="2"><B>Legend</B></TD></TR>
+    <TR><TD BGCOLOR="#DAEEF3">    </TD><TD>Workloads</TD></TR>
+    <TR><TD BGCOLOR="#E2EFDA">    </TD><TD>Networking</TD></TR>
+    <TR><TD BGCOLOR="#FFF2CC">    </TD><TD>Config &amp; Storage</TD></TR>
+    <TR><TD>solid</TD><TD>reference</TD></TR>
+    <TR><TD>dashed</TD><TD>selector</TD></TR>
+    <TR><TD>dotted</TD><TD>owner</TD></TR>
+    <TR><TD STYLE="dashed">    </TD><TD>not in input</TD></TR>
+    </TABLE>
+  >];
+  { rank=sink; "legend"; }
+}
+`, dependency.GenerateDOT(g))
+
+	t.Run("two runs agree", func(t *testing.T) {
+		first := dependency.GenerateDOT(g)
+		for range 20 {
+			require.Equal(t, first, dependency.GenerateDOT(buildYAML(t, groupedYAML, dependency.Options{})))
+		}
+	})
+	t.Run("SVG titles each node with its ID", func(t *testing.T) {
+		requireGraphviz(t)
+		svg, err := dependency.RenderImage(t.Context(), g, "svg")
+		require.NoError(t, err)
+		text := html.UnescapeString(string(svg))
+		assert.Contains(t, text, "<title>one/Deployment/web</title>")
+		assert.Contains(t, text, `xlink:title="envFrom, volume"`)
+		assert.Contains(t, text, `xlink:title="two/ServiceAccount/web"`)
+	})
+}
+
+func TestGenerateDOT_Legend(t *testing.T) {
+	rows := []string{
+		"<TD>reference</TD>", "<TD>selector</TD>", "<TD>owner</TD>", "<TD>not in input</TD>",
+	}
+	tests := []struct {
+		name string
+		yaml string
+		want []string
+	}{
+		{"a reference between declared nodes", mounting("") + object("v1", "Secret", "s", ""),
+			[]string{"<TD>reference</TD>"}},
+		{"a reference to a missing node", mounting(""),
+			[]string{"<TD>reference</TD>", "<TD>not in input</TD>"}},
+		{"an owner that is not in the input", `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: c, ownerReferences: [{apiVersion: v1, kind: ConfigMap, name: p}]}
+`, []string{"<TD>owner</TD>", "<TD>not in input</TD>"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dot := dependency.GenerateDOT(buildYAML(t, tt.yaml, dependency.Options{}))
+			for _, row := range rows {
+				assert.Equal(t, slices.Contains(tt.want, row), strings.Contains(dot, row), "row %s", row)
+			}
+		})
+	}
+}
+
+// A color that no node is filled with has no row.
+func TestGenerateDOT_LegendNoColorForMissingNodes(t *testing.T) {
+	dot := dependency.GenerateDOT(buildYAML(t, mounting(""), dependency.Options{}))
+
+	assert.Contains(t, dot, "<TD>Workloads</TD>")
+	assert.NotContains(t, dot, "Config &amp; Storage")
+}
+
+func TestGenerateDOT_GenerateName(t *testing.T) {
+	dot := dependency.GenerateDOT(buildYAML(t, generatedYAML, dependency.Options{}))
+
+	assert.Contains(t, dot,
+		`"default/Job/mig-*" [label="Job\nmig-*", tooltip="default/Job/mig-*", fillcolor="#DAEEF3"];`)
+	assert.Contains(t, dot,
+		`"default/Job/mig-*(2)" [label="Job\nmig-*(2)", tooltip="default/Job/mig-*(2)", fillcolor="#DAEEF3"];`)
 }

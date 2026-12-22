@@ -7,42 +7,51 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-var dotEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+var (
+	// dotTextEscaper is for labels and tooltips, where GraphViz reads
+	// backslash sequences and HTML entities.
+	dotTextEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "&", "&amp;")
+	// dotIDEscaper leaves backslashes alone, which dotID has doubled already.
+	dotIDEscaper = strings.NewReplacer(`"`, `\"`, "&", "&amp;")
+)
 
-// dotQuote writes s as a quoted DOT string. RBAC names may contain quotes.
-func dotQuote(s string) string {
-	return `"` + dotEscaper.Replace(s) + `"`
+// dotText escapes s for a quoted label or tooltip.
+func dotText(s string) string { return dotTextEscaper.Replace(printableText(s)) }
+
+// dotID writes the identifier of r. A backslash is doubled before control
+// characters are escaped, so that a newline and a written "\n" stay two IDs.
+// GraphViz replaces a name that starts with "%" by one of its own.
+func dotID(r Ref) string {
+	id := printableText(strings.ReplaceAll(r.ID(), `\`, `\\`))
+	if strings.HasPrefix(id, "%") {
+		id = `\` + id
+	}
+	return `"` + dotIDEscaper.Replace(id) + `"`
 }
 
 // GenerateDOT produces a DOT graph with resources color-coded by category
-// (Workloads, Networking, Config & Storage, etc.). Nodes are colored with
-// fill colors instead of grouped into subgraph clusters, allowing GraphViz
-// to freely optimize node placement for minimal edge crossings.
-// Only the nodes that Connected returns are emitted. Node names carry the
-// namespace only when the graph spans more than one.
+// (Workloads, Networking, Config & Storage, etc.), in clusters by namespace and
+// instance where those tell nodes apart. The line style of an edge says what
+// kind of link it is, and its tooltip lists the reasons.
+// Only the nodes that Connected returns are emitted.
 func GenerateDOT(g *Graph) string {
 	var sb strings.Builder
 	sb.WriteString("digraph G {\n")
 	sb.WriteString("  rankdir=\"LR\";\n")
-	sb.WriteString("  node [shape=box, style=filled];\n\n")
+	sb.WriteString("  graph [fontname=\"Helvetica\"];\n")
+	sb.WriteString("  node [shape=box, style=\"rounded,filled\", fontname=\"Helvetica\"];\n")
+	sb.WriteString("  edge [fontname=\"Helvetica\"];\n\n")
 
 	nodes := g.Connected()
-	names := displayNames(nodes)
-	active := make(map[string]bool)
-	for _, n := range nodes {
-		c := categoryOf(n.Kind)
-		active[c.key] = true
-		fmt.Fprintf(&sb, "  %s [fillcolor=\"%s\"];\n", dotQuote(names[n.Ref]), c.color)
-	}
+	clusters := 0
+	writeDOTGroup(&sb, groupNodes(g, nodes), "  ", &clusters)
 	sb.WriteString("\n")
 
 	for _, e := range g.Edges {
-		for _, r := range e.Reasons {
-			fmt.Fprintf(&sb, "  %s -> %s [label=\"%s\"];\n", dotQuote(names[e.From]), dotQuote(names[e.To]), r.Name)
-		}
+		writeDOTEdge(&sb, e)
 	}
 
-	writeDOTLegend(&sb, active)
+	writeDOTLegend(&sb, nodes, g.Edges)
 	sb.WriteString("}\n")
 
 	log.WithFields(log.Fields{
@@ -54,19 +63,73 @@ func GenerateDOT(g *Graph) string {
 	return sb.String()
 }
 
-// writeDOTLegend writes the categories in use as a single HTML-table node
-// pushed to the rightmost rank.
-func writeDOTLegend(sb *strings.Builder, active map[string]bool) {
+// writeDOTGroup writes what group holds. Clusters are numbered, so that no text
+// from a manifest becomes an identifier: every node identifier has a "/".
+func writeDOTGroup(sb *strings.Builder, group *nodeGroup, indent string, clusters *int) {
+	for _, inner := range group.children() {
+		*clusters++
+		fmt.Fprintf(sb, "%ssubgraph \"cluster_%d\" {\n", indent, *clusters)
+		fmt.Fprintf(sb, "%s  label=\"%s\";\n", indent, dotText(inner.title))
+		writeDOTGroup(sb, inner, indent+"  ", clusters)
+		fmt.Fprintf(sb, "%s}\n", indent)
+	}
+	for _, n := range group.nodes {
+		writeDOTNode(sb, n, indent)
+	}
+}
+
+func writeDOTNode(sb *strings.Builder, n Node, indent string) {
+	look := `style="rounded,dashed"`
+	if n.Declared {
+		look = `fillcolor="` + categoryOf(n.Kind).color + `"`
+	}
+	fmt.Fprintf(sb, "%s%s [label=\"%s\\n%s\", tooltip=\"%s\", %s];\n",
+		indent, dotID(n.Ref), dotText(kindName(n.GroupKind)), dotText(n.Name), dotText(n.ID()), look)
+}
+
+func writeDOTEdge(sb *strings.Builder, e Edge) {
+	style := ""
+	if class := classOf(e); class != referenceEdge {
+		style = ", style=" + edgeStyles[class].line
+	}
+	fmt.Fprintf(sb, "  %s -> %s [tooltip=\"%s\"%s];\n",
+		dotID(e.From), dotID(e.To), dotText(reasonList(e.Reasons)), style)
+}
+
+// writeDOTLegend writes what the colors and lines in use mean, as a single
+// HTML-table node pushed to the rightmost rank.
+func writeDOTLegend(sb *strings.Builder, nodes []Node, edges []Edge) {
+	colored := make(map[string]bool)
+	missing := false
+	for _, n := range nodes {
+		if n.Declared {
+			colored[categoryOf(n.Kind).key] = true
+		} else {
+			missing = true
+		}
+	}
+	drawn := make(map[edgeClass]bool)
+	for _, e := range edges {
+		drawn[classOf(e)] = true
+	}
+
 	sb.WriteString("\n")
 	sb.WriteString("  \"legend\" [shape=plaintext, style=\"\", label=<\n")
 	sb.WriteString("    <TABLE BORDER=\"0\" CELLBORDER=\"1\" CELLSPACING=\"0\" CELLPADDING=\"6\">\n")
 	sb.WriteString("    <TR><TD COLSPAN=\"2\"><B>Legend</B></TD></TR>\n")
 	for _, c := range categories {
-		if !active[c.key] {
-			continue
+		if colored[c.key] {
+			htmlLabel := strings.ReplaceAll(c.label, "&", "&amp;")
+			fmt.Fprintf(sb, "    <TR><TD BGCOLOR=\"%s\">    </TD><TD>%s</TD></TR>\n", c.color, htmlLabel)
 		}
-		htmlLabel := strings.ReplaceAll(c.label, "&", "&amp;")
-		fmt.Fprintf(sb, "    <TR><TD BGCOLOR=\"%s\">    </TD><TD>%s</TD></TR>\n", c.color, htmlLabel)
+	}
+	for class, style := range edgeStyles {
+		if drawn[edgeClass(class)] {
+			fmt.Fprintf(sb, "    <TR><TD>%s</TD><TD>%s</TD></TR>\n", style.line, style.name)
+		}
+	}
+	if missing {
+		sb.WriteString("    <TR><TD STYLE=\"dashed\">    </TD><TD>not in input</TD></TR>\n")
 	}
 	sb.WriteString("    </TABLE>\n")
 	sb.WriteString("  >];\n")
