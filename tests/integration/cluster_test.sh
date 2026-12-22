@@ -175,9 +175,9 @@ echo ""
 
 # ---------- test 7: mutual exclusivity ----------
 
-bold "7. Test: --cluster + --input mutual exclusivity"
+bold "7. Test: --cluster + PATH mutual exclusivity"
 
-MUTEX_OUT=$("$BINARY" analyze --cluster --input /dev/null 2>&1 || true)
+MUTEX_OUT=$("$BINARY" analyze --cluster /dev/null 2>&1 || true)
 if printf '%s' "$MUTEX_OUT" | grep -qF "mutually exclusive"; then
     green "  PASS: mutually exclusive error"
     PASS=$((PASS + 1))

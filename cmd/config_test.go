@@ -482,6 +482,30 @@ current-context: x
 	}
 }
 
+// --context wins over the config's, and a context without a namespace means
+// "default".
+func TestAnalyzeCluster_ContextFlag(t *testing.T) {
+	s := isolate(t)
+	current, currentPaths := listServer(t)
+	chosen, chosenPaths := listServer(t)
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	writeFile(t, kubeconfig, fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters: [{name: a, cluster: {server: %q}}, {name: b, cluster: {server: %q}}]
+users: [{name: u, user: {}}]
+contexts: [{name: plain, context: {cluster: a, user: u}}, {name: chosen, context: {cluster: b, user: u}}]
+current-context: chosen
+`, current, chosen))
+	t.Setenv("KUBECONFIG", kubeconfig)
+	writeFile(t, filepath.Join(s.home, configName), "cluster:\n  context: chosen\n")
+
+	code, stderr := runAnalyzeCluster("--context", "plain")
+
+	require.Equal(t, 0, code, stderr)
+	assert.Empty(t, chosenPaths())
+	assert.Contains(t, currentPaths(), "/api/v1/namespaces/default/secrets")
+}
+
 // The home config chooses a context that is not the current one, and the flags
 // choose what is asked of its server.
 func TestAnalyzeCluster_SettingsReachTheClient(t *testing.T) {
@@ -496,8 +520,12 @@ func TestAnalyzeCluster_SettingsReachTheClient(t *testing.T) {
 			want: []string{"/apis/apps/v1/namespaces/prod/deployments", "/api/v1/namespaces/prod/secrets"},
 		},
 		{
-			name: "no namespace flag", namespaced: true,
-			want: []string{"/apis/apps/v1/namespaces/default/deployments", "/api/v1/namespaces/default/secrets"},
+			name: "the context's namespace", namespaced: true,
+			want: []string{"/apis/apps/v1/namespaces/team/deployments", "/api/v1/namespaces/team/secrets"},
+		},
+		{
+			name: "-n wins over the context's", args: []string{"-n", "prod"}, namespaced: true,
+			want: []string{"/api/v1/namespaces/prod/secrets"},
 		},
 		{
 			name: "all namespaces", args: []string{"-A"},
@@ -506,10 +534,6 @@ func TestAnalyzeCluster_SettingsReachTheClient(t *testing.T) {
 				"/apis/storage.k8s.io/v1/storageclasses", "/apis/networking.k8s.io/v1/ingressclasses",
 				"/apis/scheduling.k8s.io/v1/priorityclasses",
 			},
-		},
-		{
-			name: "all namespaces win over a namespace", args: []string{"-A", "--namespace", "prod"},
-			want: []string{"/apis/apps/v1/deployments", "/api/v1/secrets"},
 		},
 	}
 
@@ -542,7 +566,8 @@ current-context: current
 	}
 }
 
-// listServer answers every request with an empty list and records its path.
+// listServer answers every request with a list of one object and records its
+// path.
 func listServer(t *testing.T) (url string, paths func() []string) {
 	t.Helper()
 	var (
@@ -554,7 +579,7 @@ func listServer(t *testing.T) (url string, paths func() []string) {
 		defer mu.Unlock()
 		seen = append(seen, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		_, _ = io.WriteString(w, heldList)
 	}))
 	t.Cleanup(server.Close)
 	return server.URL, func() []string {

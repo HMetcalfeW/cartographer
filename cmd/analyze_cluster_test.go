@@ -14,14 +14,17 @@ import (
 	"sync"
 	"testing"
 
-	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// heldList is a list of one object, because a cluster without any is an error.
+const heldList = `{"apiVersion":"v1","kind":"List","items":[` +
+	`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"held","namespace":"default"}}]}`
+
 // serveCluster makes a loopback server the current cluster, with a username in
-// its URL. status gives the code that each resource is answered with: 200 is an
-// empty list, and 0 is a connection that breaks.
+// its URL. status gives the code that each resource is answered with: 200 is a
+// list of one object, and 0 is a connection that breaks.
 func serveCluster(t *testing.T, status func(resource string) int) {
 	t.Helper()
 	useCluster(t, func(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +36,7 @@ func serveCluster(t *testing.T, status func(resource string) int) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
 		if code == http.StatusOK {
-			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+			_, _ = io.WriteString(w, heldList)
 			return
 		}
 		message := "the backend is down"
@@ -98,17 +101,6 @@ func serveObjects(t *testing.T, items map[string]string) (asked func() []string)
 	}
 }
 
-// skipWarnings returns what was logged about skipped types.
-func (s sandbox) skipWarnings() (messages []string, fields []log.Fields) {
-	for _, e := range s.logs.AllEntries() {
-		if e.Data["func"] == "warnSkipped" && e.Level == log.WarnLevel {
-			messages = append(messages, e.Message)
-			fields = append(fields, e.Data)
-		}
-	}
-	return messages, fields
-}
-
 func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 	refuse := func(resource string) int {
 		switch resource {
@@ -120,40 +112,20 @@ func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 			return http.StatusOK
 		}
 	}
-	warnings := []string{
-		"Not permitted to list resource type",
-		"Failed to list resource type",
-		"Graph is incomplete, skipped resource types: [secrets (forbidden), horizontalpodautoscalers (503)]",
-	}
+	const warnings = "warning: secrets: forbidden\n" +
+		"warning: horizontalpodautoscalers.autoscaling: 503: the backend is down\n"
 
-	tests := []struct {
-		name      string
-		args      []string
-		namespace string
-	}{
-		{name: "one namespace", args: []string{"--namespace", "prod"}, namespace: "prod"},
-		{name: "all namespaces", args: []string{"-A"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			s := isolate(t)
+	for name, args := range map[string][]string{"one namespace": {"-n", "prod"}, "all namespaces": {"-A"}} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
 			serveCluster(t, refuse)
 
-			code, stderr := runAnalyzeCluster(tc.args...)
+			code, stderr := runAnalyzeCluster(args...)
 
 			require.Equal(t, 0, code, stderr)
-			messages, fields := s.skipWarnings()
-			require.Equal(t, warnings, messages)
-			assert.Equal(t,
-				log.Fields{"func": "warnSkipped", "resource": "secrets", "namespace": tc.namespace}, fields[0])
-			assert.Equal(t, "horizontalpodautoscalers.autoscaling", fields[1]["resource"])
-			assert.NotContains(t, fields[1], "reason")
-			assert.Contains(t, stderr, `error="the backend is down"`)
+			assert.True(t, strings.HasPrefix(stderr, warnings), stderr)
+			assert.Equal(t, 2, strings.Count(stderr, "warning: "), stderr)
 			assert.NotContains(t, stderr, "alice")
-			assert.Equal(t, log.Fields{"func": "warnSkipped", "skipped": 2}, fields[2])
-			for _, message := range warnings {
-				assert.Contains(t, stderr, message)
-			}
 		})
 	}
 
@@ -168,20 +140,18 @@ func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 	})
 
 	t.Run("nothing skipped, nothing warned", func(t *testing.T) {
-		s := isolate(t)
+		isolate(t)
 		serveCluster(t, func(string) int { return http.StatusOK })
 
 		code, stderr := runAnalyzeCluster("-A")
 
 		require.Equal(t, 0, code, stderr)
-		messages, _ := s.skipWarnings()
-		assert.Empty(t, messages)
-		assert.NotContains(t, stderr, "Graph is incomplete")
+		assert.NotContains(t, stderr, "warning: ")
 	})
 }
 
 func TestAnalyzeCommand_Cluster_ConnectionErrorIsWarnedWithoutTheUsername(t *testing.T) {
-	s := isolate(t)
+	isolate(t)
 	serveCluster(t, func(resource string) int {
 		if resource == "secrets" {
 			return 0
@@ -192,13 +162,44 @@ func TestAnalyzeCommand_Cluster_ConnectionErrorIsWarnedWithoutTheUsername(t *tes
 	code, stderr := runAnalyzeCluster()
 
 	require.Equal(t, 0, code, stderr)
-	messages, fields := s.skipWarnings()
-	require.Len(t, messages, 2)
-	cause, ok := fields[0]["error"].(error)
-	require.True(t, ok, "the warning has no cause: %v", fields[0])
-	assert.Contains(t, cause.Error(), "malformed HTTP")
-	assert.Contains(t, stderr, "malformed HTTP")
+	assert.Regexp(t, `(?m)^warning: secrets: unreachable: .*malformed HTTP`, stderr)
 	assert.NotContains(t, stderr, "someone")
+}
+
+// The skips of a read that found nothing say why it did.
+func TestAnalyzeCommand_Cluster_NoObjects(t *testing.T) {
+	refuseSecrets := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if path.Base(r.URL.Path) == "secrets" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w,
+				`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"no","code":403}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+	}
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "one namespace", args: []string{"-n", "prod"}, want: "namespace prod"},
+		{name: "all namespaces", args: []string{"-A"}, want: "the cluster"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			isolate(t)
+			useCluster(t, refuseSecrets)
+
+			code, stdout, stderr := call("", append([]string{"analyze", "--cluster"}, tc.args...)...)
+
+			assert.Equal(t, 2, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t,
+				"warning: secrets: forbidden\nError: no Kubernetes objects in "+tc.want+"\n", stderr)
+		})
+	}
 }
 
 // What the cluster returns is what is drawn, and a PriorityClass is read only
@@ -284,7 +285,7 @@ func TestAnalyzeCommand_Cluster_ObjectsReachTheGraph(t *testing.T) {
 // The resource names in the warnings are derived from kinds, so each must come
 // out as the one that was asked for.
 func TestAnalyzeCommand_Cluster_WarningsNameEveryType(t *testing.T) {
-	s := isolate(t)
+	isolate(t)
 	var (
 		mu      sync.Mutex
 		refused []string
@@ -302,13 +303,10 @@ func TestAnalyzeCommand_Cluster_WarningsNameEveryType(t *testing.T) {
 	code, stderr := runAnalyzeCluster("-A")
 
 	require.Equal(t, 0, code, stderr)
-	messages, _ := s.skipWarnings()
-	require.NotEmpty(t, messages)
-	summary := messages[len(messages)-1]
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, refused, 23)
 	for _, resource := range refused {
-		assert.Regexp(t, `[\[ ]`+resource+` \(503\)`, summary)
+		assert.Regexp(t, `(?m)^warning: `+resource+`(\.[a-z0-9.]+)?: 503: `, stderr)
 	}
 }

@@ -94,7 +94,7 @@ metadata:
   name: test-pod
 `)
 
-	code, _, stderr := run(t, "", "analyze", "--input", inputPath)
+	code, _, stderr := run(t, "", "analyze", inputPath)
 
 	assert.Equal(t, 0, code, stderr)
 }
@@ -475,8 +475,8 @@ func TestAnalyzeCommand_HelmFlagsRemoved(t *testing.T) {
 		{"--release", "unknown flag: --release"},
 		{"--version", "unknown flag: --version"},
 		{"-c", "unknown shorthand flag: 'c' in -c"},
-		// -v is --verbose now, so it takes no value and leaves no input.
-		{"-v", "no input source provided; specify --input or --cluster"},
+		{"--input", "unknown flag: --input"},
+		{"-i", "unknown shorthand flag: 'i' in -i"},
 		{"-l", "unknown shorthand flag: 'l' in -l"},
 	}
 
@@ -558,17 +558,17 @@ func TestAnalyzeCommand_HelmTemplateInput(t *testing.T) {
 		"--cluster=false", "--all-namespaces=false")
 }
 
-// TestAnalyzeCommand_DevStdin runs the built command as a subprocess because
-// replacing os.Stdin in the test process does not change /dev/stdin.
-func TestAnalyzeCommand_DevStdin(t *testing.T) {
+// TestAnalyzeCommand_ProcessStdin runs the built command as a subprocess, so
+// that stdin is a real file descriptor.
+func TestAnalyzeCommand_ProcessStdin(t *testing.T) {
 	workDir := t.TempDir()
 	binary := filepath.Join(workDir, "cartographer")
 	out, err := exec.Command("go", "build", "-o", binary, "github.com/HMetcalfeW/cartographer").CombinedOutput()
 	require.NoError(t, err, string(out))
 
-	run := func(t *testing.T, stdin io.Reader, format string) (string, string, error) {
+	run := func(t *testing.T, stdin io.Reader, args ...string) (string, string, error) {
 		t.Helper()
-		command := exec.Command(binary, "analyze", "--input", "/dev/stdin", "--output-format", format)
+		command := exec.Command(binary, append([]string{"analyze"}, args...)...)
 		command.Dir = workDir
 		command.Env = append(os.Environ(), "HOME="+workDir)
 		command.Stdin = stdin
@@ -581,26 +581,42 @@ func TestAnalyzeCommand_DevStdin(t *testing.T) {
 
 	want := resources{present: []string{"Deployment/rel-demo", "Secret/rel-demo"}}
 
-	t.Run("pipe", func(t *testing.T) {
-		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "dot")
-		require.NoError(t, err, stderr)
-		assertOpening(t, "dot", []byte(stdout))
-		assertNamed(t, []byte(stdout), want)
-	})
+	for name, args := range map[string][]string{"no argument": nil, "dash": {"-"}, "device path": {"/dev/stdin"}} {
+		t.Run("pipe with "+name, func(t *testing.T) {
+			stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), args...)
+			require.NoError(t, err, stderr)
+			assertOpening(t, "dot", []byte(stdout))
+			assertNamed(t, []byte(stdout), want)
+		})
+	}
 
 	t.Run("redirected file", func(t *testing.T) {
 		file, err := os.Open(writeTestInput(t, helmTemplateYAML))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = file.Close() })
 
-		stdout, stderr, err := run(t, file, "dot")
+		stdout, stderr, err := run(t, file)
 		require.NoError(t, err, stderr)
 		assertOpening(t, "dot", []byte(stdout))
 		assertNamed(t, []byte(stdout), want)
 	})
 
+	// exec gives a nil Stdin the null device, which is not a terminal.
+	t.Run("null device is empty input", func(t *testing.T) {
+		stdout, stderr, err := run(t, nil)
+		require.Error(t, err)
+		assert.Equal(t, "Error: stdin was empty\n", stderr)
+		assert.Empty(t, stdout)
+	})
+
+	t.Run("output file is the process's stdout", func(t *testing.T) {
+		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "--output-file", "/dev/stdout")
+		require.NoError(t, err, stderr)
+		assertNamed(t, []byte(stdout), want)
+	})
+
 	t.Run("stdout carries only the graph", func(t *testing.T) {
-		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "json")
+		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "--output-format", "json")
 		require.NoError(t, err, stderr)
 
 		assertOpening(t, "json", []byte(stdout))
@@ -610,7 +626,7 @@ func TestAnalyzeCommand_DevStdin(t *testing.T) {
 	})
 
 	t.Run("malformed input fails", func(t *testing.T) {
-		stdout, stderr, err := run(t, strings.NewReader(brokenSecondDocYAML), "dot")
+		stdout, stderr, err := run(t, strings.NewReader(brokenSecondDocYAML))
 		require.Error(t, err)
 		assert.Contains(t, stderr, "failed to parse YAML content")
 		assert.Empty(t, stdout)

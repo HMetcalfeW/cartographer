@@ -96,8 +96,8 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
 	root := &cobra.Command{
 		Use:   "cartographer",
 		Short: "Visualize dependencies between Kubernetes resources",
-		Example: `  cartographer analyze --input manifests.yaml
-  helm template ./chart | cartographer analyze --input /dev/stdin`,
+		Example: `  cartographer analyze manifests.yaml
+  helm template ./chart | cartographer analyze -`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
