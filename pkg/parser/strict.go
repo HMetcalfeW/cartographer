@@ -79,9 +79,12 @@ func holdsLostObject(piece []byte) bool {
 	return repeatsObjectKey(&first) || !errors.Is(decoder.Decode(&yamlv3.Node{}), io.EOF)
 }
 
-// repeatsObjectKey needs no check of the node's type: the decoder has already
-// rejected any first document that is neither a mapping nor null.
+// repeatsObjectKey looks only at a mapping: ParseDir reads past a list or a
+// scalar, whose entries are not keys.
 func repeatsObjectKey(doc *yamlv3.Node) bool {
+	if doc.Content[0].Kind != yamlv3.MappingNode {
+		return false
+	}
 	seen := map[string]bool{}
 	pairs := doc.Content[0].Content
 	for i := 0; i < len(pairs); i += 2 {
