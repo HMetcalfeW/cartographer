@@ -278,7 +278,7 @@ func TestCheckCommand_FlagsAreValidatedFirst(t *testing.T) {
 		{name: "assume-exists parts", args: []string{"--cluster", "--assume-exists", "a/b/c/d"}, want: []string{"--assume-exists: invalid pattern", usage}},
 		{name: "assume-exists glob", args: []string{"--cluster", "--assume-exists", "Secret/["}, want: []string{"--assume-exists: invalid pattern", usage}},
 		{name: "assume-exists empty part", args: []string{"--cluster", "--assume-exists", "Secret/"}, want: []string{"empty part", usage}},
-		{name: "format", args: []string{"--cluster", "-o", "yaml"}, want: []string{"unknown output format: yaml", usage}},
+		{name: "format", args: []string{"--cluster", "-o", "yaml"}, want: []string{`unknown output format "yaml": use text or json`, usage}},
 		{name: "baseline from stdin", args: []string{"--cluster", "--baseline", "-"}, want: []string{"--baseline takes a file", usage}},
 		{name: "baseline that is absent", args: []string{"--cluster", "--baseline", absent}, want: []string{noBaseline}},
 		{name: "baseline without a name", args: []string{"--cluster", "--baseline", ""}, want: []string{noBaseline}},

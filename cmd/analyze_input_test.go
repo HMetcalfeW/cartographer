@@ -170,14 +170,14 @@ func writeDir(t *testing.T, files map[string]string) string {
 // graphOf runs analyze on source in format and returns what it drew.
 func graphOf(t *testing.T, format, stdin string, source ...string) []byte {
 	t.Helper()
-	args := append([]string{"analyze", "--output-format", format}, source...)
+	args := append([]string{"analyze", "-o", format}, source...)
 	var file string
 	if format == "png" || format == "svg" {
 		if !graphvizAvailable() {
 			t.Skip("graphviz not installed")
 		}
 		file = filepath.Join(t.TempDir(), "graph."+format)
-		args = append(args, "--output-file", file)
+		args = append(args, "--out", file)
 	}
 
 	code, stdout, stderr := run(t, stdin, args...)
@@ -550,7 +550,7 @@ func TestAnalyzeCommand_Cluster_DefaultExcludeAndFlags(t *testing.T) {
 			serveObjects(t, items)
 
 			code, stdout, stderr := call("",
-				append([]string{"analyze", "--cluster", "--output-format", "json"}, tc.args...)...)
+				append([]string{"analyze", "--cluster", "-o", "json"}, tc.args...)...)
 
 			require.Equal(t, 0, code, stderr)
 			assertNamed(t, []byte(stdout), tc.want)
@@ -565,12 +565,12 @@ func TestAnalyzeCommand_DirectoryWithSkippedFile(t *testing.T) {
 
 	for _, format := range allFormats {
 		t.Run(format, func(t *testing.T) {
-			args := []string{"analyze", dir, "--output-format", format}
+			args := []string{"analyze", dir, "-o", format}
 			if format == "png" || format == "svg" {
 				if !graphvizAvailable() {
 					t.Skip("graphviz not installed")
 				}
-				args = append(args, "--output-file", filepath.Join(t.TempDir(), "graph."+format))
+				args = append(args, "--out", filepath.Join(t.TempDir(), "graph."+format))
 			}
 
 			code, _, stderr := run(t, "", args...)
@@ -605,6 +605,7 @@ func TestAnalyzeCommand_UsageErrors(t *testing.T) {
 	const (
 		glob    = `: a glob is written as Kind/name or */name`
 		pattern = `--exclude: invalid pattern `
+		unknown = `unknown output format "gif": use tree, dot, mermaid, json, png or svg`
 	)
 
 	tests := []struct {
@@ -624,9 +625,9 @@ func TestAnalyzeCommand_UsageErrors(t *testing.T) {
 		{name: "bad glob", args: []string{"--exclude", "Secret/[", missing}, want: pattern + `"Secret/[": syntax error in pattern`},
 		{name: "glob as a kind", args: []string{"--exclude", "kube-*", missing}, want: `--exclude: invalid kind "kube-*"` + glob},
 		{name: "space inside an entry", args: []string{"--exclude", "Pod Secret", missing}, want: `--exclude: invalid kind "Pod Secret"` + glob},
-		{name: "unknown format", args: []string{"--output-format", "gif", missing}, want: "unknown output format: gif"},
-		{name: "image on stdout", args: []string{"--output-format", "png", missing}, want: "--output-file is required for png format (binary data cannot be printed to stdout)"},
-		{name: "with stdin", args: []string{"--output-format", "gif"}, want: "unknown output format: gif"},
+		{name: "unknown format", args: []string{"-o", "gif", missing}, want: unknown},
+		{name: "image on stdout", args: []string{"-o", "png", missing}, want: "-o png needs --out FILE, or --out - for stdout"},
+		{name: "with stdin", args: []string{"-o", "gif"}, want: unknown},
 	}
 
 	for _, tt := range tests {
@@ -645,7 +646,7 @@ func TestAnalyzeCommand_UsageErrors_ContactNoCluster(t *testing.T) {
 		"a PATH":        {"--cluster", "./x"},
 		"-n with -A":    {"--cluster", "-A", "-n", "prod"},
 		"bad --exclude": {"--cluster", "--exclude", "a//b"},
-		"bad format":    {"--cluster", "--output-format", "gif"},
+		"bad format":    {"--cluster", "-o", "gif"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolate(t)
@@ -813,7 +814,7 @@ func TestAnalyzeCommand_OutputFileKeptOnFailure(t *testing.T) {
 		path string
 	}{
 		{name: "nothing to read", args: []string{"-"}},
-		{name: "no dot to render with", args: []string{writeTestInput(t, multiResourceYAML), "--output-format", "svg"}, path: "none"},
+		{name: "no dot to render with", args: []string{writeTestInput(t, multiResourceYAML), "-o", "svg"}, path: "none"},
 	}
 
 	for _, tt := range tests {
@@ -824,7 +825,7 @@ func TestAnalyzeCommand_OutputFileKeptOnFailure(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "graph")
 			writeFile(t, output, "keep me")
 
-			code, _, _ := run(t, "", append([]string{"analyze", "--output-file", output}, tt.args...)...)
+			code, _, _ := run(t, "", append([]string{"analyze", "--out", output}, tt.args...)...)
 
 			require.Equal(t, 2, code)
 			written, err := os.ReadFile(output)

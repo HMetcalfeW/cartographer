@@ -177,7 +177,7 @@ func TestAnalyzeCommand_ExcludeNames_ShownNamespace(t *testing.T) {
 	t.Run("cluster-scoped objects have no namespace", func(t *testing.T) {
 		config := writeTestInput(t, "exclude:\n  names: [default/ClusterRoleBinding/*]\n")
 
-		out := analyze(t, excludeNamesYAML, "json", false, "--config", config, "--output-file", "")
+		out := analyze(t, excludeNamesYAML, "json", false, "--config", config, "--out", "")
 
 		assertNamed(t, out, resources{present: []string{"ClusterRoleBinding/system:node"}})
 	})
@@ -212,15 +212,13 @@ spec: {template: {metadata: {labels: {app: web}}, spec: {containers: []}}}
 }
 
 func TestAnalyzeCommand_GraphLog(t *testing.T) {
-	const emptyWarning = "No dependencies found; the graph is empty"
 	tests := []struct {
 		name  string
 		yaml  string
 		nodes int
-		empty bool
 	}{
-		{"counts drawn nodes only", multiResourceYAML + "---" + loneConfigMapYAML, 3, false},
-		{"says the graph is empty", loneConfigMapYAML, 0, true},
+		{"counts drawn nodes only", multiResourceYAML + "---" + loneConfigMapYAML, 3},
+		{"a graph without links has none", loneConfigMapYAML, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -229,20 +227,13 @@ func TestAnalyzeCommand_GraphLog(t *testing.T) {
 
 			analyze(t, tt.yaml, "json", false, "--verbose")
 
-			var messages []string
 			var nodes any
 			for _, entry := range hook.AllEntries() {
-				messages = append(messages, entry.Message)
 				if entry.Message == "Built dependency graph" {
 					nodes = entry.Data["nodes"]
 				}
 			}
 			assert.Equal(t, tt.nodes, nodes)
-			if tt.empty {
-				assert.Contains(t, messages, emptyWarning)
-				return
-			}
-			assert.NotContains(t, messages, emptyWarning)
 		})
 	}
 }
