@@ -8,6 +8,10 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// mermaidEscaper uses Mermaid's entity syntax, because a label has no
+// backslash escape for the quote that delimits it.
+var mermaidEscaper = strings.NewReplacer(`"`, "#quot;")
+
 // GenerateMermaid produces a Mermaid flowchart (left-to-right) with resources
 // color-coded by category via classDef directives. Only nodes that participate
 // in at least one edge are emitted.
@@ -27,7 +31,7 @@ func GenerateMermaid(deps map[string][]Edge) string {
 		mermaidIDs[id] = mid
 		cat := CategoryForNode(id)
 		groups[cat] = append(groups[cat], mid)
-		fmt.Fprintf(&sb, "    %s[\"%s\"]\n", mid, id)
+		fmt.Fprintf(&sb, "    %s[\"%s\"]\n", mid, mermaidEscaper.Replace(id))
 	}
 
 	parents := make([]string, 0, len(deps))

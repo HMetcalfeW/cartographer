@@ -37,12 +37,8 @@ func BuildDependencies(objs []*unstructured.Unstructured) map[string][]Edge {
 	targets := buildSelectorTargets(objs)
 	for _, obj := range objs {
 		switch obj.GetKind() {
-		case "Service":
-			handleServiceLabelSelector(obj, targets, deps)
-		case "NetworkPolicy":
-			handleSelector(obj, targets, deps, networkPolicySelectorPath, "podSelector")
-		case "PodDisruptionBudget":
-			handleSelector(obj, targets, deps, pdbSelectorPath, "pdbSelector")
+		case "Service", "NetworkPolicy", "PodDisruptionBudget":
+			gatherSelectorEdges(obj, targets, deps)
 		case "Ingress":
 			handleIngressReferences(obj, deps)
 		case "HorizontalPodAutoscaler":

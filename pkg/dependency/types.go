@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -26,6 +27,13 @@ func IsPodOrController(obj *unstructured.Unstructured) bool {
 	default:
 		return false
 	}
+}
+
+// isBuiltIn reports whether obj belongs to a Kubernetes API group. CRDs reuse
+// built-in kind names (Calico NetworkPolicy, Knative Service).
+func isBuiltIn(obj *unstructured.Unstructured) bool {
+	group := obj.GroupVersionKind().Group
+	return !strings.Contains(group, ".") || strings.HasSuffix(group, ".k8s.io")
 }
 
 // ResourceID builds a string "Kind/Name" from the object's kind and metadata.name.

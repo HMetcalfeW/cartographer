@@ -166,3 +166,14 @@ func TestGenerateMermaid_DeterministicOrder(t *testing.T) {
 		require.Equal(t, first, dependency.GenerateMermaid(deps), "run %d differs", i)
 	}
 }
+
+func TestGenerateMermaid_EscapesQuotesInLabels(t *testing.T) {
+	mermaid := dependency.GenerateMermaid(map[string][]dependency.Edge{
+		`ClusterRoleBinding/team "a"`: {{ChildID: "ClusterRole/view", Reason: "roleRef"}},
+	})
+
+	assert.Contains(t, mermaid, `n2["ClusterRoleBinding/team #quot;a#quot;"]`)
+	assert.Contains(t, mermaid, `n1["ClusterRole/view"]`)
+	assert.Contains(t, mermaid, "n2 --> |roleRef| n1")
+	assert.NotContains(t, mermaid, `team "a"`)
+}

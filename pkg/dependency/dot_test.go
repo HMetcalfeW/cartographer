@@ -135,3 +135,14 @@ func TestGenerateDOT_DeterministicOrder(t *testing.T) {
 		require.Equal(t, first, dependency.GenerateDOT(deps), "run %d differs", i)
 	}
 }
+
+func TestGenerateDOT_EscapesQuotesAndBackslashes(t *testing.T) {
+	dot := dependency.GenerateDOT(map[string][]dependency.Edge{
+		`ClusterRoleBinding/team "a"`: {{ChildID: `ClusterRole/back\slash`, Reason: "roleRef"}},
+	})
+
+	assert.Contains(t, dot, `"ClusterRoleBinding/team \"a\"" [fillcolor=`)
+	assert.Contains(t, dot, `"ClusterRole/back\\slash" [fillcolor=`)
+	assert.Contains(t, dot, `"ClusterRoleBinding/team \"a\"" -> "ClusterRole/back\\slash" [label="roleRef"];`)
+	assert.NotContains(t, dot, `team "a"`)
+}
