@@ -187,8 +187,22 @@ func Connect(kubeconfig, contextName string) (Connection, error) {
 	}
 
 	loader := newClientConfig(path, contextName)
+	raw, err := loader.RawConfig()
+	if err != nil {
+		return Connection{}, fmt.Errorf("failed to build kubeconfig: %w", err)
+	}
+	// client-go repeats a URL that it cannot use, password included, in errors
+	// that share no type, so each URL is checked before client-go can report it.
+	clusterName, cluster := selectedCluster(raw, contextName)
+	if err := checkProxyURL(clusterName, cluster); err != nil {
+		return Connection{}, err
+	}
+
 	config, err := buildRESTConfig(loader)
 	if err != nil {
+		return Connection{}, err
+	}
+	if err := checkServerURL(clusterName, cluster, config); err != nil {
 		return Connection{}, err
 	}
 
@@ -197,10 +211,6 @@ func Connect(kubeconfig, contextName string) (Connection, error) {
 		return Connection{}, fmt.Errorf("failed to create dynamic client: %w", err)
 	}
 
-	raw, err := loader.RawConfig()
-	if err != nil {
-		return Connection{}, fmt.Errorf("failed to build kubeconfig: %w", err)
-	}
 	name, namespace := contextInUse(raw, contextName)
 	return Connection{Client: client, Context: name, Namespace: namespace}, nil
 }
@@ -252,6 +262,49 @@ func contextInUse(raw clientcmdapi.Config, contextName string) (name, namespace 
 		return "", ""
 	}
 	return contextName, selected.Namespace
+}
+
+// selectedCluster returns the cluster entry that client-go reads, which is the
+// one named "" when the current context does not exist. A context that was asked
+// for and does not exist selects none.
+func selectedCluster(raw clientcmdapi.Config, contextName string) (string, *clientcmdapi.Cluster) {
+	if contextName != "" && raw.Contexts[contextName] == nil {
+		return "", nil
+	}
+	if contextName == "" {
+		contextName = raw.CurrentContext
+	}
+	var name string
+	if selected := raw.Contexts[contextName]; selected != nil {
+		name = selected.Cluster
+	}
+	return name, raw.Clusters[name]
+}
+
+// checkProxyURL applies client-go's rule for proxy-url, which it does not export.
+func checkProxyURL(clusterName string, cluster *clientcmdapi.Cluster) error {
+	if cluster == nil || cluster.ProxyURL == "" {
+		return nil
+	}
+	if u, err := url.Parse(cluster.ProxyURL); err == nil {
+		switch u.Scheme {
+		case "http", "https", "socks5":
+			return nil
+		}
+	}
+	return fmt.Errorf("kubeconfig cluster %q: the proxy-url is not a valid http, https or socks5 URL", clusterName)
+}
+
+// checkServerURL leaves a cluster that names no server alone: client-go may then
+// use the in-cluster config, whose host is not from the kubeconfig.
+func checkServerURL(clusterName string, cluster *clientcmdapi.Cluster, config *rest.Config) error {
+	if cluster == nil || cluster.Server == "" {
+		return nil
+	}
+	if _, _, err := rest.DefaultServerUrlFor(config); err != nil {
+		return fmt.Errorf("kubeconfig cluster %q: the server URL is not valid", clusterName)
+	}
+	return nil
 }
 
 func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
