@@ -32,8 +32,8 @@ type JSONEdge struct {
 // GenerateJSON produces an indented JSON string from the graph.
 // The output is a graph object with separate "nodes" and "edges" arrays,
 // suitable for consumption by jq, custom visualizers, or CI pipelines.
-// Both arrays are always present (empty, never null), and only resources that
-// take part in at least one edge are listed, matching the DOT and Mermaid output.
+// Both arrays are always present (empty, never null), and only the nodes that
+// Connected returns are listed, matching the DOT and Mermaid output.
 func GenerateJSON(g *Graph) string {
 	connected := g.Connected()
 	nodes := make([]JSONNode, len(connected))
