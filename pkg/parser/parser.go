@@ -24,6 +24,19 @@ const (
 // documents as the decoder splits them (empty documents included), not file
 // lines.
 func ParseYAML(data []byte) ([]*unstructured.Unstructured, error) {
+	return parseDocuments(data, func(why error) error { return why })
+}
+
+// decodeError marks input that is not valid YAML or JSON, as opposed to valid
+// input that does not describe objects.
+type decodeError struct{ error }
+
+func (e decodeError) Unwrap() error { return e.error }
+
+// parseDocuments does the work of ParseYAML. A document that is not a
+// Kubernetes object goes to reject, which returns an error to stop there or nil
+// to carry on without the document. Items of a List never go to reject.
+func parseDocuments(data []byte, reject func(why error) error) ([]*unstructured.Unstructured, error) {
 	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), bufferBytes)
 
 	var objs []*unstructured.Unstructured
@@ -31,7 +44,7 @@ func ParseYAML(data []byte) ([]*unstructured.Unstructured, error) {
 		var doc any
 		if err := decoder.Decode(&doc); err != nil {
 			if !errors.Is(err, io.EOF) {
-				return nil, fmt.Errorf("document %d: %w", n, err)
+				return nil, decodeError{fmt.Errorf("document %d: %w", n, err)}
 			}
 			// Checked last, so that input the decoder rejects keeps its own error.
 			if err := checkLostObjects(data); err != nil {
@@ -44,10 +57,20 @@ func ParseYAML(data []byte) ([]*unstructured.Unstructured, error) {
 		}
 
 		obj, ok := doc.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("document %d: expected a mapping, got %T", n, doc)
+		if ok && len(obj) == 0 {
+			continue
 		}
-		if len(obj) == 0 {
+
+		var why error
+		if ok {
+			why = checkObject(&unstructured.Unstructured{Object: obj})
+		} else {
+			why = notMapping(doc)
+		}
+		if why != nil {
+			if err := reject(fmt.Errorf("document %d: %w", n, why)); err != nil {
+				return nil, err
+			}
 			continue
 		}
 
@@ -63,11 +86,8 @@ func ParseYAML(data []byte) ([]*unstructured.Unstructured, error) {
 func appendObject(objs []*unstructured.Unstructured, obj map[string]any, where string) ([]*unstructured.Unstructured, error) {
 	u := &unstructured.Unstructured{Object: obj}
 
-	if u.GetKind() == "" {
-		return nil, fmt.Errorf("%s: missing kind", where)
-	}
-	if u.GetAPIVersion() == "" {
-		return nil, fmt.Errorf("%s: %s is missing apiVersion", where, u.GetKind())
+	if err := checkObject(u); err != nil {
+		return nil, fmt.Errorf("%s: %w", where, err)
 	}
 
 	if isList(u) {
@@ -75,13 +95,31 @@ func appendObject(objs []*unstructured.Unstructured, obj map[string]any, where s
 	}
 
 	if u.GetName() == "" {
-		gn := u.GetGenerateName()
-		if gn == "" {
-			return nil, fmt.Errorf("%s: %s is missing metadata.name", where, u.GetKind())
-		}
-		u.SetName(gn + "*")
+		u.SetName(u.GetGenerateName() + "*")
 	}
 	return append(objs, u), nil
+}
+
+func notMapping(value any) error {
+	got := "a single value"
+	if _, ok := value.([]any); ok {
+		got = "a list"
+	}
+	return fmt.Errorf("expected a mapping, got %s", got)
+}
+
+// checkObject reports what u lacks to be a Kubernetes object or a List.
+func checkObject(u *unstructured.Unstructured) error {
+	if u.GetKind() == "" {
+		return errors.New("missing kind")
+	}
+	if u.GetAPIVersion() == "" {
+		return fmt.Errorf("%s is missing apiVersion", u.GetKind())
+	}
+	if !isList(u) && u.GetName() == "" && u.GetGenerateName() == "" {
+		return fmt.Errorf("%s is missing metadata.name", u.GetKind())
+	}
+	return nil
 }
 
 func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstructured, where string) ([]*unstructured.Unstructured, error) {
@@ -97,7 +135,7 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 		itemWhere := fmt.Sprintf("%s: %s item %d", where, list.GetKind(), i+1)
 		m, ok := item.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("%s: expected a mapping, got %T", itemWhere, item)
+			return nil, fmt.Errorf("%s: %w", itemWhere, notMapping(item))
 		}
 		fillFromList(m, list)
 		objs, err = appendObject(objs, m, itemWhere)

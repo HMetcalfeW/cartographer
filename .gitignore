@@ -2,7 +2,7 @@
 # https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
 #
 # Binaries for programs and plugins
-cartographer
+/cartographer
 *.exe
 *.exe~
 *.dll
@@ -29,10 +29,15 @@ go.work.sum
 
 # Build files
 build/
+dist/
 
 # Mac files
-.DS_STORE
+.DS_Store
 
 # Generated output files
 *.dot
 *.png
+!assets/*.png
+
+# Local agent settings
+.claude/
