@@ -50,7 +50,7 @@ go install github.com/HMetcalfeW/cartographer@latest
 
 You can also download a binary from the [releases page](https://github.com/HMetcalfeW/cartographer/releases). PNG and SVG output need [Graphviz](https://graphviz.org/download/) (`brew install graphviz`).
 
-**Container image.** `ghcr.io/hmetcalfew/cartographer` is published from the next release on. It has Graphviz and no Helm. Its working directory is `/work`, and it does not run as root. Use `-i` to pipe manifests in, and mount a folder to read or write files:
+**Container image.** `ghcr.io/hmetcalfew/cartographer` is published from the next release on. It has Graphviz and no Helm. Its working directory is `/work`, and it does not run as root. Use `-i` to pipe manifests in, and mount a folder to read or write files. These commands use an example from a clone of this repository:
 
 ```bash
 docker run --rm -i ghcr.io/hmetcalfew/cartographer analyze - -o png --out - < examples/shop.yaml > shop.png
@@ -101,17 +101,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: old
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: new
+          fetch-depth: 2
           persist-credentials: false
       - name: Compare the manifests
         run: |
+          # HEAD merges the pull request into its base branch, and HEAD^1 is that branch.
+          git worktree add old HEAD^1
           docker run --rm -v "$PWD:/work" ghcr.io/hmetcalfew/cartographer \
-            diff old/k8s new/k8s -o markdown > comment.md || [ $? -eq 1 ]
+            diff old/k8s k8s -o markdown > comment.md || [ $? -eq 1 ]
       - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: cartographer
@@ -122,7 +119,7 @@ For a Helm chart, add a step that renders the old and the new chart to two files
 
 ## Commands
 
-The examples use the files in [`examples/`](examples). Run them from a clone of this repository.
+The examples use the files in [`examples/`](examples). Run them from a clone.
 
 ### analyze: see the references
 
@@ -248,7 +245,7 @@ cartographer diff examples/shop.yaml examples/shop-next.yaml
 source <(cartographer completion bash)
 ```
 
-`cartographer completion bash --help` (or `zsh`, `fish`, `powershell`) says how to load it in every session.
+This needs the `bash-completion` package, and it does not work in the bash 3.2 that comes with macOS. `cartographer completion bash --help` (or `zsh`, `fish`, `powershell`) says how to load it in every session.
 
 ## Reference
 
@@ -280,7 +277,7 @@ source <(cartographer completion bash)
 
 - **A file, a folder or stdin.** `analyze` and `check` take a path, or `-`, or nothing for stdin. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder it is skipped with a warning (such as a Helm values file).
 - **Helm and Kustomize** are not run by Cartographer. Pipe their output in: `helm template ./chart | cartographer analyze -` or `kustomize build overlays/prod | cartographer check -`. A Helm chart folder is an error. In a Kustomize folder, the files are read as they are written.
-- **A live cluster.** `cartographer analyze --cluster -n prod` reads with your kubeconfig. Without `-n`, it uses the namespace of the context. Cluster-scoped objects are listed only with `-A`, except the ClusterRoleBindings that grant to ServiceAccounts of the namespace. A kind that you may not list is skipped with a warning. Custom resources are not read.
+- **A live cluster.** `cartographer analyze --cluster -n prod` reads with your kubeconfig. Without `-n`, it uses the namespace of the context. Cluster-scoped objects are listed only with `-A`, except the ClusterRoleBindings that grant to ServiceAccounts of the namespace. A kind that you may not list is skipped with a warning. For ClusterRoleBindings without `-A`, only `-v` shows it. Custom resources are not read.
 
 A reference without a namespace means the object in the same namespace. If there is none, it can mean the only object of that kind and name, when it or the referring object has no `metadata.namespace`. An object without a namespace is in `default`, or in the one that `-n` names.
 
@@ -333,7 +330,7 @@ The JSON of `diff` has `schemaVersion`, `resources.added`, `resources.removed`, 
 
 ### Exclusions and config file
 
-By default, Pods and ReplicaSets that belong to another object are left out. `--exclude` takes kinds (`Secret`, `Certificate.cert-manager.io`) or `[namespace/]Kind/name` patterns. It replaces that default and the config file's `exclude` keys. `--exclude ''` leaves out nothing.
+By default, Pods and ReplicaSets that belong to another object are left out. `--exclude` takes kinds (`Secret`, `Certificate.cert-manager.io`) or `[namespace/]Kind/name` patterns, separated by commas. It replaces that default and the config file's `exclude` keys. `--exclude ''` leaves out nothing.
 
 Cartographer reads `.cartographer.yaml` from the working directory, or else from `$HOME`. `--config` names another file.
 
@@ -348,9 +345,10 @@ exclude:
     - "ClusterRoleBinding/system:*"
 ```
 
-- An unknown key or a file that cannot be parsed is an error. This includes `$HOME/.cartographer.yaml` when another file is in use.
+- An unknown key or a file that cannot be parsed is an error. When the file in the working directory is used, this also applies to the one in `$HOME`.
 - `cluster` settings in any other file are ignored with a warning, because a kubeconfig can run a command.
 - Each part of a pattern may use `*`, `?` and `[a-z]`. `\` escapes one of these. Quote a YAML entry that starts with `*` or `[`.
+- An object with `generateName: mig-` is called `mig-*`, and the next ones `mig-*(2)` and so on. The pattern `mig-*` matches all of them, and `mig-\*` only the first.
 - Kinds ignore case. Names and namespaces do not. A three-part pattern matches a cluster-scoped object only if its namespace part is `*`.
 - An excluded object is not drawn, also when another object refers to it.
 
@@ -454,6 +452,7 @@ Certificate.cert-manager.io/web
 - An error exits 2 (was 1). `check`, `diff` and `why` use 1 for their answer.
 - Input that does not parse is an error. It could be skipped before.
 - Progress messages are no longer printed.
+- In DOT, Mermaid and pictures, links no longer show their reason, and Mermaid node IDs are `n1`, `n2` and so on. The tree and the JSON have the reasons.
 
 **Reason names**
 
@@ -467,6 +466,7 @@ Certificate.cert-manager.io/web
 **JSON**
 
 - New: `schemaVersion`.
+- Objects without a link are left out. They were listed.
 - Nodes: `group` is now `category`. New: `kind`, `apiGroup`, `namespace`, `name`, `declared`.
 - Edges: new `optional`.
 
@@ -477,7 +477,7 @@ Certificate.cert-manager.io/web
 - Environment variables such as `CLUSTER` no longer set config keys.
 - `.cartographer.json` and `~/.cartographer.yml` are not read.
 - `cluster` settings are read only from the home file or a `--config` file.
-- `exclude.names` takes patterns. `mig-*` matches every object made from `generateName: mig-`. `mig-\*` matches only the first, not `mig-*(2)`.
+- `exclude.names` takes patterns.
 - An excluded object that others refer to is no longer drawn.
 
 </details>
