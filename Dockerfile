@@ -1,22 +1,17 @@
-# Build stage
-FROM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
-WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-ARG VERSION=dev
-ARG COMMIT=unknown
-ARG DATE=unknown
-RUN CGO_ENABLED=0 go build \
-    -ldflags="-s -w \
-      -X github.com/HMetcalfeW/cartographer/cmd/version.Version=${VERSION} \
-      -X github.com/HMetcalfeW/cartographer/cmd/version.Commit=${COMMIT} \
-      -X github.com/HMetcalfeW/cartographer/cmd/version.Date=${DATE}" \
-    -o /cartographer .
-
-# Final stage
+# The build context holds LICENSE, NOTICE and one binary per platform, at
+# <os>/<arch>/cartographer, as GoReleaser lays it out. `make docker` builds such
+# a context under build/.
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk --no-cache add ca-certificates
-RUN mkdir /output
-COPY --from=builder /cartographer /usr/local/bin/cartographer
+# The font cache is filled here because no user can write it when the container
+# runs. fontconfig compares each font folder's time with the cache down to the
+# nanosecond, and a layer keeps whole seconds, so set whole seconds first.
+RUN apk --no-cache add ca-certificates graphviz font-liberation \
+    && find /usr/share/fonts -type d -exec touch -d @1 {} + \
+    && fc-cache -f
+COPY LICENSE NOTICE /usr/share/licenses/cartographer/
+ARG TARGETPLATFORM
+# The mode does not depend on the umask of whoever built the binary.
+COPY --chmod=0755 $TARGETPLATFORM/cartographer /usr/local/bin/
+WORKDIR /work
+USER 65532:65532
 ENTRYPOINT ["cartographer"]

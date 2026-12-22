@@ -5,6 +5,8 @@ VERSION=$(shell git describe --tags --always 2>/dev/null || echo "dev")
 COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 DATE=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILD_DIR=build
+IMAGE_CONTEXT=$(BUILD_DIR)/docker
+IMAGE_ARCH=$(shell go env GOHOSTARCH)
 VERSION_PKG=github.com/HMetcalfeW/cartographer/cmd/version
 LDFLAGS=-ldflags="-s -w -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).Date=$(DATE)"
 
@@ -17,7 +19,7 @@ INTEGRATION_NS=cartographer-test
 INTEGRATION_BINARY=$(BUILD_DIR)/integration-test/$(BINARY_NAME)
 
 # Targets
-.PHONY: all deps update-deps clean lint test coverhtml build docker \
+.PHONY: all deps update-deps clean lint test coverhtml build docker docker-test \
 	integration-cluster-up integration-cluster-down integration-test
 
 all: deps lint test build
@@ -93,9 +95,16 @@ integration-test: integration-cluster-up
 
 # Build Docker image for the host platform
 docker:
+	@rm -rf $(IMAGE_CONTEXT)
+	@mkdir -p $(IMAGE_CONTEXT)/linux/$(IMAGE_ARCH)
+	@install -m 0644 LICENSE NOTICE $(IMAGE_CONTEXT)/
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(IMAGE_ARCH) go build $(LDFLAGS) -o $(IMAGE_CONTEXT)/linux/$(IMAGE_ARCH)/$(BINARY_NAME) .
 	docker build \
-		--build-arg VERSION=$(VERSION) \
-		--build-arg COMMIT=$(COMMIT) \
-		--build-arg DATE=$(DATE) \
+		--platform linux/$(IMAGE_ARCH) \
+		-f Dockerfile \
 		-t cartographer:$(VERSION) \
-		-t cartographer:latest .
+		-t cartographer:latest $(IMAGE_CONTEXT)
+
+# Build the image and check that it works. Nothing is pushed.
+docker-test: docker
+	./tests/image/smoke.sh cartographer:$(VERSION) $(VERSION)

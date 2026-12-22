@@ -28,9 +28,36 @@ archives:
         formats:
           - zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
 
 checksum:
   name_template: "checksums.txt"
+
+dockers_v2:
+  - id: cartographer
+    ids:
+      - cartographer
+    images:
+      - ghcr.io/hmetcalfew/cartographer
+    extra_files:
+      - LICENSE
+      - NOTICE
+    tags:
+      - "{{ .Tag }}"
+      # An empty tag is ignored, so a pre-release does not move latest.
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.source: "https://github.com/HMetcalfeW/cartographer"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: "Apache-2.0"
+      org.opencontainers.image.description: "CLI tool for visualizing Kubernetes resource dependencies"
 
 homebrew_casks:
   - name: cartographer
