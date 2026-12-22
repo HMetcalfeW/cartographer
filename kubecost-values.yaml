@@ -1,4 +1,0 @@
-global:
-  clusterId: test-cluster
-finopsagent:
-  enabled: true
