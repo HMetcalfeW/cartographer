@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -50,7 +49,7 @@ func (o *drawOptions) addFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.StringVarP(&o.format, "output", "o", "",
 		"Output `format`: tree, dot, mermaid, json, png or svg (default: from the extension of --out, else tree)")
-	fs.StringVar(&o.out, "out", "", "Write to this `file` instead of stdout; png and svg need it")
+	fs.StringVar(&o.out, "out", "", "Write to this `file`, or to stdout with -; png and svg need it (default: stdout)")
 	fs.StringVar(&o.focus, "focus", "",
 		"Show only what surrounds the resources that match this `pattern` ([[namespace/]Kind/]name globs)")
 	fs.IntVar(&o.depth, "depth", 1, "How many links to follow from a --focus match, in each direction")
@@ -69,20 +68,25 @@ func (o *drawOptions) resolveFormat(given bool) error {
 	implied := extensionFormats[strings.ToLower(filepath.Ext(o.out))]
 	switch {
 	case given && !slices.Contains(graphFormats, o.format):
-		return usagef("unknown output format: %s", o.format)
+		return unknownFormat(o.format, graphFormats)
 	case given && implied != "" && implied != o.format:
 		return usagef("--output %s does not fit --out %q, which names %s", o.format, o.out, implied)
 	case !given && implied != "":
 		o.format = implied
-	case !given && o.out != "":
+	case !given && o.out != "" && o.out != stdinPath:
 		return usagef("--out %q: unknown extension; choose the format with -o", o.out)
 	case !given:
 		o.format = graphTree
 	}
 	if o.out == "" && (o.format == graphPNG || o.format == graphSVG) {
-		return usagef("--out is required for %s format (binary data cannot be printed to stdout)", o.format)
+		return usagef("-o %s needs --out FILE, or --out - for stdout", o.format)
 	}
 	return nil
+}
+
+func unknownFormat(format string, known []string) error {
+	last := len(known) - 1
+	return usagef("unknown output format %q: use %s or %s", format, strings.Join(known[:last], ", "), known[last])
 }
 
 func (o *drawOptions) parseFocus(focused, deepened bool) error {
@@ -178,10 +182,6 @@ func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, d
 	if err != nil {
 		return err
 	}
-	// Text on stdout ends with a newline; a file holds the graph alone.
-	if draw.out == "" && !bytes.HasSuffix(data, []byte("\n")) {
-		data = append(data, '\n')
-	}
 	return writeOutput(cmd.OutOrStdout(), draw.out, data)
 }
 
@@ -231,7 +231,7 @@ func render(ctx context.Context, g *dependency.Graph, format, title string) ([]b
 	case graphMermaid:
 		return []byte(dependency.GenerateMermaid(g)), nil
 	case graphJSON:
-		return []byte(dependency.GenerateJSON(g)), nil
+		return []byte(dependency.GenerateJSON(g) + "\n"), nil
 	}
 	data, err := dependency.RenderImage(ctx, g, format)
 	if err != nil {

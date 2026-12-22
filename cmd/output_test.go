@@ -44,6 +44,26 @@ func TestWriteOutput(t *testing.T) {
 		assert.Equal(t, "graph", stdout.String())
 	})
 
+	t.Run("a dash is stdout", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		var stdout bytes.Buffer
+
+		require.NoError(t, writeOutput(&stdout, "-", []byte("graph")))
+
+		assert.Equal(t, "graph", stdout.String())
+		assert.NoFileExists(t, "-")
+	})
+
+	t.Run("a file named dash is written by its path", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		var stdout bytes.Buffer
+
+		require.NoError(t, writeOutput(&stdout, "./-", []byte("graph")))
+
+		assertContent(t, "-", "graph")
+		assert.Empty(t, stdout.String())
+	})
+
 	t.Run("a new file has the usual mode", func(t *testing.T) {
 		usual := filepath.Join(t.TempDir(), "usual")
 		require.NoError(t, os.WriteFile(usual, nil, 0o644))

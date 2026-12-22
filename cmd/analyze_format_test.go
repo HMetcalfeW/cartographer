@@ -122,28 +122,50 @@ func TestAnalyzeCommand_FormatFromExtension(t *testing.T) {
 	}
 }
 
-// Text on stdout is what a file would hold, ending in one newline.
+// Stdout gets the bytes that a file would hold, and text ends in one newline.
 func TestAnalyzeCommand_StdoutMatchesFile(t *testing.T) {
 	input := writeTestInput(t, multiResourceYAML)
 
-	for _, format := range []string{graphTree, graphDOT, graphMermaid, graphJSON} {
+	for _, format := range graphFormats {
 		t.Run(format, func(t *testing.T) {
-			file := writtenBy(t, filepath.Join(t.TempDir(), "graph"), input, "-o", format)
+			needGraphviz(t, format)
+			file := string(writtenBy(t, filepath.Join(t.TempDir(), "graph"), input, "-o", format))
 
-			code, stdout, stderr := run(t, "", "analyze", input, "-o", format)
+			outs := [][]string{{"--out", "-"}, nil}
+			if format == graphPNG || format == graphSVG {
+				outs = outs[:1]
+			} else {
+				assert.Equal(t, strings.TrimRight(file, "\n")+"\n", file)
+			}
+			for _, out := range outs {
+				code, stdout, stderr := run(t, "", append([]string{"analyze", input, "-o", format}, out...)...)
 
-			require.Equal(t, 0, code, stderr)
-			assert.Empty(t, stderr)
-			assert.Equal(t, strings.TrimSuffix(string(file), "\n")+"\n", stdout)
+				require.Equal(t, 0, code, stderr)
+				assert.Empty(t, stderr)
+				assert.True(t, file == stdout, "%q differs from the file", out)
+			}
 		})
 	}
+}
+
+func TestAnalyzeCommand_OutDashIsTheTreeOnStdout(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	_, want, _ := run(t, multiResourceYAML, "analyze")
+	code, stdout, stderr := run(t, multiResourceYAML, "analyze", "--out", "-")
+
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, want, "Deployment/web")
+	assert.Equal(t, want, stdout)
+	assert.NoFileExists(t, "-")
 }
 
 func TestAnalyzeCommand_OutputUsageErrors(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent.yaml")
 	const (
-		unknown = "unknown output format: "
-		image   = " format (binary data cannot be printed to stdout)"
+		unknown = "unknown output format "
+		known   = ": use tree, dot, mermaid, json, png or svg"
+		image   = " needs --out FILE, or --out - for stdout"
 	)
 
 	tests := []struct {
@@ -151,16 +173,16 @@ func TestAnalyzeCommand_OutputUsageErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "unknown format", args: []string{"-o", "gif"}, want: unknown + "gif"},
-		{name: "empty format", args: []string{"-o", ""}, want: unknown},
-		{name: "format in another case", args: []string{"-o", "DOT"}, want: unknown + "DOT"},
-		{name: "unknown format beside a known extension", args: []string{"-o", "gif", "--out", "g.dot"}, want: unknown + "gif"},
+		{name: "unknown format", args: []string{"-o", "gif"}, want: unknown + `"gif"` + known},
+		{name: "empty format", args: []string{"-o", ""}, want: unknown + `""` + known},
+		{name: "format in another case", args: []string{"-o", "DOT"}, want: unknown + `"DOT"` + known},
+		{name: "unknown format beside a known extension", args: []string{"-o", "gif", "--out", "g.dot"}, want: unknown + `"gif"` + known},
 		{name: "unknown extension", args: []string{"--out", "g.gif"}, want: `--out "g.gif": unknown extension; choose the format with -o`},
 		{name: "no extension", args: []string{"--out", "graph"}, want: `--out "graph": unknown extension; choose the format with -o`},
 		{name: "disagreement", args: []string{"-o", "json", "--out", "g.svg"}, want: `--output json does not fit --out "g.svg", which names svg`},
 		{name: "disagreement in another case", args: []string{"-o", "tree", "--out", "g.DOT"}, want: `--output tree does not fit --out "g.DOT", which names dot`},
-		{name: "png on stdout", args: []string{"-o", "png"}, want: "--out is required for png" + image},
-		{name: "svg to an empty name", args: []string{"-o", "svg", "--out", ""}, want: "--out is required for svg" + image},
+		{name: "png on stdout", args: []string{"-o", "png"}, want: "-o png" + image},
+		{name: "svg to an empty name", args: []string{"-o", "svg", "--out", ""}, want: "-o svg" + image},
 		{name: "negative depth", args: []string{"--focus", "web", "--depth", "-1"}, want: "--depth cannot be negative"},
 		{name: "negative depth alone", args: []string{"--depth=-1"}, want: "--depth cannot be negative"},
 		{name: "depth without focus", args: []string{"--depth", "2"}, want: "--depth can only be used with --focus"},

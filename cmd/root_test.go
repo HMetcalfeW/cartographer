@@ -74,9 +74,9 @@ func TestMain_UsageErrors(t *testing.T) {
 		{name: "quiet and verbose", args: []string{"analyze", "-q", "-v", manifest}, message: "--quiet and --verbose cannot be used together", hint: usageHint},
 		{name: "quiet and verbose before the command", args: []string{"--quiet", "--verbose", "version"}, message: "--quiet and --verbose cannot be used together", hint: "Run 'cartographer version --help' for usage.\n"},
 		{name: "all namespaces of a file", args: []string{"analyze", manifest, "--cluster=false", "-A"}, message: "--all-namespaces can only be used with --cluster", hint: usageHint},
-		{name: "unknown format", args: []string{"analyze", manifest, "-o", "gif"}, message: "unknown output format: gif", hint: usageHint},
-		{name: "image on stdout", args: []string{"analyze", manifest, "-o", "png"}, message: "--out is required for png format (binary data cannot be printed to stdout)", hint: usageHint},
-		{name: "svg to an empty output file", args: []string{"analyze", manifest, "-o", "svg", "--out", ""}, message: "--out is required for svg format (binary data cannot be printed to stdout)", hint: usageHint},
+		{name: "unknown format", args: []string{"analyze", manifest, "-o", "gif"}, message: `unknown output format "gif": use tree, dot, mermaid, json, png or svg`, hint: usageHint},
+		{name: "image on stdout", args: []string{"analyze", manifest, "-o", "png"}, message: "-o png needs --out FILE, or --out - for stdout", hint: usageHint},
+		{name: "svg to an empty output file", args: []string{"analyze", manifest, "-o", "svg", "--out", ""}, message: "-o svg needs --out FILE, or --out - for stdout", hint: usageHint},
 	}
 
 	for _, tt := range tests {

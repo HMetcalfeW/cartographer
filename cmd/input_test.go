@@ -178,6 +178,25 @@ func TestInputOptions_Load(t *testing.T) {
 	})
 }
 
+func TestSplitList(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+		want   []string
+	}{
+		{name: "none"},
+		{name: "only separators and blanks", values: []string{"", " \t,\r\n, "}},
+		{name: "commas and line breaks", values: []string{"a,b\nc\r\nd", "e"}, want: []string{"a", "b", "c", "d", "e"}},
+		{name: "spaces and tabs around", values: []string{" a ,\tb\t"}, want: []string{"a", "b"}},
+		{name: "a space inside stays", values: []string{"a b"}, want: []string{"a b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, splitList(tt.values))
+		})
+	}
+}
+
 func TestIsTerminal(t *testing.T) {
 	null, err := os.Open(os.DevNull)
 	require.NoError(t, err)

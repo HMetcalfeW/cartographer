@@ -22,7 +22,7 @@ type selectorTarget struct {
 
 // isBuiltIn reports whether obj belongs to a Kubernetes API group.
 func isBuiltIn(obj *unstructured.Unstructured) bool {
-	return builtInGroup(obj.GroupVersionKind().Group)
+	return BuiltInGroup(obj.GroupVersionKind().Group)
 }
 
 // addTarget records obj if selectors can select its pods. Pod sources with no

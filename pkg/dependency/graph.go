@@ -47,7 +47,7 @@ func (r Ref) String() string { return r.ID() }
 // is written "Kind.group". No two nodes of a graph from Build share an ID.
 func (r Ref) ID() string {
 	kind := r.Kind
-	if !builtInGroup(r.Group) {
+	if !BuiltInGroup(r.Group) {
 		kind += "." + r.Group
 	}
 	if r.Namespace == "" {
@@ -56,9 +56,10 @@ func (r Ref) ID() string {
 	return r.Namespace + "/" + kind + "/" + r.Name
 }
 
-// builtInGroup reports whether group is a Kubernetes API group. CRDs reuse
-// built-in kind names (Calico NetworkPolicy, Knative Service).
-func builtInGroup(group string) bool {
+// BuiltInGroup reports whether group is a Kubernetes API group: the core group,
+// one without a dot, or one under k8s.io. It tells a built-in kind from a CRD
+// that reuses its name (Calico NetworkPolicy, Knative Service).
+func BuiltInGroup(group string) bool {
 	return !strings.Contains(group, ".") || strings.HasSuffix(group, ".k8s.io")
 }
 

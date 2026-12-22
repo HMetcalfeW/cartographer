@@ -8,11 +8,11 @@ import (
 	"os"
 )
 
-// writeOutput writes data to path, or to stdout when path is empty. A file is
-// written in place, so that a bind mount or a directory that takes no new files
-// can still receive it.
+// writeOutput writes data to path, or to stdout when path is empty or "-", which
+// stands for stdin as a PATH. A file is written in place, so that a bind mount
+// or a directory that takes no new files can still receive it.
 func writeOutput(stdout io.Writer, path string, data []byte) error {
-	if path == "" {
+	if path == "" || path == stdinPath {
 		_, err := stdout.Write(data)
 		return err
 	}

@@ -503,6 +503,25 @@ func TestAnalyzeCommand_ExcludeFlag_Pod(t *testing.T) {
 	assertEveryFormat(t, controllersYAML, want, want, "--exclude", "Pod")
 }
 
+// Spaces and tabs around an entry, and empty entries, are not part of it.
+func TestAnalyzeCommand_ExcludeFlag_Spaced(t *testing.T) {
+	want := resources{
+		present: []string{"Deployment/web", "ReplicaSet/web-owned-rs"},
+		absent:  []string{"creds", "only-owned", "bare-pod", "owned-pod"},
+	}
+
+	for name, value := range map[string]string{
+		"space after a comma": "Pod, Secret",
+		"indented line":       "Pod\n\tSecret",
+		"empty entries":       " Pod ,\t, Secret\t",
+		"spaced patterns":     "Pod/* , Secret/*",
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertEveryFormat(t, controllersYAML, want, want, "--exclude", value)
+		})
+	}
+}
+
 func TestAnalyzeCommand_Cluster_DefaultExcludeAndFlags(t *testing.T) {
 	items := map[string]string{
 		"pods": `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"bare","namespace":"default"},` +
@@ -586,6 +605,7 @@ func TestAnalyzeCommand_UsageErrors(t *testing.T) {
 	const (
 		glob    = `: a glob is written as Kind/name or */name`
 		pattern = `--exclude: invalid pattern `
+		unknown = `unknown output format "gif": use tree, dot, mermaid, json, png or svg`
 	)
 
 	tests := []struct {
@@ -604,11 +624,10 @@ func TestAnalyzeCommand_UsageErrors(t *testing.T) {
 		{name: "empty part", args: []string{"--exclude", "Secret/", missing}, want: pattern + `"Secret/": empty part`},
 		{name: "bad glob", args: []string{"--exclude", "Secret/[", missing}, want: pattern + `"Secret/[": syntax error in pattern`},
 		{name: "glob as a kind", args: []string{"--exclude", "kube-*", missing}, want: `--exclude: invalid kind "kube-*"` + glob},
-		{name: "space after a comma", args: []string{"--exclude", "Pod, Secret", missing}, want: `--exclude: invalid kind " Secret"` + glob},
-		{name: "indented line", args: []string{"--exclude", "Pod\n\tSecret", missing}, want: `--exclude: invalid kind "\tSecret"` + glob},
-		{name: "unknown format", args: []string{"-o", "gif", missing}, want: "unknown output format: gif"},
-		{name: "image on stdout", args: []string{"-o", "png", missing}, want: "--out is required for png format (binary data cannot be printed to stdout)"},
-		{name: "with stdin", args: []string{"-o", "gif"}, want: "unknown output format: gif"},
+		{name: "space inside an entry", args: []string{"--exclude", "Pod Secret", missing}, want: `--exclude: invalid kind "Pod Secret"` + glob},
+		{name: "unknown format", args: []string{"-o", "gif", missing}, want: unknown},
+		{name: "image on stdout", args: []string{"-o", "png", missing}, want: "-o png needs --out FILE, or --out - for stdout"},
+		{name: "with stdin", args: []string{"-o", "gif"}, want: unknown},
 	}
 
 	for _, tt := range tests {

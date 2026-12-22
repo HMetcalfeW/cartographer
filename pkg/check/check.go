@@ -37,6 +37,11 @@ var (
 		"PriorityClass/system-node-critical",
 		"kube-system/Role/extension-apiserver-authentication-reader",
 		"kube-system/ConfigMap/extension-apiserver-authentication",
+		// The cluster's own default bindings name these, and they often do not exist.
+		"kube-system/ServiceAccount/kube-dns",
+		"kube-system/ServiceAccount/kube-controller-manager",
+		"kube-system/ServiceAccount/leader-election-controller",
+		"kube-system/ServiceAccount/kube-scheduler",
 	)
 )
 
@@ -170,7 +175,9 @@ func (c *checker) escape(x candidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
-	case x.reason.Optional:
+	// A volume works without its claim, and may be reserved for one that a
+	// StatefulSet creates later.
+	case x.reason.Optional || x.reason.Name == "claimRef":
 		return whyOptional
 	case c.opts.Read != nil && !c.opts.Read(x.to.GroupKind):
 		return whyUnread

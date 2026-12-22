@@ -30,7 +30,8 @@ const (
 	stdinName = "stdin"
 	noInput   = "no input: give a PATH, pipe manifests on stdin, or use --cluster"
 	// notInKind is what no kind holds: an entry with any of it was meant as a
-	// glob or a name, or has a stray space or tab next to it.
+	// glob or a name, or holds a space or tab, as two kinds without a comma do
+	// and a config entry, which is not trimmed, may.
 	notInKind = "*?[\\/ \t"
 )
 
@@ -285,21 +286,33 @@ type exclusions struct {
 	owned bool
 }
 
-// parseExclude reads the values of --exclude, each a list separated by commas or
-// line breaks. An entry with a "/" is a pattern, any other a kind.
-func parseExclude(values []string) (exclusions, error) {
+// splitList splits each value at commas and line breaks, trims the entries and
+// drops the empty ones.
+func splitList(values []string) []string {
 	separator := func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }
-	var kinds, names []string
+	var entries []string
 	for _, value := range values {
 		for _, entry := range strings.FieldsFunc(value, separator) {
-			switch {
-			case strings.Contains(entry, "/"):
-				names = append(names, entry)
-			case !validKind(entry):
-				return exclusions{}, fmt.Errorf("invalid kind %q: a glob is written as Kind/name or */name", entry)
-			default:
-				kinds = append(kinds, entry)
+			if entry = strings.TrimSpace(entry); entry != "" {
+				entries = append(entries, entry)
 			}
+		}
+	}
+	return entries
+}
+
+// parseExclude reads the values of --exclude, each a list as splitList reads it.
+// An entry with a "/" is a pattern, any other a kind.
+func parseExclude(values []string) (exclusions, error) {
+	var kinds, names []string
+	for _, entry := range splitList(values) {
+		switch {
+		case strings.Contains(entry, "/"):
+			names = append(names, entry)
+		case !validKind(entry):
+			return exclusions{}, fmt.Errorf("invalid kind %q: a glob is written as Kind/name or */name", entry)
+		default:
+			kinds = append(kinds, entry)
 		}
 	}
 	patterns, err := parsePatterns(names)
