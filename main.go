@@ -1,10 +1,11 @@
 package main
 
 import (
-	cmd "github.com/HMetcalfeW/cartographer/cmd"
+	"os"
+
+	"github.com/HMetcalfeW/cartographer/cmd"
 )
 
 func main() {
-	// call root.go Execute
-	cmd.Execute()
+	os.Exit(cmd.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
