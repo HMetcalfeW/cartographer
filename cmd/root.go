@@ -97,7 +97,8 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
 		Use:   "cartographer",
 		Short: "Visualize dependencies between Kubernetes resources",
 		Example: `  cartographer analyze manifests.yaml
-  helm template ./chart | cartographer analyze -`,
+  helm template ./chart | cartographer analyze -
+  helm template ./chart | cartographer check -`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
@@ -122,6 +123,6 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
 	flags.BoolVarP(&opts.quiet, "quiet", "q", false, "print errors only")
 	flags.BoolVarP(&opts.verbose, "verbose", "v", false, "print debug messages")
 
-	root.AddCommand(newAnalyzeCmd(opts), version.NewCommand())
+	root.AddCommand(newAnalyzeCmd(opts), newCheckCmd(opts), version.NewCommand())
 	return root, opts
 }
