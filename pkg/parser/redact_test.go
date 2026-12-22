@@ -27,6 +27,9 @@ const (
 
 	yamlError = "document 1: error converting YAML to JSON: "
 	hidden    = "a problem that is not shown, as its text may quote the input"
+
+	badMapKey    = "invalid map key: a mapping or a list cannot be a key; quote a value that starts with `{`, or render the template first"
+	badScalarKey = "unsupported map key: a null or an integer above the int64 range cannot be a key"
 )
 
 // messages returns the text of err and of everything that it wraps.
@@ -119,15 +122,23 @@ func TestParseYAML_ErrorsQuoteNoValue(t *testing.T) {
 		},
 		{
 			name: "a mapping as a key", input: secretHead + "  ? {" + marker + ": 1}\n  : x\n",
-			want: yamlError + "yaml: invalid map key: a mapping or a list cannot be a key",
+			want: yamlError + "yaml: " + badMapKey,
 		},
 		{
 			name: "a list as a key", input: secretHead + "  ? [" + marker + "]\n  : x\n",
-			want: yamlError + "yaml: invalid map key: a mapping or a list cannot be a key",
+			want: yamlError + "yaml: " + badMapKey,
+		},
+		{
+			name: "an unquoted template", input: password("{{ .Values." + marker + " }}"),
+			want: yamlError + "yaml: " + badMapKey,
 		},
 		{
 			name: "a null key", input: secretHead + "  ~: " + marker + "\n",
-			want: yamlError + "unsupported map key: a null or a date cannot be a key",
+			want: yamlError + badScalarKey,
+		},
+		{
+			name: "a key above the int64 range", input: secretHead + "  9999999999999999999: " + marker + "\n",
+			want: yamlError + badScalarKey,
 		},
 		{
 			name: "a number that JSON cannot hold", input: password(marker) + "  x: .nan\n",
