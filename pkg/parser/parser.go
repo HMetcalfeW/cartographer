@@ -22,7 +22,8 @@ const (
 // validation failure is reported with its 1-based document number, as is an
 // object that a missing `---` would silently drop. The number counts YAML
 // documents as the decoder splits them (empty documents included), not file
-// lines.
+// lines. No error quotes a value of the input. A kind is named only if it is a
+// plain word, though such a word cannot be told from a value.
 func ParseYAML(data []byte) ([]*unstructured.Unstructured, error) {
 	return parseDocuments(data, func(why error) error { return why })
 }
@@ -44,7 +45,7 @@ func parseDocuments(data []byte, reject func(why error) error) ([]*unstructured.
 		var doc any
 		if err := decoder.Decode(&doc); err != nil {
 			if !errors.Is(err, io.EOF) {
-				return nil, decodeError{fmt.Errorf("document %d: %w", n, err)}
+				return nil, decodeError{fmt.Errorf("document %d: %w", n, withoutInput(err))}
 			}
 			// Checked last, so that input the decoder rejects keeps its own error.
 			if err := checkLostObjects(data); err != nil {
@@ -101,11 +102,18 @@ func appendObject(objs []*unstructured.Unstructured, obj map[string]any, where s
 }
 
 func notMapping(value any) error {
-	got := "a single value"
-	if _, ok := value.([]any); ok {
-		got = "a list"
+	return fmt.Errorf("expected a mapping, got %s", shape(value))
+}
+
+// shape names what value is without quoting it.
+func shape(value any) string {
+	switch value.(type) {
+	case []any:
+		return "a list"
+	case map[string]any:
+		return "a mapping"
 	}
-	return fmt.Errorf("expected a mapping, got %s", got)
+	return "a single value"
 }
 
 // checkObject reports what u lacks to be a Kubernetes object or a List.
@@ -114,10 +122,10 @@ func checkObject(u *unstructured.Unstructured) error {
 		return errors.New("missing kind")
 	}
 	if u.GetAPIVersion() == "" {
-		return fmt.Errorf("%s is missing apiVersion", u.GetKind())
+		return fmt.Errorf("%s is missing apiVersion", shownKind(u, "the object"))
 	}
 	if !isList(u) && u.GetName() == "" && u.GetGenerateName() == "" {
-		return fmt.Errorf("%s is missing metadata.name", u.GetKind())
+		return fmt.Errorf("%s is missing metadata.name", shownKind(u, "the object"))
 	}
 	return nil
 }
@@ -126,18 +134,20 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 	if list.Object["items"] == nil {
 		return objs, nil
 	}
-	items, _, err := unstructured.NestedSlice(list.Object, "items")
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", where, err)
+	// Not unstructured.NestedSlice, whose error quotes the value.
+	items, ok := list.Object["items"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: %s items: expected a list, got %s", where, shownKind(list, "list"), shape(list.Object["items"]))
 	}
 
 	for i, item := range items {
-		itemWhere := fmt.Sprintf("%s: %s item %d", where, list.GetKind(), i+1)
+		itemWhere := fmt.Sprintf("%s: %s item %d", where, shownKind(list, "list"), i+1)
 		m, ok := item.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("%s: %w", itemWhere, notMapping(item))
 		}
 		fillFromList(m, list)
+		var err error
 		objs, err = appendObject(objs, m, itemWhere)
 		if err != nil {
 			return nil, err
