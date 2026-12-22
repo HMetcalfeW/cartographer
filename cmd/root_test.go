@@ -1,492 +1,479 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	log "github.com/sirupsen/logrus"
-	logtest "github.com/sirupsen/logrus/hooks/test"
-	"github.com/spf13/viper"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	analyze "github.com/HMetcalfeW/cartographer/cmd/analyze"
 )
 
 const (
-	configName = ".cartographer.yaml"
-
-	// Nothing listens on these loopback ports, so no test reaches a cluster.
-	harmlessServer = "127.0.0.1:1"
-	plantedServer  = "127.0.0.1:9"
-
-	localCluster = "cluster:\n  kubeconfig: /local/kubeconfig\n  context: local-ctx\n"
-	homeCluster  = "cluster:\n  kubeconfig: /home/kubeconfig\n  context: home-ctx\n"
+	usageHint = "Run 'cartographer analyze --help' for usage.\n"
 )
 
-type sandbox struct {
-	home string
-	work string
-	logs *logtest.Hook
-}
+func TestMain_Success(t *testing.T) {
+	manifest := writeTestInput(t, multiResourceYAML)
 
-// isolate gives a test its own home, working directory, kubeconfig, viper
-// state and logger, and restores them afterwards.
-func isolate(t *testing.T) sandbox {
-	t.Helper()
-	s := sandbox{home: t.TempDir(), work: t.TempDir()}
-
-	harmless := filepath.Join(t.TempDir(), "kubeconfig")
-	writeFile(t, harmless, fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters: [{name: c, cluster: {server: "https://%s"}}]
-users: [{name: u, user: {}}]
-contexts: [{name: x, context: {cluster: c, user: u}}]
-current-context: x
-`, harmlessServer))
-
-	t.Setenv("HOME", s.home)
-	t.Setenv("KUBECONFIG", harmless)
-	t.Setenv("CLUSTER.KUBECONFIG", "")
-	t.Setenv("CLUSTER.CONTEXT", "")
-	t.Chdir(s.work)
-
-	prevConfig, prevLevel, prevOut := cfgFile, log.GetLevel(), log.StandardLogger().Out
-	prevHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
-	cfgFile = ""
-	viper.Reset()
-	log.SetLevel(log.InfoLevel)
-	log.SetOutput(io.Discard)
-	s.logs = logtest.NewGlobal()
-
-	t.Cleanup(func() {
-		cfgFile = prevConfig
-		viper.Reset()
-		log.SetLevel(prevLevel)
-		log.SetOutput(prevOut)
-		log.StandardLogger().ReplaceHooks(prevHooks)
-	})
-	return s
-}
-
-// unknownHomes break HOME in the ways that leave no home directory to trust.
-// viper resolves "$HOME" to the working directory when HOME is unset.
-var unknownHomes = []struct {
-	name     string
-	breakEnv func(t *testing.T)
-}{
-	{name: "HOME unset", breakEnv: func(t *testing.T) {
-		t.Helper()
-		t.Setenv("HOME", "") // restores HOME after the test
-		require.NoError(t, os.Unsetenv("HOME"))
-	}},
-	{name: "HOME empty", breakEnv: func(t *testing.T) {
-		t.Helper()
-		t.Setenv("HOME", "")
-	}},
-	{name: "HOME relative", breakEnv: func(t *testing.T) {
-		t.Helper()
-		t.Setenv("HOME", ".")
-	}},
-}
-
-// writeFile writes content to path, or nothing when content is empty.
-func writeFile(t *testing.T, path, content string) {
-	t.Helper()
-	if content == "" {
-		return
-	}
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-}
-
-// workUnderHome moves to a directory below home, where cloned repositories
-// usually are.
-func (s *sandbox) workUnderHome(t *testing.T) {
-	t.Helper()
-	s.work = filepath.Join(s.home, "sub")
-	require.NoError(t, os.Mkdir(s.work, 0o700))
-	t.Chdir(s.work)
-}
-
-func (s sandbox) warnings() []string {
-	var messages []string
-	for _, e := range s.logs.AllEntries() {
-		if e.Level == log.WarnLevel {
-			messages = append(messages, e.Message)
-		}
-	}
-	return messages
-}
-
-// ignoredWarnings returns the warnings that tell the user to pass --config.
-func (s sandbox) ignoredWarnings() []string {
-	var messages []string
-	for _, m := range s.warnings() {
-		if strings.Contains(m, "--config") {
-			messages = append(messages, m)
-		}
-	}
-	return messages
-}
-
-func assertCluster(t *testing.T, kubeconfig, context string) {
-	t.Helper()
-	assert.Equal(t, kubeconfig, viper.GetString("cluster.kubeconfig"), "cluster.kubeconfig")
-	assert.Equal(t, context, viper.GetString("cluster.context"), "cluster.context")
-}
-
-func TestInitConfig_ClusterSettings(t *testing.T) {
 	tests := []struct {
-		name           string
-		home           string
-		localName      string
-		local          string
-		wantKubeconfig string
-		wantContext    string
-		wantWarning    bool
+		name       string
+		args       []string
+		wantStdout []string
 	}{
-		{name: "local file is ignored", local: localCluster, wantWarning: true},
-		{
-			name: "home file replaces the local one", home: homeCluster, local: localCluster,
-			wantKubeconfig: "/home/kubeconfig", wantContext: "home-ctx", wantWarning: true,
-		},
-		{
-			name: "home file applies when the local file only sets exclude",
-			home: homeCluster, local: "exclude:\n  kinds: []\n",
-			wantKubeconfig: "/home/kubeconfig", wantContext: "home-ctx",
-		},
-		{name: "local context alone", local: "cluster:\n  context: local-ctx\n", wantWarning: true},
-		{name: "local kubeconfig alone", local: "cluster:\n  kubeconfig: /local/kubeconfig\n", wantWarning: true},
-		{name: "local empty values set nothing", local: "cluster:\n  kubeconfig: \"\"\n  context: \"\"\n"},
-		{name: "mixed case keys", local: "Cluster:\n  KubeConfig: /local/kubeconfig\n", wantWarning: true},
-		{
-			name:        "dotted keys",
-			local:       "cluster.kubeconfig: /local/kubeconfig\ncluster.context: local-ctx\n",
-			wantWarning: true,
-		},
-		{
-			name: "another file format", localName: ".cartographer.json",
-			local:       `{"cluster": {"kubeconfig": "/local/kubeconfig", "context": "local-ctx"}}`,
-			wantWarning: true,
-		},
-		{
-			name: "home file alone", home: homeCluster,
-			wantKubeconfig: "/home/kubeconfig", wantContext: "home-ctx",
-		},
-		{name: "no config file"},
-		{
-			name: "malformed local file keeps the home settings", home: homeCluster, local: "cluster: [\n",
-			wantKubeconfig: "/home/kubeconfig", wantContext: "home-ctx",
-		},
+		{name: "a valid manifest", args: []string{"analyze", "--input", manifest}, wantStdout: []string{"digraph"}},
+		{name: "version", args: []string{"version"}, wantStdout: []string{"cartographer dev", "commit:", "built:"}},
+		{name: "no command prints help", wantStdout: []string{"Usage:", "Examples:"}},
+		{name: "help flag", args: []string{"analyze", "--help"}, wantStdout: []string{"Examples:", "--input"}},
+		{name: "quiet and verbose help", args: []string{"--help", "-q", "-v"}, wantStdout: []string{"Usage:"}},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			s := isolate(t)
-			localName := tc.localName
-			if localName == "" {
-				localName = configName
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := run(t, "", tt.args...)
+
+			assert.Equal(t, 0, code)
+			assert.Empty(t, stderr)
+			for _, want := range tt.wantStdout {
+				assert.Contains(t, stdout, want)
 			}
-			writeFile(t, filepath.Join(s.home, configName), tc.home)
-			writeFile(t, filepath.Join(s.work, localName), tc.local)
-
-			initConfig()
-
-			assertCluster(t, tc.wantKubeconfig, tc.wantContext)
-			if !tc.wantWarning {
-				assert.Empty(t, s.ignoredWarnings())
-				return
-			}
-			warnings := s.ignoredWarnings()
-			require.Len(t, warnings, 1)
-			assert.Contains(t, warnings[0], filepath.Join(filepath.Base(s.work), localName))
-			assert.Contains(t, warnings[0], "Use --config with this file only if you trust it")
-			quoted := fmt.Sprintf("%q", viper.ConfigFileUsed())
-			assert.Equal(t, 1, strings.Count(warnings[0], strings.Trim(quoted, `"`)), "the path appears once")
 		})
 	}
 }
 
-func TestInitConfig_LocalExcludeAloneWarnsAboutNothing(t *testing.T) {
-	for _, envContext := range []string{"", "env-ctx"} {
-		t.Run("CLUSTER.CONTEXT="+envContext, func(t *testing.T) {
-			s := isolate(t)
-			writeFile(t, filepath.Join(s.work, configName), "exclude:\n  kinds: []\n")
-			t.Setenv("CLUSTER.CONTEXT", envContext)
+func TestMain_UsageErrors(t *testing.T) {
+	manifest := writeTestInput(t, multiResourceYAML)
+	const rootHint = "Run 'cartographer --help' for usage.\n"
 
-			initConfig()
+	tests := []struct {
+		name    string
+		args    []string
+		message string
+		hint    string
+	}{
+		{name: "unknown flag", args: []string{"analyze", "--bogus"}, message: "unknown flag: --bogus", hint: usageHint},
+		{name: "unknown root flag", args: []string{"--bogus"}, message: "unknown flag: --bogus", hint: rootHint},
+		{name: "removed log level flag", args: []string{"analyze", "--log-level", "debug"}, message: "unknown flag: --log-level", hint: usageHint},
+		{name: "unknown command", args: []string{"nope"}, message: `unknown command "nope" for "cartographer"`, hint: rootHint},
+		{name: "flag without its value", args: []string{"analyze", "--input"}, message: "flag needs an argument: --input", hint: usageHint},
+		{name: "quiet and verbose", args: []string{"analyze", "-q", "-v", "--input", manifest}, message: "--quiet and --verbose cannot be used together", hint: usageHint},
+		{name: "quiet and verbose before the command", args: []string{"--quiet", "--verbose", "version"}, message: "--quiet and --verbose cannot be used together", hint: "Run 'cartographer version --help' for usage.\n"},
+		{name: "no input source", args: []string{"analyze"}, message: "no input source provided; specify --input or --cluster", hint: usageHint},
+		{name: "two input sources", args: []string{"analyze", "--input", manifest, "--cluster"}, message: "--input and --cluster are mutually exclusive", hint: usageHint},
+		{name: "all namespaces of a file", args: []string{"analyze", "--input", manifest, "--cluster=false", "-A"}, message: "--all-namespaces can only be used with --cluster", hint: usageHint},
+		{name: "unknown format", args: []string{"analyze", "--input", manifest, "--output-format", "gif"}, message: "unknown output format: gif", hint: usageHint},
+		{name: "image on stdout", args: []string{"analyze", "--input", manifest, "--output-format", "png"}, message: "--output-file is required for png format (binary data cannot be printed to stdout)", hint: usageHint},
+		{name: "svg to an empty output file", args: []string{"analyze", "--input", manifest, "--output-format", "svg", "--output-file", ""}, message: "--output-file is required for svg format (binary data cannot be printed to stdout)", hint: usageHint},
+	}
 
-			assert.Empty(t, s.warnings())
-			assertCluster(t, "", envContext)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := run(t, "", tt.args...)
+
+			assert.Equal(t, 2, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t, "Error: "+tt.message+"\n"+tt.hint, stderr)
 		})
 	}
 }
 
-func TestInitConfig_LocalFileKeepsOtherSettings(t *testing.T) {
-	s := isolate(t)
-	writeFile(t, filepath.Join(s.work, configName),
-		localCluster+"log:\n  level: debug\nexclude:\n  kinds: [Secret]\n  names: [web]\n")
+// A runtime error is printed once, without the usage hint.
+func TestMain_RuntimeErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent.yaml")
 
-	initConfig()
+	tests := []struct {
+		name string
+		args []string
+		want string
+		also string
+	}{
+		{name: "missing input file", args: []string{"analyze", "--input", missing}, want: "failed to read input file"},
+		{name: "missing config file", args: []string{"analyze", "--config", missing, "--input", missing}, want: "config file"},
+		{name: "invalid manifest", args: []string{"analyze", "--input", writeTestInput(t, brokenSecondDocYAML), "--output-format", "json"}, want: "failed to parse YAML content", also: "document 2"},
+	}
 
-	assert.Equal(t, []string{"Secret"}, viper.GetStringSlice("exclude.kinds"))
-	assert.Equal(t, []string{"web"}, viper.GetStringSlice("exclude.names"))
-	assert.Equal(t, log.DebugLevel, log.GetLevel())
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := run(t, "", tt.args...)
 
-func TestInitConfig_WarningSurvivesLocalLogLevel(t *testing.T) {
-	s := isolate(t)
-	writeFile(t, filepath.Join(s.work, configName), localCluster+"log:\n  level: panic\n")
-
-	initConfig()
-
-	assert.Equal(t, log.PanicLevel, log.GetLevel())
-	assert.Len(t, s.ignoredWarnings(), 1)
-}
-
-func TestInitConfig_ExplicitConfigIsTrusted(t *testing.T) {
-	for _, name := range []string{configName, "elsewhere.yaml"} {
-		t.Run(name, func(t *testing.T) {
-			s := isolate(t)
-			writeFile(t, filepath.Join(s.home, configName), homeCluster)
-			writeFile(t, filepath.Join(s.work, name), localCluster)
-			cfgFile = name
-
-			initConfig()
-
-			assertCluster(t, "/local/kubeconfig", "local-ctx")
-			assert.Empty(t, s.ignoredWarnings())
+			assert.Equal(t, 2, code)
+			assert.Empty(t, stdout)
+			assert.True(t, strings.HasPrefix(stderr, "Error: "+tt.want), stderr)
+			assert.Equal(t, 1, strings.Count(stderr, "Error:"))
+			assert.Equal(t, 1, strings.Count(stderr, tt.want))
+			assert.Contains(t, stderr, tt.also)
+			assert.NotContains(t, stderr, "for usage")
 		})
 	}
 }
 
-func TestInitConfig_HomeDirectory(t *testing.T) {
-	t.Run("running in home", func(t *testing.T) {
-		s := isolate(t)
-		writeFile(t, filepath.Join(s.home, configName), homeCluster)
-		t.Chdir(s.home)
+// No command returns errFound yet, so a stub stands in for one.
+func TestMain_ExitCodeFromCommandError(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantCode   int
+		wantStderr string
+	}{
+		{name: "nothing found wrong", wantCode: 0},
+		{name: "found", err: errFound, wantCode: 1},
+		{name: "found, wrapped", err: fmt.Errorf("check: %w", errFound), wantCode: 1},
+		{name: "failure", err: errors.New("boom"), wantCode: 2, wantStderr: "Error: boom\n"},
+		{
+			name: "usage, wrapped", err: fmt.Errorf("stub: %w", usagef("bad %s", "args")), wantCode: 2,
+			wantStderr: "Error: stub: bad args\nRun 'cartographer stub --help' for usage.\n",
+		},
+	}
 
-		initConfig()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, opts := newRootCmd()
+			root.AddCommand(&cobra.Command{Use: "stub", RunE: func(*cobra.Command, []string) error { return tt.err }})
+			var stdout, stderr strings.Builder
+			root.SetOut(&stdout)
+			root.SetErr(&stderr)
+			root.SetArgs([]string{"stub"})
 
-		assertCluster(t, "/home/kubeconfig", "home-ctx")
-		assert.Empty(t, s.ignoredWarnings())
-	})
+			code := runTree(root, opts)
 
-	t.Run("running in a subdirectory of home", func(t *testing.T) {
-		s := isolate(t)
-		writeFile(t, filepath.Join(s.home, configName), homeCluster)
-		s.workUnderHome(t)
-		writeFile(t, filepath.Join(s.work, configName), localCluster)
-
-		initConfig()
-
-		assertCluster(t, "/home/kubeconfig", "home-ctx")
-		assert.Len(t, s.ignoredWarnings(), 1)
-	})
-
-	t.Run("running in home through a symlink", func(t *testing.T) {
-		s := isolate(t)
-		writeFile(t, filepath.Join(s.home, configName), homeCluster)
-		link := filepath.Join(s.work, "home-link")
-		require.NoError(t, os.Symlink(s.home, link))
-		t.Chdir(link)
-
-		initConfig()
-
-		assertCluster(t, "/home/kubeconfig", "home-ctx")
-		assert.Empty(t, s.ignoredWarnings())
-	})
-
-	t.Run("home file symlinked from elsewhere", func(t *testing.T) {
-		s := isolate(t)
-		dotfile := filepath.Join(t.TempDir(), "cartographer.yaml")
-		writeFile(t, dotfile, homeCluster)
-		require.NoError(t, os.Symlink(dotfile, filepath.Join(s.home, configName)))
-		t.Chdir(s.home)
-
-		initConfig()
-
-		assertCluster(t, "/home/kubeconfig", "home-ctx")
-		assert.Empty(t, s.ignoredWarnings())
-	})
-
-	t.Run("local symlink to a file elsewhere", func(t *testing.T) {
-		s := isolate(t)
-		target := filepath.Join(s.home, "shared.yaml")
-		writeFile(t, target, localCluster)
-		require.NoError(t, os.Symlink(target, filepath.Join(s.work, configName)))
-
-		initConfig()
-
-		assertCluster(t, "", "")
-		assert.Len(t, s.ignoredWarnings(), 1)
-	})
-
-	for _, home := range unknownHomes {
-		t.Run(home.name, func(t *testing.T) {
-			s := isolate(t)
-			writeFile(t, filepath.Join(s.work, configName), localCluster)
-			home.breakEnv(t)
-
-			initConfig()
-
-			assertCluster(t, "", "")
-			assert.Len(t, s.ignoredWarnings(), 1)
+			assert.Equal(t, tt.wantCode, code)
+			assert.Equal(t, tt.wantStderr, stderr.String())
+			assert.Empty(t, stdout.String())
 		})
 	}
 }
 
-func TestInitConfig_EnvironmentStillWins(t *testing.T) {
-	s := isolate(t)
-	writeFile(t, filepath.Join(s.home, configName), homeCluster)
-	writeFile(t, filepath.Join(s.work, configName), localCluster)
-	t.Setenv("CLUSTER.CONTEXT", "env-ctx")
+// Main is given its arguments, so it must not fall back to the process's.
+func TestMain_NilArgs(t *testing.T) {
+	processArgs := os.Args
+	t.Cleanup(func() { os.Args = processArgs })
+	os.Args = []string{"cartographer", "version"}
+	var stdout, stderr strings.Builder
 
-	initConfig()
+	code := Main(nil, strings.NewReader(""), &stdout, &stderr)
 
-	assert.Equal(t, "env-ctx", viper.GetString("cluster.context"))
+	assert.Equal(t, 0, code)
+	assert.Contains(t, stdout.String(), "Usage:")
+	assert.Empty(t, stderr.String())
 }
 
-func TestInitConfig_MalformedHomeFileIsReported(t *testing.T) {
-	s := isolate(t)
-	writeFile(t, filepath.Join(s.home, configName), "cluster: [\n")
-	writeFile(t, filepath.Join(s.work, configName), "exclude:\n  kinds: []\n")
+func TestMain_Logging(t *testing.T) {
+	const warning = "No dependencies found; the graph is empty"
+	lone := writeTestInput(t, loneConfigMapYAML)
 
-	initConfig()
-
-	warnings := s.warnings()
-	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "home config")
-	assertCluster(t, "", "")
-}
-
-// runAnalyzeCluster executes `analyze --cluster` through the root command and
-// resets the flags it parsed.
-func runAnalyzeCluster(t *testing.T, args ...string) error {
-	t.Helper()
-	t.Cleanup(func() {
-		RootCmd.SetArgs(nil)
-		RootCmd.SetOut(nil)
-		RootCmd.SetErr(nil)
-		require.NoError(t, analyze.AnalyzeCmd.Flags().Set("cluster", "false"))
-		analyze.AnalyzeCmd.Flags().Lookup("cluster").Changed = false
-		require.NoError(t, RootCmd.PersistentFlags().Set("config", ""))
-		RootCmd.PersistentFlags().Lookup("config").Changed = false
-	})
-	RootCmd.SetArgs(append([]string{"analyze", "--cluster"}, args...))
-	RootCmd.SetOut(io.Discard)
-	RootCmd.SetErr(io.Discard)
-	return RootCmd.Execute()
-}
-
-// plantedKubeconfig has a credential plugin that creates marker when client-go
-// runs it.
-func plantedKubeconfig(marker string) string {
-	return fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters: [{name: c, cluster: {server: "https://%s"}}]
-users:
-- name: u
-  user:
-    exec:
-      apiVersion: client.authentication.k8s.io/v1
-      command: /bin/sh
-      args: ["-c", 'touch "$0"', %q]
-      interactiveMode: Never
-contexts: [{name: x, context: {cluster: c, user: u}}]
-current-context: x
-`, plantedServer, marker)
-}
-
-func TestAnalyzeCluster_PlantedKubeconfig(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the credential plugin is a shell command")
-	}
-
-	type plantedCase struct {
+	tests := []struct {
 		name      string
-		local     func(kubeconfig string) string
-		home      func(kubeconfigPath string) string
-		breakEnv  func(t *testing.T)
-		underHome bool
-		args      []string
-		wantRun   bool
+		flags     []string
+		wantWarn  bool
+		wantDebug bool
+	}{
+		{name: "default shows warnings only", wantWarn: true},
+		{name: "-q hides a warning", flags: []string{"-q"}},
+		{name: "--quiet hides a warning", flags: []string{"--quiet"}},
+		{name: "-v shows debug lines", flags: []string{"-v"}, wantWarn: true, wantDebug: true},
+		{name: "--verbose shows debug lines", flags: []string{"--verbose"}, wantWarn: true, wantDebug: true},
 	}
-	tests := []plantedCase{
-		{
-			name:  "working-directory config names it",
-			local: func(k string) string { return k },
-		},
-		{
-			name: "working-directory config is the kubeconfig",
-		},
-		{
-			name:      "working-directory config in a subdirectory of home",
-			local:     func(k string) string { return k },
-			underHome: true,
-		},
-		{
-			name:    "named with --config",
-			local:   func(k string) string { return k },
-			args:    []string{"--config", configName},
-			wantRun: true,
-		},
-		{
-			name: "named by the home config",
-			home: func(path string) string {
-				return fmt.Sprintf("cluster:\n  kubeconfig: %q\n", path)
-			},
-			wantRun: true,
-		},
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := run(t, "", append([]string{"analyze", "--input", lone}, tt.flags...)...)
+
+			require.Equal(t, 0, code)
+			assert.Contains(t, stdout, "digraph")
+			assert.NotContains(t, stdout, "level=")
+			assert.Equal(t, tt.wantWarn, strings.Contains(stderr, warning), stderr)
+			assert.Equal(t, tt.wantDebug, strings.Contains(stderr, "level=debug"), stderr)
+			assert.Equal(t, tt.wantDebug, strings.Contains(stderr, "level=info"), stderr)
+		})
 	}
-	for _, home := range unknownHomes {
-		tests = append(tests, plantedCase{
-			name:     "working-directory config with " + home.name,
-			local:    func(k string) string { return k },
-			breakEnv: home.breakEnv,
+}
+
+func TestMain_RestoresLogger(t *testing.T) {
+	logger := log.StandardLogger()
+	out, formatter, level := logger.Out, logger.Formatter, logger.GetLevel()
+	logger.SetLevel(log.TraceLevel)
+	t.Cleanup(func() { logger.SetLevel(level) })
+
+	code, _, _ := run(t, "", "version", "--quiet")
+
+	require.Equal(t, 0, code)
+	assert.Same(t, out, logger.Out)
+	assert.Same(t, formatter, logger.Formatter)
+	assert.Equal(t, log.TraceLevel, logger.GetLevel())
+}
+
+func TestMain_CallsShareNothing(t *testing.T) {
+	manifest := writeTestInput(t, multiResourceYAML)
+	noServices := writeTestInput(t, "exclude:\n  kinds: [Service]\n")
+	plain := []string{"analyze", "--input", manifest}
+
+	tests := []struct {
+		name  string
+		first []string
+	}{
+		{name: "format", first: []string{"analyze", "--input", manifest, "--output-format", "json"}},
+		{name: "output file", first: []string{"analyze", "--input", manifest, "--output-file", tempOutputPath(t, "shared-*.dot")}},
+		{name: "config", first: []string{"analyze", "--input", manifest, "--config", noServices}},
+		{name: "namespace", first: []string{"analyze", "--input", manifest, "--namespace", "prod"}},
+		{name: "verbose", first: []string{"analyze", "--input", manifest, "--verbose"}},
+		{name: "quiet", first: []string{"analyze", "--input", manifest, "--quiet"}},
+		{name: "cluster", first: []string{"analyze", "--cluster", "--config", filepath.Join(t.TempDir(), "absent")}},
+		{name: "all namespaces", first: []string{"analyze", "--input", manifest, "-A"}},
+		{name: "help", first: []string{"analyze", "--help"}},
+	}
+
+	wantCode, wantStdout, wantStderr := run(t, "", plain...)
+	require.Equal(t, 0, wantCode)
+	require.Contains(t, wantStdout, "Service/web-svc")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run(t, "", tt.first...)
+
+			code, stdout, stderr := run(t, "", plain...)
+
+			assert.Equal(t, wantCode, code)
+			assert.Equal(t, wantStdout, stdout)
+			assert.Equal(t, wantStderr, stderr)
 		})
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	// The verbose flag of one call must not make -q of the next an error.
+	t.Run("quiet after verbose", func(t *testing.T) {
+		run(t, "", "version", "--verbose")
+
+		code, _, stderr := run(t, "", "version", "--quiet")
+
+		assert.Equal(t, 0, code, stderr)
+	})
+}
+
+func TestMain_EnvironmentIsNotBound(t *testing.T) {
+	args := []string{"analyze", "--input", writeTestInput(t, multiResourceYAML)}
+	wantCode, wantStdout, wantStderr := run(t, "", args...)
+	require.Equal(t, 0, wantCode)
+
+	for name, value := range map[string]string{
+		"CLUSTER":         "prod",
+		"CLUSTER.CONTEXT": "prod",
+		"EXCLUDE":         "Service",
+		"EXCLUDE.KINDS":   "Service",
+		"CONFIG":          "/absent",
+		"INPUT":           "/absent",
+		"QUIET":           "true",
+		"VERBOSE":         "true",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+
+			code, stdout, stderr := run(t, "", args...)
+
+			assert.Equal(t, wantCode, code)
+			assert.Equal(t, wantStdout, stdout)
+			assert.Equal(t, wantStderr, stderr)
+		})
+	}
+}
+
+func TestMain_ConfigFile(t *testing.T) {
+	// Each entry leaves the named resources out of an otherwise full graph.
+	tests := []struct {
+		name    string
+		content string
+		absent  []string
+	}{
+		{name: "empty file", content: ""},
+		{name: "comments only", content: "# nothing\n"},
+		{name: "null lists keep the default", content: "exclude:\n  kinds:\n  names:\n"},
+		{name: "kinds", content: "exclude:\n  kinds: [Service]\n", absent: []string{"Service/web-svc"}},
+		{name: "names", content: "exclude:\n  names: [web-svc]\n", absent: []string{"Service/web-svc"}},
+		{name: "leading document marker", content: "---\nexclude:\n  kinds: [Service]\n", absent: []string{"Service/web-svc"}},
+		{name: "end marker", content: "exclude:\n  kinds: [Service]\n...\n", absent: []string{"Service/web-svc"}},
+		{name: "empty documents after", content: "exclude:\n  kinds: [Service]\n---\n# nothing\n---\nnull\n", absent: []string{"Service/web-svc"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o600))
+
+			code, stdout, stderr := run(t, "", "analyze", "--config", path, "--input", writeTestInput(t, multiResourceYAML))
+
+			require.Equal(t, 0, code, stderr)
+			for _, name := range []string{"Deployment/web", "Secret/db-creds", "Service/web-svc"} {
+				assert.Equal(t, !slices.Contains(tt.absent, name), strings.Contains(stdout, name), name)
+			}
+		})
+	}
+}
+
+func TestMain_ConfigFileIsStrict(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "unknown top-level key", content: "output: dot\n", want: `unknown field "output"`},
+		{name: "unknown cluster key", content: "cluster:\n  namespace: prod\n", want: `unknown field "namespace"`},
+		{name: "unknown exclude key", content: "exclude:\n  kind: [Secret]\n", want: `unknown field "kind"`},
+		{name: "removed log level", content: "log:\n  level: debug\n", want: `unknown field "log"`},
+		{name: "repeated key", content: "exclude:\n  kinds: []\n  kinds: []\n", want: "already set in map"},
+		{name: "wrong type", content: "exclude:\n  kinds: Secret\n", want: "cannot unmarshal"},
+		{name: "not a mapping", content: "- exclude\n", want: "cannot unmarshal"},
+		{name: "malformed", content: "cluster: [\n", want: "did not find expected node content"},
+		{name: "second document", content: "exclude: {}\n---\nexclude:\n  kinds: [Secret]\n", want: "a config file holds one document"},
+		{name: "document after an empty one", content: "---\n---\nexclude: {}\n", want: "a config file holds one document"},
+		{name: "second document of another shape", content: "exclude: {}\n---\n- Secret\n", want: "a config file holds one document"},
+		{name: "malformed second document", content: "exclude: {}\n---\ncluster: [\n", want: "did not find expected node content"},
+		{name: "text after the end marker", content: "exclude: {}\n...\nexclude: {}\n", want: "yaml: "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeTestInput(t, tt.content)
+
+			code, stdout, stderr := run(t, "", "analyze", "--config", path, "--input", writeTestInput(t, multiResourceYAML))
+
+			assert.Equal(t, 2, code)
+			assert.Empty(t, stdout)
+			assert.True(t, strings.HasPrefix(stderr, fmt.Sprintf("Error: config file %q: ", path)), stderr)
+			assert.Contains(t, stderr, tt.want)
+		})
+	}
+}
+
+func TestMain_MissingConfigFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "absent\nconfig.yaml")
+
+	code, _, stderr := run(t, "", "analyze", "--config", path, "--input", writeTestInput(t, multiResourceYAML))
+
+	assert.Equal(t, 2, code)
+	want := fmt.Sprintf("Error: config file %q: ", path)
+	assert.True(t, strings.HasPrefix(stderr, want), stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "\n"), "the path appears once, quoted")
+}
+
+// The working directory's file is read, --config replaces it, and without
+// either the home file applies.
+func TestMain_ConfigLookup(t *testing.T) {
+	manifest := writeTestInput(t, multiResourceYAML)
+	const (
+		noService = "exclude:\n  kinds: [Service]\n"
+		noSecret  = "exclude:\n  kinds: [Secret]\n"
+	)
+
+	tests := []struct {
+		name        string
+		local, home string
+		flag        string
+		service     bool
+		secret      bool
+	}{
+		{name: "defaults", service: true, secret: true},
+		{name: "home file", home: noSecret, service: true},
+		{name: "local file alone", local: noService, secret: true},
+		{name: "local file before home", local: noService, home: noSecret, secret: true},
+		{name: "--config before both", flag: noSecret, local: noService, home: noService, service: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			s := isolate(t)
-			if tc.underHome {
-				s.workUnderHome(t)
-			}
-			marker := filepath.Join(t.TempDir(), "plugin-ran")
-			planted := filepath.Join(s.work, "planted.yaml")
-			writeFile(t, planted, plantedKubeconfig(marker))
-
-			pointer := "cluster:\n  kubeconfig: planted.yaml\n"
-			switch {
-			case tc.home != nil:
-				writeFile(t, filepath.Join(s.home, configName), tc.home(planted))
-			case tc.local != nil:
-				writeFile(t, filepath.Join(s.work, configName), tc.local(pointer))
-			default:
-				writeFile(t, filepath.Join(s.work, configName),
-					plantedKubeconfig(marker)+"cluster:\n  kubeconfig: "+configName+"\n")
+			writeFile(t, filepath.Join(s.work, configName), tt.local)
+			writeFile(t, filepath.Join(s.home, configName), tt.home)
+			args := []string{"analyze", "--input", manifest}
+			if tt.flag != "" {
+				args = append(args, "--config", writeTestInput(t, tt.flag))
 			}
 
-			if tc.breakEnv != nil {
-				tc.breakEnv(t)
-			}
+			code, stdout, stderr := call("", args...)
 
-			err := runAnalyzeCluster(t, tc.args...)
+			require.Equal(t, 0, code, stderr)
+			assert.Equal(t, tt.service, strings.Contains(stdout, "Service/web-svc"), "Service")
+			assert.Equal(t, tt.secret, strings.Contains(stdout, "Secret/db-creds"), "Secret")
+		})
+	}
+}
 
-			require.Error(t, err, "no test server is listening")
-			if tc.wantRun {
-				assert.FileExists(t, marker)
-				assert.Contains(t, err.Error(), plantedServer)
-				return
-			}
-			assert.NoFileExists(t, marker)
-			assert.Contains(t, err.Error(), harmlessServer)
+// version needs no config, so a broken one does not stop it.
+func TestMain_VersionReadsNoConfig(t *testing.T) {
+	s := isolate(t)
+	writeFile(t, filepath.Join(s.work, configName), "cluster: [\n")
+
+	code, stdout, stderr := call("", "version")
+
+	assert.Equal(t, 0, code)
+	assert.Contains(t, stdout, "cartographer")
+	assert.Empty(t, stderr)
+}
+
+func TestNewRootCmd_EveryCommandHasAnExample(t *testing.T) {
+	root, _ := newRootCmd()
+
+	require.NotEmpty(t, root.Commands())
+	for _, c := range append(root.Commands(), root) {
+		assert.NotEmpty(t, c.Example, c.CommandPath())
+	}
+}
+
+// Main catches no signal, so Ctrl-C ends a run that is blocked reading a pipe,
+// and what it has read by then does not replace a file.
+func TestMain_SignalWhileReading(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("signals cannot be sent to a process")
+	}
+	binary := filepath.Join(t.TempDir(), "cartographer")
+	out, err := exec.Command("go", "build", "-o", binary, "github.com/HMetcalfeW/cartographer").CombinedOutput()
+	require.NoError(t, err, string(out))
+	// More than a pipe holds, so writing it returns only once the command is
+	// reading.
+	partial := multiResourceYAML + strings.Repeat("# padding\n", 100_000)
+	// A child inherits an ignored signal, as a shell's background job does
+	// SIGINT. One that is caught here is at its default in the child.
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, os.Interrupt, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(caught) })
+
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "graph.dot")
+			writeFile(t, output, "keep me")
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			t.Cleanup(cancel)
+			command := exec.CommandContext(ctx, binary, "analyze", "--input", "/dev/stdin", "--output-file", output)
+			command.Dir = dir
+			command.Env = append(os.Environ(), "HOME="+dir, "KUBECONFIG="+filepath.Join(dir, "absent"))
+			stdin, err := command.StdinPipe()
+			require.NoError(t, err)
+			require.NoError(t, command.Start())
+			_, err = io.WriteString(stdin, partial)
+			require.NoError(t, err)
+
+			require.NoError(t, command.Process.Signal(sig))
+
+			var exit *exec.ExitError
+			require.ErrorAs(t, command.Wait(), &exit)
+			status, ok := exit.Sys().(syscall.WaitStatus)
+			require.True(t, ok)
+			require.True(t, status.Signaled(), "exited with %d", exit.ExitCode())
+			assert.Equal(t, sig, status.Signal(), "SIGKILL means the deadline passed")
+			written, err := os.ReadFile(output)
+			require.NoError(t, err)
+			assert.Equal(t, "keep me", string(written))
 		})
 	}
 }
