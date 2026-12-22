@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 const schemaVersion = 1
@@ -15,11 +17,13 @@ type document struct {
 }
 
 // Text returns one line for each finding and then a summary line. It is empty
-// when there is nothing to say.
+// when there is nothing to say. A manifest cannot add lines or control
+// sequences to it.
 func (r Report) Text() string {
 	var b strings.Builder
 	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "ERROR %s -> %s (%s): not in input\n", f.From, f.To, f.Reason)
+		fmt.Fprintf(&b, "ERROR %s -> %s (%s): not in input\n",
+			dependency.PrintableText(f.From), dependency.PrintableText(f.To), dependency.PrintableText(f.Reason))
 	}
 	if summary := r.summary(); summary != "" {
 		b.WriteString(summary + "\n")

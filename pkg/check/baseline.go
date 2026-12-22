@@ -43,7 +43,7 @@ func ReadBaseline(r io.Reader) ([]Finding, error) {
 	}
 	for _, f := range known {
 		if f.From == "" || f.To == "" || f.Reason == "" {
-			return nil, fmt.Errorf("read baseline: entry %+v needs from, to and reason", f)
+			return nil, fmt.Errorf("read baseline: entry with from %q, to %q, reason %q needs all three", f.From, f.To, f.Reason)
 		}
 	}
 	return known, nil

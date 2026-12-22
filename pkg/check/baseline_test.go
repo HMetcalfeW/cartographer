@@ -57,12 +57,12 @@ func TestReadBaseline(t *testing.T) {
 		{"no findings", `{"schemaVersion": 1}`, "missing findings array"},
 		{"null findings", `{"schemaVersion": 1, "findings": null}`, "missing findings array"},
 		{"findings not an array", `{"schemaVersion": 1, "findings": {}}`, "cannot unmarshal object"},
-		{"empty finding", `{"schemaVersion": 1, "findings": [{}]}`, "needs from, to and reason"},
-		{"finding without from", `{"schemaVersion": 1, "findings": [{"to": "b", "reason": "r"}]}`, "needs from"},
-		{"finding without to", `{"schemaVersion": 1, "findings": [{"from": "a", "reason": "r"}]}`, "needs from"},
-		{"finding without reason", `{"schemaVersion": 1, "findings": [{"from": "a", "to": "b"}]}`, "needs from"},
+		{"empty finding", `{"schemaVersion": 1, "findings": [{}]}`, "needs all three"},
+		{"finding without from", `{"schemaVersion": 1, "findings": [{"to": "b", "reason": "r"}]}`, "needs all three"},
+		{"finding without to", `{"schemaVersion": 1, "findings": [{"from": "a", "reason": "r"}]}`, "needs all three"},
+		{"finding without reason", `{"schemaVersion": 1, "findings": [{"from": "a", "to": "b"}]}`, "needs all three"},
 		{"baselined skip without to", `{"schemaVersion": 1, "findings": [],
-			"skipped": [{"from": "a", "reason": "r", "why": "baselined"}]}`, "needs from"},
+			"skipped": [{"from": "a", "reason": "r", "why": "baselined"}]}`, "needs all three"},
 		{"skipped not an array", `{"schemaVersion": 1, "findings": [], "skipped": 7}`, "cannot unmarshal number"},
 	}
 	for _, tt := range rejected {

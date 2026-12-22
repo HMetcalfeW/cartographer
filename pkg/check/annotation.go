@@ -25,7 +25,8 @@ func (c *checker) readIgnores(g *dependency.Graph) []string {
 		patterns, errs := parseIgnores(obj)
 		c.ignores[n.Ref] = patterns
 		for _, err := range errs {
-			warnings = append(warnings, fmt.Sprintf("%s: %s: %v", n.ID(), ignoreAnnotation, err))
+			warnings = append(warnings,
+				dependency.PrintableText(fmt.Sprintf("%s: %s: %v", n.ID(), ignoreAnnotation, err)))
 		}
 	}
 	return warnings

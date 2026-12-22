@@ -1,9 +1,11 @@
 package check_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
 )
@@ -189,4 +191,37 @@ func TestReport_JSONKeepsAngleBracketsAndAmpersands(t *testing.T) {
 
 	assert.Contains(t, report.JSON(), `"from": "<a>"`)
 	assert.Contains(t, report.JSON(), `"to": "b&c"`)
+}
+
+// A name in a manifest must not be able to forge a line of the report or send
+// control sequences to the terminal. The data keeps the name as it is.
+func TestReport_HostileNames(t *testing.T) {
+	const (
+		written = `"web\nERROR a -> b\x1b[2K\u202e"`
+		raw     = "web\nERROR a -> b\x1b[2K\u202e"
+		shown   = `web\nERROR a -> b\x1b[2K\u202e`
+	)
+	g := build(t, `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: `+written+`
+  namespace: shop
+  annotations: {cartographer/ignore-missing: oops}
+spec:
+  volumes:
+    - {name: a, secret: {secretName: `+written+`}}
+`)
+
+	report := check.Run(g, check.Options{})
+
+	assertFindings(t, report, check.Finding{From: "shop/Pod/" + raw, To: "shop/Secret/" + raw, Reason: "volume"})
+	assert.Equal(t, "ERROR shop/Pod/"+shown+" -> shop/Secret/"+shown+" (volume): not in input\n1 broken reference\n",
+		report.Text())
+	assert.Equal(t, []string{"shop/Pod/" + shown +
+		`: cartographer/ignore-missing: entry "oops" has no reason, want "PATTERN: reason"`}, report.Warnings)
+
+	baseline, err := check.ReadBaseline(strings.NewReader(report.JSON()))
+	require.NoError(t, err)
+	assert.Equal(t, report.Findings, baseline)
 }
