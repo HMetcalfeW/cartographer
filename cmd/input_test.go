@@ -157,6 +157,19 @@ func TestInputOptions_Load(t *testing.T) {
 		assert.NotEmpty(t, in.objs)
 	})
 
+	t.Run("cluster, in the namespace of the context", func(t *testing.T) {
+		isolate(t)
+		serveCluster(t, func(string) int { return 200 })
+		kubeconfig := os.Getenv("KUBECONFIG")
+		data, err := os.ReadFile(kubeconfig)
+		require.NoError(t, err)
+		writeFile(t, kubeconfig, strings.Replace(string(data), "user: u}", "user: u, namespace: shop}", 1))
+
+		in := loadInput(t, config{}, "", "", "--cluster")
+
+		assert.Equal(t, "shop", in.defaultNamespace)
+	})
+
 	t.Run("invalid config entry", func(t *testing.T) {
 		_, err := (&inputOptions{}).load(t.Context(),
 			config{Exclude: excludeConfig{Names: []string{"a//b"}}}, unread{t}, "-")

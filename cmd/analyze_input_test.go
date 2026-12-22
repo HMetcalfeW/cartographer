@@ -313,6 +313,35 @@ func TestAnalyzeCommand_ExcludeFlag_Name(t *testing.T) {
 	assertEveryFormat(t, kubeConfigMapsYAML, want, want, "--exclude", "ConfigMap/kube-*")
 }
 
+// Excluding after the links are made keeps a reference from moving to the
+// object of the same name in another namespace.
+func TestAnalyzeCommand_ExcludeFlag_NameInOneNamespace(t *testing.T) {
+	const manifest = `
+apiVersion: v1
+kind: Secret
+metadata: {name: creds, namespace: default}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: creds, namespace: other}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec: {template: {spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}, {configMapRef: {name: settings}}]}]}}}
+`
+	want := resources{
+		present: []string{"Deployment/web", "ConfigMap/settings"},
+		absent:  []string{"Secret/creds"},
+	}
+
+	assertEveryFormat(t, manifest, want, want, "--exclude", "default/Secret/creds")
+}
+
 // The flag replaces both config keys, and an empty one leaves nothing out.
 func TestAnalyzeCommand_ExcludeFlag_ReplacesConfig(t *testing.T) {
 	config := writeTestInput(t, "exclude:\n  kinds: [Deployment]\n  names: [bare-rs]\n")
@@ -435,6 +464,34 @@ func TestAnalyzeCommand_DefaultExclude(t *testing.T) {
 			present: []string{"default/Pod/owned-pod", "default/ReplicaSet/web-owned-rs", "default/Secret/only-owned"},
 		})
 	})
+}
+
+// The owner of a hidden Pod may be a ReplicaSet that only the Pod's reference
+// names, so there is no object to ask for owners.
+func TestAnalyzeCommand_DefaultExclude_OwnerNotInInput(t *testing.T) {
+	const manifest = `
+apiVersion: v1
+kind: Secret
+metadata: {name: creds}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: owned-pod
+  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: gone-rs, uid: "1"}]
+spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bare-pod}
+spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}
+`
+	want := resources{
+		present: []string{"Pod/bare-pod", "Secret/creds"},
+		absent:  []string{"owned-pod", "gone-rs"},
+	}
+
+	assertEveryFormat(t, manifest, want, want)
 }
 
 func TestAnalyzeCommand_ExcludeFlag_Pod(t *testing.T) {
@@ -693,6 +750,26 @@ func TestAnalyzeCommand_NoObjects(t *testing.T) {
 			assert.Empty(t, stdout)
 			assert.True(t, strings.HasPrefix(stderr, tt.want), stderr)
 			assert.NotContains(t, stderr, "for usage")
+		})
+	}
+}
+
+// A parse error names what was read, once.
+func TestAnalyzeCommand_ParseErrorNamesSource(t *testing.T) {
+	file := writeTestInput(t, brokenSecondDocYAML)
+
+	for name, tt := range map[string]struct{ path, source string }{
+		"file":  {path: file, source: file},
+		"stdin": {path: "-", source: "stdin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := run(t, brokenSecondDocYAML, "analyze", tt.path)
+
+			assert.Equal(t, 2, code)
+			assert.Empty(t, stdout)
+			want := "Error: failed to parse YAML content: " + tt.source + ": document 2: "
+			assert.True(t, strings.HasPrefix(stderr, want), stderr)
+			assert.Equal(t, 1, strings.Count(stderr, tt.source), stderr)
 		})
 	}
 }
