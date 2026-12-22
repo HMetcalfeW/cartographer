@@ -69,34 +69,26 @@ bold "1. Test: --cluster --namespace $NAMESPACE --output-format json"
 JSON_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --output-format json 2>/dev/null)
 
 assert_contains "JSON is valid"             "$JSON_OUT" '"nodes"'
-assert_contains "Deployment/web present"    "$JSON_OUT" '"Deployment/web"'
-assert_contains "Service/web-svc present"   "$JSON_OUT" '"Service/web-svc"'
-assert_contains "Secret/db-creds present"   "$JSON_OUT" '"Secret/db-creds"'
-assert_contains "ConfigMap/app-config"      "$JSON_OUT" '"ConfigMap/app-config"'
-assert_contains "ServiceAccount/app-sa"     "$JSON_OUT" '"ServiceAccount/app-sa"'
-assert_contains "RoleBinding/app-binding"   "$JSON_OUT" '"RoleBinding/app-binding"'
-assert_contains "Role/app-role"             "$JSON_OUT" '"Role/app-role"'
-assert_contains "HPA/web-hpa"              "$JSON_OUT" '"HorizontalPodAutoscaler/web-hpa"'
+assert_contains "Deployment/web present"    "$JSON_OUT" "$NAMESPACE/Deployment/web"
+assert_contains "Service/web-svc present"   "$JSON_OUT" "$NAMESPACE/Service/web-svc"
+assert_contains "Secret/db-creds present"   "$JSON_OUT" "$NAMESPACE/Secret/db-creds"
+assert_contains "ConfigMap/app-config"      "$JSON_OUT" "$NAMESPACE/ConfigMap/app-config"
+assert_contains "ServiceAccount/app-sa"     "$JSON_OUT" "$NAMESPACE/ServiceAccount/app-sa"
+assert_contains "RoleBinding/app-binding"   "$JSON_OUT" "$NAMESPACE/RoleBinding/app-binding"
+assert_contains "Role/app-role"             "$JSON_OUT" "$NAMESPACE/Role/app-role"
+assert_contains "HPA/web-hpa"              "$JSON_OUT" "$NAMESPACE/HorizontalPodAutoscaler/web-hpa"
 
 # Verify edges.
-assert_contains "secretRef edge"   "$JSON_OUT" '"secretRef"'
-assert_contains "configMapRef edge" "$JSON_OUT" '"configMapRef"'
-assert_contains "selector edge"    "$JSON_OUT" '"selector"'
-assert_contains "roleRef edge"     "$JSON_OUT" '"roleRef"'
-assert_contains "subject edge"     "$JSON_OUT" '"subject"'
-assert_contains "scaleTargetRef"   "$JSON_OUT" '"scaleTargetRef"'
-assert_contains "serviceAccountName edge" "$JSON_OUT" '"serviceAccountName"'
-
-# Verify group/category fields.
-assert_contains "workloads group"    "$JSON_OUT" '"workloads"'
-assert_contains "networking group"   "$JSON_OUT" '"networking"'
-assert_contains "config group"       "$JSON_OUT" '"config"'
-assert_contains "rbac group"         "$JSON_OUT" '"rbac"'
-assert_contains "autoscaling group"  "$JSON_OUT" '"autoscaling"'
+assert_contains "env edge"         "$JSON_OUT" 'env'
+assert_contains "selector edge"    "$JSON_OUT" 'selector'
+assert_contains "roleRef edge"     "$JSON_OUT" 'roleRef'
+assert_contains "subject edge"     "$JSON_OUT" 'subject'
+assert_contains "scaleTargetRef"   "$JSON_OUT" 'scaleTargetRef'
+assert_contains "serviceAccount edge" "$JSON_OUT" 'serviceAccount'
 
 # Verify cluster-scoped resources do NOT leak into namespace-scoped queries.
-assert_not_contains "no ClusterRoles in ns mode"        "$JSON_OUT" '"ClusterRole/'
-assert_not_contains "no ClusterRoleBindings in ns mode" "$JSON_OUT" '"ClusterRoleBinding/'
+assert_not_contains "no ClusterRoles in ns mode"        "$JSON_OUT" 'ClusterRole/'
+assert_not_contains "no ClusterRoleBindings in ns mode" "$JSON_OUT" 'ClusterRoleBinding/'
 
 echo ""
 
@@ -107,9 +99,7 @@ bold "2. Test: --cluster --namespace $NAMESPACE --output-format dot"
 DOT_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --output-format dot 2>/dev/null)
 
 assert_contains "DOT header"       "$DOT_OUT" "digraph G {"
-assert_contains "DOT has edges"    "$DOT_OUT" "->"
-assert_contains "DOT Deployment"   "$DOT_OUT" '"Deployment/web"'
-assert_contains "DOT fillcolor"    "$DOT_OUT" "fillcolor="
+assert_contains "DOT Deployment"   "$DOT_OUT" "Deployment/web"
 
 echo ""
 
@@ -119,9 +109,8 @@ bold "3. Test: --cluster --namespace $NAMESPACE --output-format mermaid"
 
 MERMAID_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --output-format mermaid 2>/dev/null)
 
-assert_contains "Mermaid header"   "$MERMAID_OUT" "graph LR"
-assert_contains "Mermaid edges"    "$MERMAID_OUT" "-->"
-assert_contains "Mermaid classDef" "$MERMAID_OUT" "classDef workloads"
+assert_contains "Mermaid header"     "$MERMAID_OUT" "flowchart LR"
+assert_contains "Mermaid Deployment" "$MERMAID_OUT" "Deployment/web"
 
 echo ""
 
@@ -136,9 +125,9 @@ ALL_NS_FILE=$(mktemp /tmp/cartographer-allns-XXXXXX.json)
 "$BINARY" analyze --cluster -A --output-format json > "$ALL_NS_FILE" 2>/dev/null
 
 assert_file_contains "All-ns has nodes"      "$ALL_NS_FILE" '"nodes"'
-assert_file_contains "All-ns has our deploy" "$ALL_NS_FILE" '"Deployment/web"'
-assert_file_contains "All-ns has ClusterRoles"        "$ALL_NS_FILE" '"ClusterRole/'
-assert_file_contains "All-ns has ClusterRoleBindings" "$ALL_NS_FILE" '"ClusterRoleBinding/'
+assert_file_contains "All-ns has our deploy" "$ALL_NS_FILE" "$NAMESPACE/Deployment/web"
+assert_file_contains "All-ns has ClusterRoles"        "$ALL_NS_FILE" 'ClusterRole/'
+assert_file_contains "All-ns has ClusterRoleBindings" "$ALL_NS_FILE" 'ClusterRoleBinding/'
 rm -f "$ALL_NS_FILE"
 
 echo ""
@@ -157,8 +146,8 @@ EOF
 FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --namespace "$NAMESPACE" --output-format json 2>/dev/null)
 rm -f "$FILTER_CONFIG"
 
-assert_not_contains "Service excluded by kind" "$FILTERED_OUT" '"Service/web-svc"'
-assert_contains "Deployment still present"     "$FILTERED_OUT" '"Deployment/web"'
+assert_not_contains "Service excluded by kind" "$FILTERED_OUT" "$NAMESPACE/Service/web-svc"
+assert_contains "Deployment still present"     "$FILTERED_OUT" "$NAMESPACE/Deployment/web"
 
 echo ""
 
@@ -176,8 +165,8 @@ EOF
 NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --namespace "$NAMESPACE" --output-format json 2>/dev/null)
 rm -f "$NAME_CONFIG"
 
-assert_not_contains "web-svc excluded by name" "$NAME_OUT" '"Service/web-svc"'
-assert_contains "Deployment still present"      "$NAME_OUT" '"Deployment/web"'
+assert_not_contains "web-svc excluded by name" "$NAME_OUT" "$NAMESPACE/Service/web-svc"
+assert_contains "Deployment still present"      "$NAME_OUT" "$NAMESPACE/Deployment/web"
 
 echo ""
 

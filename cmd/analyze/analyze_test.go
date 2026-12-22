@@ -135,7 +135,7 @@ func TestAnalyzeCommand_MermaidStdout(t *testing.T) {
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "graph LR")
+	assert.Contains(t, output, "flowchart LR")
 	assert.Contains(t, output, "-->")
 }
 
@@ -155,7 +155,7 @@ func TestAnalyzeCommand_MermaidFile(t *testing.T) {
 
 	data, err := os.ReadFile(outputPath)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "graph LR")
+	assert.Contains(t, string(data), "flowchart LR")
 	assert.Contains(t, string(data), "-->")
 }
 
@@ -355,16 +355,16 @@ func TestAnalyzeCommand_MatchExpressions(t *testing.T) {
 	}
 
 	// NetworkPolicy/prod-only should have podSelector edges to web and api
-	assert.Equal(t, "podSelector", edgeSet["NetworkPolicy/prod-only|Deployment/web"])
-	assert.Equal(t, "podSelector", edgeSet["NetworkPolicy/prod-only|Deployment/api"])
-	_, hasWorker := edgeSet["NetworkPolicy/prod-only|Deployment/worker"]
+	assert.Equal(t, "podSelector", edgeSet["default/NetworkPolicy/prod-only|default/Deployment/web"])
+	assert.Equal(t, "podSelector", edgeSet["default/NetworkPolicy/prod-only|default/Deployment/api"])
+	_, hasWorker := edgeSet["default/NetworkPolicy/prod-only|default/Deployment/worker"]
 	assert.False(t, hasWorker, "worker is env=staging, should not match In [prod]")
 
 	// PDB/backend-pdb should match only api (component=backend AND env NotIn [staging])
-	assert.Equal(t, "pdbSelector", edgeSet["PodDisruptionBudget/backend-pdb|Deployment/api"])
-	_, hasWeb := edgeSet["PodDisruptionBudget/backend-pdb|Deployment/web"]
+	assert.Equal(t, "pdbSelector", edgeSet["default/PodDisruptionBudget/backend-pdb|default/Deployment/api"])
+	_, hasWeb := edgeSet["default/PodDisruptionBudget/backend-pdb|default/Deployment/web"]
 	assert.False(t, hasWeb, "web is frontend, not backend")
-	_, hasWorkerPdb := edgeSet["PodDisruptionBudget/backend-pdb|Deployment/worker"]
+	_, hasWorkerPdb := edgeSet["default/PodDisruptionBudget/backend-pdb|default/Deployment/worker"]
 	assert.False(t, hasWorkerPdb, "worker is staging, excluded by NotIn")
 }
 
@@ -382,7 +382,7 @@ func TestAnalyzeCommand_MatchExpressions_MermaidStdout(t *testing.T) {
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "graph LR")
+	assert.Contains(t, output, "flowchart LR")
 	// Verify matchExpressions-derived edges appear in the Mermaid output
 	assert.Contains(t, output, "NetworkPolicy/prod-only")
 	assert.Contains(t, output, "Deployment/web")
@@ -628,10 +628,10 @@ func TestAnalyzeCommand_RBAC_JSON(t *testing.T) {
 		edgeSet[e.From+"|"+e.To] = e.Reason
 	}
 
-	assert.Equal(t, "roleRef", edgeSet["RoleBinding/app-binding|Role/app-role"])
-	assert.Equal(t, "subject", edgeSet["RoleBinding/app-binding|ServiceAccount/app-sa"])
+	assert.Equal(t, "roleRef", edgeSet["default/RoleBinding/app-binding|default/Role/app-role"])
+	assert.Equal(t, "subject", edgeSet["default/RoleBinding/app-binding|default/ServiceAccount/app-sa"])
 	assert.Equal(t, "roleRef", edgeSet["ClusterRoleBinding/cluster-binding|ClusterRole/cluster-reader"])
-	assert.Equal(t, "subject", edgeSet["ClusterRoleBinding/cluster-binding|ServiceAccount/app-sa"])
+	assert.Equal(t, "subject", edgeSet["ClusterRoleBinding/cluster-binding|default/ServiceAccount/app-sa"])
 }
 
 func TestAnalyzeCommand_RBAC_DOT(t *testing.T) {
@@ -667,7 +667,7 @@ func TestAnalyzeCommand_RBAC_Mermaid(t *testing.T) {
 	require.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "graph LR")
+	assert.Contains(t, output, "flowchart LR")
 	assert.Contains(t, output, "RoleBinding/app-binding")
 	assert.Contains(t, output, "Role/app-role")
 	assert.Contains(t, output, "ClusterRoleBinding/cluster-binding")
@@ -795,13 +795,13 @@ func TestAnalyzeCommand_Clustering_JSON(t *testing.T) {
 		groupByID[node.ID] = node.Group
 	}
 
-	assert.Equal(t, "workloads", groupByID["Deployment/web"])
-	assert.Equal(t, "config", groupByID["Secret/db-creds"])
-	assert.Equal(t, "rbac", groupByID["ServiceAccount/app-sa"])
-	assert.Equal(t, "rbac", groupByID["Role/app-role"])
-	assert.Equal(t, "rbac", groupByID["RoleBinding/app-binding"])
-	assert.Equal(t, "networking", groupByID["Service/web-svc"])
-	assert.Equal(t, "autoscaling", groupByID["HorizontalPodAutoscaler/web-hpa"])
+	assert.Equal(t, "workloads", groupByID["default/Deployment/web"])
+	assert.Equal(t, "config", groupByID["default/Secret/db-creds"])
+	assert.Equal(t, "rbac", groupByID["default/ServiceAccount/app-sa"])
+	assert.Equal(t, "rbac", groupByID["default/Role/app-role"])
+	assert.Equal(t, "rbac", groupByID["default/RoleBinding/app-binding"])
+	assert.Equal(t, "networking", groupByID["default/Service/web-svc"])
+	assert.Equal(t, "autoscaling", groupByID["default/HorizontalPodAutoscaler/web-hpa"])
 }
 
 func TestAnalyzeCommand_Clustering_DOT(t *testing.T) {
@@ -919,7 +919,7 @@ func TestAnalyzeCommand_FilterExcludesKinds(t *testing.T) {
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &graph))
 
 	for _, node := range graph.Nodes {
-		assert.NotEqual(t, "Service/web-svc", node.ID, "Service should be excluded by kind filter")
+		assert.NotEqual(t, "default/Service/web-svc", node.ID, "Service should be excluded by kind filter")
 	}
 }
 
@@ -943,7 +943,7 @@ func TestAnalyzeCommand_FilterExcludesNames(t *testing.T) {
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &graph))
 
 	for _, node := range graph.Nodes {
-		assert.NotEqual(t, "Service/web-svc", node.ID, "web-svc should be excluded by name filter")
+		assert.NotEqual(t, "default/Service/web-svc", node.ID, "web-svc should be excluded by name filter")
 	}
 }
 
@@ -1014,12 +1014,12 @@ func TestAnalyzeCommand_ListInput_JSON(t *testing.T) {
 	for _, n := range graph.Nodes {
 		ids = append(ids, n.ID)
 	}
-	assert.ElementsMatch(t, []string{"Deployment/web", "ConfigMap/web-config"}, ids)
+	assert.ElementsMatch(t, []string{"default/Deployment/web", "default/ConfigMap/web-config"}, ids)
 	assert.NotContains(t, ids, "List/")
 
 	require.Len(t, graph.Edges, 1)
-	assert.Equal(t, "Deployment/web", graph.Edges[0].From)
-	assert.Equal(t, "ConfigMap/web-config", graph.Edges[0].To)
+	assert.Equal(t, "default/Deployment/web", graph.Edges[0].From)
+	assert.Equal(t, "default/ConfigMap/web-config", graph.Edges[0].To)
 }
 
 func TestAnalyzeCommand_ListInput_DOT(t *testing.T) {
@@ -1052,7 +1052,7 @@ func TestAnalyzeCommand_ListInput_Mermaid(t *testing.T) {
 	require.NoError(t, root.Execute())
 
 	output := buf.String()
-	assert.Contains(t, output, "graph LR")
+	assert.Contains(t, output, "flowchart LR")
 	assert.Contains(t, output, "Deployment/web")
 	assert.Contains(t, output, "ConfigMap/web-config")
 	assert.Contains(t, output, "-->")
@@ -1230,8 +1230,8 @@ func TestAnalyzeCommand_HelmTemplateInput(t *testing.T) {
 			edges = append(edges, e.From+"|"+e.To+"|"+e.Reason)
 		}
 		assert.ElementsMatch(t, []string{
-			"Deployment/rel-demo|Secret/rel-demo|secretRef",
-			"Service/rel-demo|Deployment/rel-demo|selector",
+			"default/Deployment/rel-demo|default/Secret/rel-demo|envFrom",
+			"default/Service/rel-demo|default/Deployment/rel-demo|selector",
 		}, edges)
 		assert.Len(t, graph.Nodes, 3)
 	})

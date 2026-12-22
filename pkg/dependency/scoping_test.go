@@ -3,7 +3,6 @@ package dependency_test
 import (
 	"testing"
 
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -76,7 +75,7 @@ func TestSelector_EmptySelectorStaysInNamespace(t *testing.T) {
 		inNamespace(pod("barethere", nil), "b"),
 	}
 	assert.Equal(t,
-		[]string{"Deployment/here", "CronJob/nightlyhere", "Pod/barehere"},
+		[]string{"CronJob/nightlyhere", "Deployment/here", "Pod/barehere"},
 		childIDs(t, np, targets...))
 }
 
@@ -174,7 +173,7 @@ func TestSelector_CustomWorkloadWithoutPodTemplate(t *testing.T) {
 			np := networkPolicyWithSelector("deny", map[string]any{})
 			ids := childIDs(t, np, tt.target)
 			if tt.selected {
-				assert.Equal(t, []string{"Pod/api"}, ids)
+				assert.Equal(t, []string{"Pod.apigateway.aws.upbound.io/api"}, ids)
 				return
 			}
 			assert.Empty(t, ids)
@@ -203,10 +202,11 @@ func TestGuard_OpenKruiseStatefulSet(t *testing.T) {
 	}, "spec", "template", "spec", "containers"))
 	svc := serviceWithSelector("svc", map[string]any{"app": "db"})
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{svc, sts})
+	deps := dependencies([]*unstructured.Unstructured{svc, sts})
 
-	assert.Equal(t, []dependency.Edge{{ChildID: "StatefulSet/db", Reason: "selector"}}, deps["Service/svc"])
-	assert.Equal(t, []dependency.Edge{{ChildID: "Secret/creds", Reason: "secretRef"}}, deps["StatefulSet/db"])
+	kruise := "StatefulSet.apps.kruise.io/db"
+	assert.Equal(t, []dep{{ChildID: kruise, Reason: "selector"}}, deps["Service/svc"])
+	assert.Equal(t, []dep{{ChildID: "Secret/creds", Reason: "envFrom"}}, deps[kruise])
 }
 
 // Guard: only the selector kinds are judged by API group.
@@ -231,15 +231,15 @@ func TestGuard_OtherGroupsKeepReferenceEdges(t *testing.T) {
 		"spec":       map[string]any{"scaleTargetRef": map[string]any{"kind": "Deployment", "name": "web"}},
 	}}
 
-	deps := dependency.BuildDependencies([]*unstructured.Unstructured{binding, ingress, hpa})
+	deps := dependencies([]*unstructured.Unstructured{binding, ingress, hpa})
 
-	assert.Equal(t, []dependency.Edge{
+	assert.Equal(t, []dep{
 		{ChildID: "Role/reader", Reason: "roleRef"},
 		{ChildID: "ServiceAccount/bot", Reason: "subject"},
-	}, deps["RoleBinding/rb"])
-	assert.Equal(t, []dependency.Edge{{ChildID: "Secret/cert", Reason: "tlsSecret"}}, deps["Ingress/ing"])
-	assert.Equal(t, []dependency.Edge{{ChildID: "Deployment/web", Reason: "scaleTargetRef"}},
-		deps["HorizontalPodAutoscaler/hpa"])
+	}, deps["RoleBinding.authorization.openshift.io/rb"])
+	assert.Equal(t, []dep{{ChildID: "Secret/cert", Reason: "tlsSecret"}}, deps["Ingress.networking.example.com/ing"])
+	assert.Equal(t, []dep{{ChildID: "Deployment/web", Reason: "scaleTargetRef"}},
+		deps["HorizontalPodAutoscaler.autoscaling.example.com/hpa"])
 }
 
 func TestSelector_NullLabels(t *testing.T) {
@@ -274,7 +274,7 @@ func TestSelector_NullLabels(t *testing.T) {
 	})
 }
 
-func TestBuildDependencies_InputUnchanged(t *testing.T) {
+func TestBuild_InputUnchanged(t *testing.T) {
 	nullMap := workload("Job", "migrate", nil)
 	require.NoError(t, unstructured.SetNestedField(nullMap.Object, nil, "spec", "template", "metadata", "labels"))
 	objs := []*unstructured.Unstructured{
@@ -288,7 +288,7 @@ func TestBuildDependencies_InputUnchanged(t *testing.T) {
 		want = append(want, obj.DeepCopy())
 	}
 
-	dependency.BuildDependencies(objs)
+	build(objs...)
 
 	assert.Equal(t, want, objs)
 }

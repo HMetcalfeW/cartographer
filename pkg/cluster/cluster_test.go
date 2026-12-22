@@ -372,6 +372,18 @@ func TestFetchResources_NamespaceModeClusterRoleBindings(t *testing.T) {
 	})
 }
 
+// hasEdge reports whether g has an edge between the two IDs for reason.
+func hasEdge(g *dependency.Graph, from, to, reason string) bool {
+	for _, e := range g.Edges {
+		for _, r := range e.Reasons {
+			if e.From.ID() == from && e.To.ID() == to && r.Name == reason {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func TestFetchResources_NamespaceModeProducesCleanGraph(t *testing.T) {
 	const ns = "myns"
 	appLabels := map[string]any{"app": "web"}
@@ -406,18 +418,13 @@ func TestFetchResources_NamespaceModeProducesCleanGraph(t *testing.T) {
 	assert.True(t, names["app-sa-admin"])
 	assert.False(t, names["system:controller:deployment-controller"])
 
-	deps := dependency.BuildDependencies(result)
-	hasSelectorEdge := false
-	for _, e := range deps["Service/web-svc"] {
-		if e.ChildID == "Deployment/web" && e.Reason == "selector" {
-			hasSelectorEdge = true
-		}
-	}
-	require.True(t, hasSelectorEdge, "expected Service/web-svc → Deployment/web selector edge")
+	g := dependency.Build(result, dependency.Options{})
+	require.True(t, hasEdge(g, "myns/Service/web-svc", "myns/Deployment/web", "selector"),
+		"expected Service/web-svc → Deployment/web selector edge")
 
-	jsonOut := dependency.GenerateJSON(deps)
-	assert.Contains(t, jsonOut, "Service/web-svc")
-	assert.Contains(t, jsonOut, "Deployment/web")
+	jsonOut := dependency.GenerateJSON(g)
+	assert.Contains(t, jsonOut, "myns/Service/web-svc")
+	assert.Contains(t, jsonOut, "myns/Deployment/web")
 	assert.NotContains(t, jsonOut, "system:controller:deployment-controller")
 }
 
@@ -1008,21 +1015,9 @@ func TestFetchResources_WithBuildDependencies(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, result, 3)
 
-	deps := dependency.BuildDependencies(result)
-
-	hasSecretRef := false
-	for _, e := range deps["Deployment/web"] {
-		if e.ChildID == "Secret/db-creds" && e.Reason == "secretRef" {
-			hasSecretRef = true
-		}
-	}
-	assert.True(t, hasSecretRef, "expected Deployment/web → Secret/db-creds secretRef edge")
-
-	hasSelectorEdge := false
-	for _, e := range deps["Service/web-svc"] {
-		if e.ChildID == "Deployment/web" && e.Reason == "selector" {
-			hasSelectorEdge = true
-		}
-	}
-	assert.True(t, hasSelectorEdge, "expected Service/web-svc → Deployment/web selector edge")
+	g := dependency.Build(result, dependency.Options{})
+	assert.True(t, hasEdge(g, "default/Deployment/web", "default/Secret/db-creds", "env"),
+		"expected Deployment/web → Secret/db-creds env edge")
+	assert.True(t, hasEdge(g, "default/Service/web-svc", "default/Deployment/web", "selector"),
+		"expected Service/web-svc → Deployment/web selector edge")
 }

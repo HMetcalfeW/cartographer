@@ -35,10 +35,10 @@ func TestAnalyzeCommand_GenerateName_JSON(t *testing.T) {
 	for _, n := range graph.Nodes {
 		ids = append(ids, n.ID)
 	}
-	assert.Equal(t, []string{"Job/mig-*", "Secret/migcreds"}, ids)
+	assert.Equal(t, []string{"default/Job/mig-*", "default/Secret/migcreds"}, ids)
 	require.Len(t, graph.Edges, 1)
-	assert.Equal(t, "Job/mig-*", graph.Edges[0].From)
-	assert.Equal(t, "Secret/migcreds", graph.Edges[0].To)
+	assert.Equal(t, "default/Job/mig-*", graph.Edges[0].From)
+	assert.Equal(t, "default/Secret/migcreds", graph.Edges[0].To)
 }
 
 func TestAnalyzeCommand_GenerateName_DOT(t *testing.T) {
@@ -54,7 +54,7 @@ func TestAnalyzeCommand_GenerateName_Mermaid(t *testing.T) {
 
 	assert.Contains(t, out, `n1["Job/mig-*"]`)
 	assert.Contains(t, out, `n2["Secret/migcreds"]`)
-	assert.Contains(t, out, "n1 --> |secretRef| n2")
+	assert.Contains(t, out, "n1 --> |envFrom| n2")
 	assert.Equal(t, 1, strings.Count(out, "*"), "* only inside the quoted label")
 }
 

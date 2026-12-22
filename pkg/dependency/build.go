@@ -1,0 +1,242 @@
+package dependency
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	log "github.com/sirupsen/logrus"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// Options adjusts Build.
+type Options struct {
+	// DefaultNamespace is given to namespaced objects that omit
+	// metadata.namespace, as kubectl apply -n does. Empty means "default".
+	DefaultNamespace string
+	// ExcludeKinds drops the nodes of these kinds and every edge to or from
+	// them. Kinds match case-insensitively.
+	ExcludeKinds []string
+}
+
+type builder struct {
+	defaultNamespace string
+	excluded         map[string]bool
+	// declared holds the objects in the input. The value is true when no
+	// declaration of the object wrote its namespace.
+	declared map[Ref]bool
+	// firsts holds the first object of each declared Ref, in input order.
+	firsts    []declaration
+	generated map[string]int    // objects seen per generateName prefix
+	byName    map[nameKey][]Ref // declared, whatever the API group and namespace
+	targets   []selectorTarget
+	edges     map[edgeKey][]Reason
+}
+
+type declaration struct {
+	ref Ref
+	obj *unstructured.Unstructured
+}
+
+type nameKey struct{ kind, name string }
+
+type edgeKey struct{ from, to Ref }
+
+// source is an object whose references are being read.
+type source struct {
+	ref Ref
+	// namespace is the one the input wrote, and empty for a cluster-scoped kind.
+	namespace string
+}
+
+// Build returns the dependency graph of objs, which it does not modify. Objects
+// that have one Ref become one node, except that later objects sharing a
+// generateName are named "<prefix>*(2)", "(3)" and so on.
+func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
+	logger := log.WithFields(log.Fields{"func": "Build", "count": len(objs)})
+	logger.Info("Starting dependency analysis")
+
+	b := newBuilder(opts)
+	sources := make([]source, len(objs))
+	for i, obj := range objs {
+		sources[i] = b.declare(obj)
+	}
+	for i, obj := range objs {
+		b.addTarget(sources[i].ref, obj)
+	}
+	for i, obj := range objs {
+		b.addOwners(sources[i], obj)
+		b.addReferences(sources[i], obj)
+		b.addSelectorEdges(sources[i], obj)
+	}
+
+	g := b.graph()
+	logger.WithFields(log.Fields{
+		"nodes": len(g.Nodes),
+		"edges": len(g.Edges),
+	}).Info("Finished building dependencies")
+	return g
+}
+
+func newBuilder(opts Options) *builder {
+	b := &builder{
+		defaultNamespace: cmp.Or(opts.DefaultNamespace, defaultNamespace),
+		excluded:         make(map[string]bool, len(opts.ExcludeKinds)),
+		declared:         make(map[Ref]bool),
+		generated:        make(map[string]int),
+		byName:           make(map[nameKey][]Ref),
+		edges:            make(map[edgeKey][]Reason),
+	}
+	for _, kind := range opts.ExcludeKinds {
+		b.excluded[strings.ToLower(kind)] = true
+	}
+	return b
+}
+
+func (b *builder) declare(obj *unstructured.Unstructured) source {
+	r := RefOf(obj, b.defaultNamespace)
+	// "*" is not valid in a real name, so this one is a generateName prefix and
+	// each object that has it is a different one.
+	if strings.HasSuffix(r.Name, "*") {
+		b.generated[r.ID()]++
+		if n := b.generated[r.ID()]; n > 1 {
+			r.Name = fmt.Sprintf("%s(%d)", r.Name, n)
+		}
+	}
+
+	src := source{ref: r}
+	if r.Namespace != "" {
+		src.namespace = obj.GetNamespace()
+	}
+	unwritten := r.Namespace != "" && src.namespace == ""
+
+	previous, seen := b.declared[r]
+	if !seen {
+		b.firsts = append(b.firsts, declaration{r, obj})
+		key := nameKey{r.Kind, r.Name}
+		b.byName[key] = append(b.byName[key], r)
+	}
+	b.declared[r] = unwritten && (!seen || previous)
+	return src
+}
+
+func (b *builder) isDeclared(r Ref) bool {
+	_, ok := b.declared[r]
+	return ok
+}
+
+func (b *builder) isExcluded(r Ref) bool { return b.excluded[strings.ToLower(r.Kind)] }
+
+func (b *builder) link(from, to Ref, reason Reason) {
+	if b.isExcluded(from) || b.isExcluded(to) {
+		return
+	}
+	k := edgeKey{from, to}
+	b.edges[k] = addReason(b.edges[k], reason)
+}
+
+// addReason merges reasons of one name. One required use makes it required.
+func addReason(reasons []Reason, reason Reason) []Reason {
+	for i, r := range reasons {
+		if r.Name == reason.Name {
+			reasons[i].Optional = r.Optional && reason.Optional
+			return reasons
+		}
+	}
+	return append(reasons, reason)
+}
+
+func (b *builder) graph() *Graph {
+	nodes := b.nodes()
+	one := onePerID(nodes)
+
+	edges := make(map[edgeKey][]Reason, len(b.edges))
+	for k, reasons := range b.edges {
+		merged := edgeKey{one[k.from], one[k.to]}
+		for _, r := range reasons {
+			edges[merged] = addReason(edges[merged], r)
+		}
+	}
+
+	declared := make(map[Ref]bool, len(nodes))
+	for r, isDeclared := range nodes {
+		declared[one[r]] = declared[one[r]] || isDeclared
+	}
+
+	g := &Graph{Nodes: make([]Node, 0, len(declared)), Edges: make([]Edge, 0, len(edges))}
+	for r, isDeclared := range declared {
+		g.Nodes = append(g.Nodes, Node{Ref: r, Declared: isDeclared})
+	}
+	for k, reasons := range edges {
+		g.Edges = append(g.Edges, Edge{From: k.from, To: k.to, Reasons: reasons})
+	}
+	g.objects = b.objectsByNode(one)
+	g.sort()
+	return g
+}
+
+// objectsByNode maps each declared node to the first object in the input that
+// became it. one is the result of onePerID.
+func (b *builder) objectsByNode(one map[Ref]Ref) map[Ref]*unstructured.Unstructured {
+	objects := make(map[Ref]*unstructured.Unstructured, len(b.firsts))
+	for _, d := range b.firsts {
+		// Excluded objects are not in one.
+		node, ok := one[d.ref]
+		if _, taken := objects[node]; ok && !taken {
+			objects[node] = d.obj
+		}
+	}
+	return objects
+}
+
+// nodes returns every object to put in the graph, and whether it is declared.
+func (b *builder) nodes() map[Ref]bool {
+	nodes := make(map[Ref]bool, len(b.declared))
+	for r := range b.declared {
+		if !b.isExcluded(r) {
+			nodes[r] = true
+		}
+	}
+	for k := range b.edges {
+		for _, r := range []Ref{k.from, k.to} {
+			// Declared objects are in the map already.
+			if _, ok := nodes[r]; !ok {
+				nodes[r] = false
+			}
+		}
+	}
+	return nodes
+}
+
+// onePerID maps each Ref to the one that stands for its ID. An ID leaves out a
+// built-in API group, so a reference that omits the group or gives an older one
+// would otherwise add a second node under the same ID.
+func onePerID(nodes map[Ref]bool) map[Ref]Ref {
+	// Declared first, then those that name a group.
+	rank := func(r Ref) int {
+		n := 0
+		if !nodes[r] {
+			n += 2
+		}
+		if r.Group == "" {
+			n++
+		}
+		return n
+	}
+	preferred := slices.SortedFunc(maps.Keys(nodes), func(a, b Ref) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.Group, b.Group))
+	})
+
+	byID := make(map[string]Ref, len(preferred))
+	one := make(map[Ref]Ref, len(preferred))
+	for _, r := range preferred {
+		id := r.ID()
+		if _, ok := byID[id]; !ok {
+			byID[id] = r
+		}
+		one[r] = byID[id]
+	}
+	return one
+}

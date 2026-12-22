@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -9,13 +10,13 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// RenderImage generates DOT from the dependency map and pipes it through
+// RenderImage generates DOT from the graph and pipes it through
 // the GraphViz dot command to produce image output in the given format
 // ("png" or "svg").
 //
 // Returns the raw image bytes or an error if GraphViz is not installed
 // or the rendering fails.
-func RenderImage(deps map[string][]Edge, format string) ([]byte, error) {
+func RenderImage(ctx context.Context, g *Graph, format string) ([]byte, error) {
 	dotPath, err := exec.LookPath("dot")
 	if err != nil {
 		return nil, fmt.Errorf(
@@ -35,9 +36,9 @@ func RenderImage(deps map[string][]Edge, format string) ([]byte, error) {
 	})
 	logger.Debug("Invoking GraphViz")
 
-	dotContent := GenerateDOT(deps)
+	dotContent := GenerateDOT(g)
 
-	cmd := exec.Command(dotPath, "-T"+format)
+	cmd := exec.CommandContext(ctx, dotPath, "-T"+format)
 	cmd.Stdin = strings.NewReader(dotContent)
 
 	var stdout, stderr bytes.Buffer

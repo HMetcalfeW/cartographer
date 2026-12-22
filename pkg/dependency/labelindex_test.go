@@ -1,7 +1,7 @@
 package dependency_test
 
 import (
-	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -97,15 +97,22 @@ func exprSelector(key, operator string, values ...any) map[string]any {
 	return map[string]any{"matchExpressions": []any{expr}}
 }
 
-// childIDs runs BuildDependencies over parent followed by targets and returns
-// the parent's child IDs in edge order.
+// kindName is a ref as these tests write it: the ID without its namespace.
+func kindName(r dependency.Ref) string {
+	r.Namespace = ""
+	return r.ID()
+}
+
+// childIDs builds parent with targets and returns the parent's children in edge
+// order.
 func childIDs(t *testing.T, parent *unstructured.Unstructured, targets ...*unstructured.Unstructured) []string {
 	t.Helper()
-	objs := append([]*unstructured.Unstructured{parent}, targets...)
-	edges := dependency.BuildDependencies(objs)[dependency.ResourceID(parent)]
-	ids := make([]string, 0, len(edges))
-	for _, e := range edges {
-		ids = append(ids, e.ChildID)
+	want := kindName(dependency.RefOf(parent, ""))
+	ids := []string{}
+	for _, e := range build(append([]*unstructured.Unstructured{parent}, targets...)...).Edges {
+		if kindName(e.From) == want {
+			ids = append(ids, kindName(e.To))
+		}
 	}
 	return ids
 }
@@ -139,6 +146,7 @@ func TestServiceSelector_LabelSource(t *testing.T) {
 		{"Deployment with non-matching template labels", workload("Deployment", "x", map[string]any{"app": "other"}), false},
 		{"Deployment with no template labels", workload("Deployment", "x", nil), false},
 		{"Pod with no labels", pod("x", nil), false},
+		{"ConfigMap with matching metadata labels", metadataOnly("ConfigMap"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -146,7 +154,7 @@ func TestServiceSelector_LabelSource(t *testing.T) {
 			ids := childIDs(t, svc, tt.target)
 			if tt.selected {
 				require.Len(t, ids, 1)
-				assert.Equal(t, dependency.ResourceID(tt.target), ids[0])
+				assert.Equal(t, kindName(dependency.RefOf(tt.target, "")), ids[0])
 				return
 			}
 			assert.Empty(t, ids)
@@ -192,6 +200,11 @@ func TestServiceSelector_NoEdges(t *testing.T) {
 			})
 		})
 	}
+	t.Run("no spec", func(t *testing.T) {
+		svc := serviceWithSelector("svc", nil)
+		delete(svc.Object, "spec")
+		assert.Empty(t, childIDs(t, svc, target))
+	})
 }
 
 // The target carries the same invalid value, so only validation can block the edge.
@@ -211,12 +224,12 @@ func TestSelectorOperators(t *testing.T) {
 		selector map[string]any
 		want     []string
 	}{
-		{"In", exprSelector("env", "In", "prod", "dev"), []string{"Deployment/web", "Deployment/api"}},
+		{"In", exprSelector("env", "In", "prod", "dev"), []string{"Deployment/api", "Deployment/web"}},
 		{"In no value matches", exprSelector("env", "In", "dev"), nil},
-		{"NotIn", exprSelector("env", "NotIn", "staging"), []string{"Deployment/web", "Deployment/api"}},
-		{"NotIn missing key matches", exprSelector("canary", "NotIn", "true"), []string{"Deployment/web", "Deployment/api"}},
+		{"NotIn", exprSelector("env", "NotIn", "staging"), []string{"Deployment/api", "Deployment/web"}},
+		{"NotIn missing key matches", exprSelector("canary", "NotIn", "true"), []string{"Deployment/api", "Deployment/web"}},
 		{"Exists", exprSelector("canary", "Exists"), []string{"Deployment/worker"}},
-		{"DoesNotExist", exprSelector("canary", "DoesNotExist"), []string{"Deployment/web", "Deployment/api"}},
+		{"DoesNotExist", exprSelector("canary", "DoesNotExist"), []string{"Deployment/api", "Deployment/web"}},
 		{"matchLabels and matchExpressions", map[string]any{
 			"matchLabels":      map[string]any{"env": "prod"},
 			"matchExpressions": exprSelector("app", "In", "api")["matchExpressions"],
@@ -301,7 +314,7 @@ func TestSelector_EmptySelectorSelectsEveryTarget(t *testing.T) {
 		"apiVersion": "v1", "kind": "ConfigMap",
 		"metadata": map[string]any{"name": "cfg", "labels": map[string]any{"app": "cfg"}},
 	}}
-	want := []string{"Deployment/web", "StatefulSet/db", "CronJob/nightly", "Pod/bare", "Deployment/unlabelled"}
+	want := []string{"CronJob/nightly", "Deployment/unlabelled", "Deployment/web", "Pod/bare", "StatefulSet/db"}
 
 	t.Run("NetworkPolicy", func(t *testing.T) {
 		ids := childIDs(t, networkPolicyWithSelector("np", map[string]any{}), web, db, nightly, bare, unlabelled, cm)
@@ -334,7 +347,7 @@ func TestSelector_UnlabelledPodSources(t *testing.T) {
 
 	t.Run("default-deny selects unlabelled Job, CronJob and Pod", func(t *testing.T) {
 		np := networkPolicyWithSelector("default-deny", map[string]any{})
-		assert.Equal(t, []string{"Job/migrate", "CronJob/nightly", "Pod/bare"}, childIDs(t, np, job, nightly, bare))
+		assert.Equal(t, []string{"CronJob/nightly", "Job/migrate", "Pod/bare"}, childIDs(t, np, job, nightly, bare))
 	})
 	t.Run("DoesNotExist selects unlabelled Job", func(t *testing.T) {
 		np := networkPolicyWithSelector("np", exprSelector("env", "DoesNotExist"))
@@ -369,27 +382,30 @@ func TestSelector_EdgeReasons(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			deps := dependency.BuildDependencies([]*unstructured.Unstructured{tt.parent, target})
-			edges := deps[dependency.ResourceID(tt.parent)]
+			deps := dependencies([]*unstructured.Unstructured{tt.parent, target})
+			edges := deps[kindName(dependency.RefOf(tt.parent, ""))]
 			require.Len(t, edges, 1)
-			assert.Equal(t, dependency.Edge{ChildID: "Deployment/web", Reason: tt.reason}, edges[0])
+			assert.Equal(t, dep{ChildID: "Deployment/web", Reason: tt.reason}, edges[0])
 		})
 	}
 }
 
+// Edge order follows the IDs, not the order of the documents.
 func TestSelector_DeterministicEdgeOrder(t *testing.T) {
 	names := []string{"h", "b", "e", "a", "g", "c", "f", "d"}
 	objs := []*unstructured.Unstructured{
 		networkPolicyWithSelector("all", exprSelector("app", "Exists")),
 	}
-	want := make([]dependency.Edge, 0, len(names))
 	for _, n := range names {
 		objs = append(objs, workload("Deployment", n, map[string]any{"app": n}))
-		want = append(want, dependency.Edge{ChildID: "Deployment/" + n, Reason: "podSelector"})
+	}
+	want := make([]dep, 0, len(names))
+	for _, n := range slices.Sorted(slices.Values(names)) {
+		want = append(want, dep{ChildID: "Deployment/" + n, Reason: "podSelector"})
 	}
 
 	for i := range 20 {
-		deps := dependency.BuildDependencies(objs)
-		require.Equal(t, want, deps["NetworkPolicy/all"], fmt.Sprintf("run %d", i))
+		require.Equal(t, want, dependencies(objs)["NetworkPolicy/all"], "run %d", i)
+		slices.Reverse(objs)
 	}
 }

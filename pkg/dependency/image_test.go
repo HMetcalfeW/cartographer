@@ -1,6 +1,7 @@
 package dependency_test
 
 import (
+	"context"
 	"os/exec"
 	"testing"
 
@@ -19,12 +20,12 @@ func requireGraphviz(t *testing.T) {
 // TestRenderImage_PNG verifies PNG output contains valid PNG header bytes.
 func TestRenderImage_PNG(t *testing.T) {
 	requireGraphviz(t)
-	deps := map[string][]dependency.Edge{
+	deps := map[string][]dep{
 		"Deployment/web": {
-			{ChildID: "Secret/db-pass", Reason: "secretRef"},
+			{ChildID: "Secret/db-pass", Reason: "volume"},
 		},
 	}
-	data, err := dependency.RenderImage(deps, "png")
+	data, err := dependency.RenderImage(t.Context(), graphOf(deps), "png")
 	require.NoError(t, err)
 	require.NotEmpty(t, data, "PNG output should not be empty")
 	// PNG files start with the magic bytes: 0x89 0x50 0x4E 0x47
@@ -37,12 +38,12 @@ func TestRenderImage_PNG(t *testing.T) {
 // TestRenderImage_SVG verifies SVG output contains expected XML/SVG content.
 func TestRenderImage_SVG(t *testing.T) {
 	requireGraphviz(t)
-	deps := map[string][]dependency.Edge{
+	deps := map[string][]dep{
 		"Service/web": {
 			{ChildID: "Deployment/web", Reason: "selector"},
 		},
 	}
-	data, err := dependency.RenderImage(deps, "svg")
+	data, err := dependency.RenderImage(t.Context(), graphOf(deps), "svg")
 	require.NoError(t, err)
 	svgStr := string(data)
 	assert.Contains(t, svgStr, "<svg")
@@ -52,7 +53,19 @@ func TestRenderImage_SVG(t *testing.T) {
 // TestRenderImage_EmptyDeps verifies rendering works with no edges.
 func TestRenderImage_EmptyDeps(t *testing.T) {
 	requireGraphviz(t)
-	data, err := dependency.RenderImage(map[string][]dependency.Edge{}, "png")
+	data, err := dependency.RenderImage(t.Context(), &dependency.Graph{}, "png")
 	require.NoError(t, err)
 	assert.NotEmpty(t, data, "even empty graph should produce valid PNG")
+}
+
+func TestRenderImage_CancelledContext(t *testing.T) {
+	requireGraphviz(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for _, format := range []string{"png", "svg"} {
+		data, err := dependency.RenderImage(ctx, &dependency.Graph{}, format)
+		assert.ErrorIs(t, err, context.Canceled, format)
+		assert.Empty(t, data, format)
+	}
 }

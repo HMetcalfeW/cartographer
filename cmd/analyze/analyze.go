@@ -99,7 +99,8 @@ var AnalyzeCmd = &cobra.Command{
 
 		// Apply config-driven exclusion filters.
 		beforeFilter := len(objs)
-		objs = filter.Apply(objs, viper.GetStringSlice("exclude.kinds"), viper.GetStringSlice("exclude.names"))
+		excludeKinds := viper.GetStringSlice("exclude.kinds")
+		objs = excludeObjects(objs, namespace, excludeKinds, viper.GetStringSlice("exclude.names"))
 		if excluded := beforeFilter - len(objs); excluded > 0 {
 			logger.WithFields(log.Fields{
 				"before":   beforeFilter,
@@ -108,11 +109,36 @@ var AnalyzeCmd = &cobra.Command{
 			}).Info("Applied exclusion filters")
 		}
 
-		deps := dependency.BuildDependencies(objs)
-		logger.WithField("nodes", len(deps)).Info("Built dependency graph")
+		g := dependency.Build(objs, dependency.Options{DefaultNamespace: namespace, ExcludeKinds: excludeKinds})
+		logger.WithField("nodes", len(g.Connected())).Info("Built dependency graph")
+		if len(g.Edges) == 0 {
+			logger.Warn("No dependencies found; the graph is empty")
+		}
 
-		return writeOutput(cmd, deps, outputFormat, outputFile)
+		return writeOutput(cmd, g, outputFormat, outputFile)
 	},
+}
+
+// excludeObjects applies the configured exclusions to the namespace that each
+// node ID shows, so that "default/Deployment/web" also matches an object that
+// wrote no namespace.
+func excludeObjects(objs []*unstructured.Unstructured, namespace string, kinds, names []string) []*unstructured.Unstructured {
+	shown := make([]*unstructured.Unstructured, len(objs))
+	original := make(map[*unstructured.Unstructured]*unstructured.Unstructured, len(objs))
+	for i, obj := range objs {
+		shown[i] = obj
+		if ns := dependency.RefOf(obj, namespace).Namespace; ns != obj.GetNamespace() {
+			shown[i] = obj.DeepCopy()
+			shown[i].SetNamespace(ns)
+		}
+		original[shown[i]] = obj
+	}
+
+	var kept []*unstructured.Unstructured
+	for _, obj := range filter.Apply(shown, kinds, names) {
+		kept = append(kept, original[obj])
+	}
+	return kept
 }
 
 // loadManifests reads YAML from a file.
@@ -129,7 +155,7 @@ func loadManifests(inputPath string) ([]byte, error) {
 }
 
 // writeOutput dispatches to the appropriate output format handler.
-func writeOutput(cmd *cobra.Command, deps map[string][]dependency.Edge, format, outputFile string) error {
+func writeOutput(cmd *cobra.Command, g *dependency.Graph, format, outputFile string) error {
 	log.WithFields(log.Fields{
 		"func":   "writeOutput",
 		"format": format,
@@ -137,16 +163,16 @@ func writeOutput(cmd *cobra.Command, deps map[string][]dependency.Edge, format, 
 
 	switch format {
 	case "dot":
-		return writeTextOutput(cmd, dependency.GenerateDOT(deps), outputFile, "DOT")
+		return writeTextOutput(cmd, dependency.GenerateDOT(g), outputFile, "DOT")
 	case "mermaid":
-		return writeTextOutput(cmd, dependency.GenerateMermaid(deps), outputFile, "Mermaid")
+		return writeTextOutput(cmd, dependency.GenerateMermaid(g), outputFile, "Mermaid")
 	case "json":
-		return writeTextOutput(cmd, dependency.GenerateJSON(deps), outputFile, "JSON")
+		return writeTextOutput(cmd, dependency.GenerateJSON(g), outputFile, "JSON")
 	case "png", "svg":
 		if outputFile == "" {
 			return fmt.Errorf("--output-file is required for %s format (binary data cannot be printed to stdout)", format)
 		}
-		imageData, err := dependency.RenderImage(deps, format)
+		imageData, err := dependency.RenderImage(cmd.Context(), g, format)
 		if err != nil {
 			return fmt.Errorf("failed to render %s: %w", format, err)
 		}
@@ -187,7 +213,7 @@ func init() {
 	AnalyzeCmd.Flags().StringP("input", "i", "", "Path to Kubernetes YAML file")
 	AnalyzeCmd.Flags().Bool("cluster", false, "Analyze resources from a live Kubernetes cluster")
 	AnalyzeCmd.Flags().BoolP("all-namespaces", "A", false, "Fetch resources from all namespaces (requires --cluster)")
-	AnalyzeCmd.Flags().String("namespace", "", "Namespace to query with --cluster")
+	AnalyzeCmd.Flags().String("namespace", "", "Namespace to query with --cluster; with --input, the namespace of objects that name none")
 	AnalyzeCmd.Flags().String("output-format", "dot", "Output format: dot, mermaid, json, png, svg (default: dot)")
 	AnalyzeCmd.Flags().String("output-file", "", "Output file path (required for png/svg formats)")
 }
