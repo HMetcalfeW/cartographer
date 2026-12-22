@@ -80,6 +80,12 @@ bold "1. Test: --cluster --namespace $NAMESPACE -o json"
 JSON_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
 
 assert_contains "JSON is valid"             "$JSON_OUT" '"nodes"'
+assert_contains "JSON schema version"       "$JSON_OUT" '"schemaVersion": 1'
+assert_contains "JSON node kind"            "$JSON_OUT" '"kind": "Deployment"'
+assert_contains "JSON node name"            "$JSON_OUT" '"name": "web-svc"'
+assert_contains "JSON node category"        "$JSON_OUT" '"category": "workloads"'
+assert_contains "JSON edge optional"        "$JSON_OUT" '"optional": false'
+assert_not_contains "JSON has no group key" "$JSON_OUT" '"group":'
 assert_contains "Deployment/web present"    "$JSON_OUT" "$NAMESPACE/Deployment/web"
 assert_contains "Service/web-svc present"   "$JSON_OUT" "$NAMESPACE/Service/web-svc"
 assert_contains "Secret/db-creds present"   "$JSON_OUT" "$NAMESPACE/Secret/db-creds"
@@ -128,6 +134,7 @@ ALL_NS_FILE=$(mktemp /tmp/cartographer-allns-XXXXXX.json)
 "$BINARY" analyze --cluster -A -o json > "$ALL_NS_FILE" 2>/dev/null
 
 assert_file_contains "All-ns has nodes"      "$ALL_NS_FILE" '"nodes"'
+assert_file_contains "All-ns has the version" "$ALL_NS_FILE" '"schemaVersion": 1'
 assert_file_contains "All-ns has our deploy" "$ALL_NS_FILE" "$NAMESPACE/Deployment/web"
 assert_file_contains "All-ns has ClusterRoles"        "$ALL_NS_FILE" 'ClusterRole/'
 assert_file_contains "All-ns has ClusterRoleBindings" "$ALL_NS_FILE" 'ClusterRoleBinding/'
