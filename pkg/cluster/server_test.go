@@ -32,7 +32,7 @@ import (
 // the test instead of hanging it.
 const handlerWait = 3 * time.Second
 
-// serverClient returns a client built by NewClient for a kubeconfig that points
+// serverClient returns a client built by Connect for a kubeconfig that points
 // at serverURL, which must be a loopback test server.
 func serverClient(t *testing.T, serverURL string) dynamic.Interface {
 	t.Helper()
@@ -56,9 +56,9 @@ func kubeconfigClient(t *testing.T, kubeconfig string) dynamic.Interface {
 	require.NoError(t, os.WriteFile(file, []byte(kubeconfig), 0o600))
 	t.Setenv("KUBECONFIG", file)
 
-	client, err := NewClient(file, "")
+	conn, err := Connect(file, "")
 	require.NoError(t, err)
-	return client
+	return conn.Client
 }
 
 // newServer starts an API server stub and returns its host and a client for it.
@@ -121,7 +121,7 @@ func tableResources() []string {
 	return out
 }
 
-func TestFetchResources_ListsFirstTypeAloneThenTheRestConcurrently(t *testing.T) {
+func TestFetch_ListsFirstTypeAloneThenTheRestConcurrently(t *testing.T) {
 	resources := tableResources()
 	want := int32(len(resources))
 	var (
@@ -153,13 +153,13 @@ func TestFetchResources_ListsFirstTypeAloneThenTheRestConcurrently(t *testing.T)
 		writeList(w, "")
 	})
 
-	_, err := FetchResources(context.Background(), client, "default", false)
+	_, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.False(t, overlap.Load(), "nothing else starts before the first list answers")
 	assert.False(t, timedOut.Load(), "the other %d lists must be in flight at once", want-1)
 }
 
-func TestFetchResources_ResultsFollowTableOrder(t *testing.T) {
+func TestFetch_ResultsFollowTableOrder(t *testing.T) {
 	resources := tableResources()
 	// ClusterRoleBindings without a matching subject are dropped in namespace mode.
 	var want []string
@@ -192,7 +192,7 @@ func TestFetchResources_ResultsFollowTableOrder(t *testing.T) {
 		writeList(w, "", resource)
 	})
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.Equal(t, want, orderedNames(result), "the second type answers last but stays second")
 }
@@ -209,14 +209,14 @@ func dropConnection(t *testing.T, w http.ResponseWriter) {
 	assert.NoError(t, conn.Close())
 }
 
-func TestFetchResources_DroppedConnectionSkipsOneType(t *testing.T) {
+func TestFetch_DroppedConnectionSkipsOneType(t *testing.T) {
 	tests := []struct {
 		dropped string
-		gvr     string
+		kind    schema.GroupKind
 		listed  string
 	}{
-		{dropped: "secrets", gvr: "/v1, Resource=secrets", listed: "deployments"},
-		{dropped: "deployments", gvr: "apps/v1, Resource=deployments", listed: "secrets"},
+		{dropped: "secrets", kind: kind("", "Secret"), listed: "deployments"},
+		{dropped: "deployments", kind: kind("apps", "Deployment"), listed: "secrets"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.dropped, func(t *testing.T) {
@@ -232,30 +232,27 @@ func TestFetchResources_DroppedConnectionSkipsOneType(t *testing.T) {
 				}
 			})
 
-			result, err := FetchResources(context.Background(), client, "default", false)
+			result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 			require.NoError(t, err)
-			assert.Equal(t, []string{"web"}, orderedNames(result))
-
-			warns := entriesAt(hook, log.WarnLevel)
-			require.Len(t, warns, 2)
-			assert.Equal(t, "Failed to list resource type", warns[0].Message)
-			assert.Equal(t, tc.gvr, warns[0].Data["gvr"])
-			cause, ok := warns[0].Data["error"].(error)
-			require.True(t, ok)
-			assert.NotContains(t, cause.Error(), "http://", "the request URL is not logged")
-			assert.Equal(t,
-				"Graph is incomplete, skipped resource types: ["+tc.dropped+" (unreachable)]", warns[1].Message)
+			assert.Equal(t, []string{"web"}, orderedNames(result.Objects))
+			require.Len(t, result.Skipped, 1)
+			skipped := result.Skipped[0]
+			assert.Equal(t, tc.kind, skipped.Kind)
+			assert.Equal(t, "unreachable", skipped.Reason)
+			require.Error(t, skipped.Err)
+			assert.NotContains(t, skipped.Err.Error(), "http://", "the request URL is left out")
+			assert.Empty(t, entriesAt(hook, log.WarnLevel))
 		})
 	}
 }
 
-func TestFetchResources_ContinueTokenOnPageTwo(t *testing.T) {
+func TestFetch_ContinueTokenOnPageTwo(t *testing.T) {
 	tests := []struct {
 		name         string
 		reason       string
 		want         []string
 		wantRequests []string
-		wantWarns    int
+		wantSkipped  []string
 	}{
 		{
 			name:         "expired token falls back to a full list",
@@ -268,12 +265,11 @@ func TestFetchResources_ContinueTokenOnPageTwo(t *testing.T) {
 			reason:       "Gone",
 			want:         []string{},
 			wantRequests: []string{"limit=500", "continue=page-2&limit=500"},
-			wantWarns:    2,
+			wantSkipped:  []string{"Deployment 410"},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			hook := captureLogs(t, log.InfoLevel)
 			var (
 				mu       sync.Mutex
 				requests []string
@@ -298,30 +294,30 @@ func TestFetchResources_ContinueTokenOnPageTwo(t *testing.T) {
 				}
 			})
 
-			result, err := FetchResources(context.Background(), client, "default", false)
+			result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, orderedNames(result))
+			assert.Equal(t, tc.want, orderedNames(result.Objects))
+			var skipped []string
+			for _, s := range result.Skipped {
+				skipped = append(skipped, s.Kind.Kind+" "+s.Reason)
+				assert.Error(t, s.Err)
+			}
+			assert.Equal(t, tc.wantSkipped, skipped)
 
 			mu.Lock()
 			defer mu.Unlock()
 			assert.Equal(t, tc.wantRequests, requests)
-
-			warns := entriesAt(hook, log.WarnLevel)
-			require.Len(t, warns, tc.wantWarns)
-			if tc.wantWarns > 0 {
-				assert.Contains(t, warns[1].Message, "deployments (410)")
-			}
 		})
 	}
 }
 
-func TestFetchResources_UnauthorizedEverywhere(t *testing.T) {
+func TestFetch_UnauthorizedEverywhere(t *testing.T) {
 	hook := captureLogs(t, log.InfoLevel)
 	_, client := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusUnauthorized, "Unauthorized")
 	})
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.True(t, apierrors.IsUnauthorized(err))
@@ -340,7 +336,7 @@ func (c *countingClient) Resource(gvr schema.GroupVersionResource) dynamic.Names
 	return c.Interface.Resource(gvr)
 }
 
-func TestFetchResources_UnreachableServer(t *testing.T) {
+func TestFetch_UnreachableServer(t *testing.T) {
 	hook := captureLogs(t, log.InfoLevel)
 	server := httptest.NewServer(http.NotFoundHandler())
 	u, err := url.Parse(server.URL)
@@ -348,7 +344,7 @@ func TestFetchResources_UnreachableServer(t *testing.T) {
 	client := &countingClient{Interface: serverClient(t, server.URL)}
 	server.Close()
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.Equal(t, int32(1), client.lists.Load(), "a server that cannot be dialled is tried once")
@@ -357,7 +353,7 @@ func TestFetchResources_UnreachableServer(t *testing.T) {
 	assert.Empty(t, entriesAt(hook, log.WarnLevel))
 }
 
-func TestFetchResources_CancelWhileListing(t *testing.T) {
+func TestFetch_CancelWhileListing(t *testing.T) {
 	hook := captureLogs(t, log.InfoLevel)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -370,7 +366,7 @@ func TestFetchResources_CancelWhileListing(t *testing.T) {
 		writeList(w, "")
 	})
 
-	result, err := FetchResources(ctx, client, "default", false)
+	result, err := fetchObjects(ctx, client, Options{Namespace: "default"})
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, result)
 	assert.Empty(t, entriesAt(hook, log.WarnLevel))
@@ -423,7 +419,7 @@ current-context: test
 	}
 }
 
-func TestFetchResources_CredentialPlugin(t *testing.T) {
+func TestFetch_CredentialPlugin(t *testing.T) {
 	tests := []struct {
 		name         string
 		exitCode     int
@@ -443,7 +439,7 @@ func TestFetchResources_CredentialPlugin(t *testing.T) {
 			t.Cleanup(server.Close)
 			client, runs := execPluginClient(t, server, tc.exitCode)
 
-			_, err := FetchResources(context.Background(), client, "default", false)
+			_, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 
 			assert.Equal(t, 1, runs())
 			assert.Equal(t, tc.wantRequests, requests.Load())
@@ -460,7 +456,7 @@ func TestFetchResources_CredentialPlugin(t *testing.T) {
 	}
 }
 
-func TestFetchResources_UnreachableProxy(t *testing.T) {
+func TestFetch_UnreachableProxy(t *testing.T) {
 	hook := captureLogs(t, log.InfoLevel)
 	proxy := httptest.NewServer(http.NotFoundHandler())
 	proxyURL := proxy.URL
@@ -481,7 +477,7 @@ contexts:
 current-context: test
 `, proxyURL))}
 
-	result, err := FetchResources(context.Background(), client, "default", false)
+	result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.Equal(t, int32(1), client.lists.Load(), "a proxy that cannot be dialled is tried once")
