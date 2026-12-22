@@ -225,7 +225,7 @@ DOT, Mermaid, and JSON include only resources that take part in at least one edg
 | Cluster-scoped | `Kind/name` | `ClusterRole/view` |
 | Custom kind (API group outside Kubernetes) | `namespace/Kind.group/name` | `prod/Certificate.cert-manager.io/web-tls` |
 
-JSON uses these IDs as they are. DOT, Mermaid, PNG and SVG label a resource with its kind and name, and group resources by namespace when there is more than one.
+JSON uses these IDs as they are. DOT, Mermaid, PNG and SVG label a resource with its kind and name, abbreviating HorizontalPodAutoscaler, PodDisruptionBudget and PersistentVolumeClaim to HPA, PDB and PVC. They box resources by namespace when there is more than one, and by the `app.kubernetes.io/instance` label when the drawing has at least two values of it.
 
 Each JSON node has:
 

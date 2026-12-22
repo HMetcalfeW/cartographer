@@ -48,8 +48,35 @@ func namespacesOf(nodes []Node) map[string]bool {
 	return namespaces
 }
 
-// kindName is the kind as the first line of a diagram label writes it.
+// kindName is the short name a kind goes by in a diagram.
 func kindName(gk schema.GroupKind) string { return cmp.Or(abbreviations[gk], gk.Kind) }
+
+// kindLabels maps each drawn kind to the first line of its diagram label. A
+// custom kind is written with its group, as its ID does, when another drawn kind
+// goes by the same name, or two resources could look the same.
+func kindLabels(nodes []Node) map[schema.GroupKind]string {
+	sharing := make(map[string]map[schema.GroupKind]bool)
+	for _, n := range nodes {
+		// An abbreviation is a name too, which a custom kind may have.
+		for _, name := range []string{n.Kind, kindName(n.GroupKind)} {
+			if sharing[name] == nil {
+				sharing[name] = make(map[schema.GroupKind]bool)
+			}
+			sharing[name][n.GroupKind] = true
+		}
+	}
+
+	labels := make(map[schema.GroupKind]string)
+	for _, n := range nodes {
+		labels[n.GroupKind] = kindName(n.GroupKind)
+		// A built-in kind is never written with its group, so two that IDs
+		// write alike, as in extensions and networking.k8s.io, stay alike.
+		if !builtInGroup(n.Group) && len(sharing[n.Kind]) > 1 {
+			labels[n.GroupKind] = n.Kind + "." + n.Group
+		}
+	}
+	return labels
+}
 
 // reasonList is the names of reasons as one text.
 func reasonList(reasons []Reason) string {

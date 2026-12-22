@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	log "github.com/sirupsen/logrus"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const (
@@ -13,9 +14,10 @@ const (
 
 var (
 	// mermaidEscaper uses Mermaid's entity syntax, because a label has no
-	// backslash escape for the quote that delimits it. A written "\n" breaks a
-	// line, a backtick starts Markdown, "$$" math, "%%{" a directive and
-	// ":fa-" an icon.
+	// backslash escape for the quote that delimits it. A backtick starts
+	// Markdown and "%%{" a directive. Mermaid looks for "$$" math and ":fa-"
+	// icons after it has decoded the entities, so those two are written as
+	// visible escapes. A written "\n" still breaks the line, which is harmless.
 	mermaidEscaper = strings.NewReplacer(
 		`"`, "#quot;",
 		"#", "#35;",
@@ -24,9 +26,9 @@ var (
 		"&", "#38;",
 		`\`, "#92;",
 		"`", "#96;",
-		"$", "#36;",
 		"%", "#37;",
-		":fa-", "#58;fa-",
+		"$$", "#92;x24#92;x24",
+		":fa-", "#92;x3afa-",
 	)
 )
 
@@ -50,8 +52,8 @@ func GenerateMermaid(g *Graph) string {
 	for i, n := range nodes {
 		ids[n.Ref] = fmt.Sprintf("n%d", i+1)
 	}
-	subgraphs := 0
-	writeMermaidGroup(&sb, groupNodes(g, nodes), "    ", ids, &subgraphs)
+	w := &mermaidWriter{sb: &sb, ids: ids, kinds: kindLabels(nodes)}
+	w.writeGroup(groupNodes(g, nodes), "    ")
 
 	for _, e := range g.Edges {
 		fmt.Fprintf(&sb, "    %s %s %s\n", ids[e.From], edgeStyles[classOf(e)].arrow, ids[e.To])
@@ -69,18 +71,29 @@ func GenerateMermaid(g *Graph) string {
 	return sb.String()
 }
 
-// writeMermaidGroup writes what group holds. Subgraphs are numbered g1, g2, ...
-// so that no text from a manifest becomes an identifier.
-func writeMermaidGroup(sb *strings.Builder, group *nodeGroup, indent string, ids map[Ref]string, subgraphs *int) {
+// mermaidWriter is what writing the nodes of one flowchart takes.
+type mermaidWriter struct {
+	sb    *strings.Builder
+	ids   map[Ref]string
+	kinds map[schema.GroupKind]string
+	// subgraphs numbers them g1, g2, ..., so that no text from a manifest
+	// becomes an identifier.
+	subgraphs int
+}
+
+// writeGroup writes what group holds. A subgraph states its direction, because
+// Mermaid draws one that no edge crosses top to bottom otherwise.
+func (w *mermaidWriter) writeGroup(group *nodeGroup, indent string) {
 	for _, inner := range group.children() {
-		*subgraphs++
-		fmt.Fprintf(sb, "%ssubgraph g%d[\"%s\"]\n", indent, *subgraphs, mermaidText(inner.title))
-		writeMermaidGroup(sb, inner, indent+"    ", ids, subgraphs)
-		fmt.Fprintf(sb, "%send\n", indent)
+		w.subgraphs++
+		fmt.Fprintf(w.sb, "%ssubgraph g%d[\"%s\"]\n", indent, w.subgraphs, mermaidText(inner.title))
+		fmt.Fprintf(w.sb, "%s    direction LR\n", indent)
+		w.writeGroup(inner, indent+"    ")
+		fmt.Fprintf(w.sb, "%send\n", indent)
 	}
 	for _, n := range group.nodes {
-		fmt.Fprintf(sb, "%s%s[\"%s<br/>%s\"]\n",
-			indent, ids[n.Ref], mermaidText(kindName(n.GroupKind)), mermaidText(n.Name))
+		fmt.Fprintf(w.sb, "%s%s[\"%s<br/>%s\"]\n",
+			indent, w.ids[n.Ref], mermaidText(w.kinds[n.GroupKind]), mermaidText(n.Name))
 	}
 }
 

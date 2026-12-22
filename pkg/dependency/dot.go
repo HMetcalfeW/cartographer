@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	log "github.com/sirupsen/logrus"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 var (
@@ -43,8 +44,8 @@ func GenerateDOT(g *Graph) string {
 	sb.WriteString("  edge [fontname=\"Helvetica\"];\n\n")
 
 	nodes := g.Connected()
-	clusters := 0
-	writeDOTGroup(&sb, groupNodes(g, nodes), "  ", &clusters)
+	w := &dotWriter{sb: &sb, kinds: kindLabels(nodes)}
+	w.writeGroup(groupNodes(g, nodes), "  ")
 	sb.WriteString("\n")
 
 	for _, e := range g.Edges {
@@ -63,28 +64,35 @@ func GenerateDOT(g *Graph) string {
 	return sb.String()
 }
 
-// writeDOTGroup writes what group holds. Clusters are numbered, so that no text
-// from a manifest becomes an identifier: every node identifier has a "/".
-func writeDOTGroup(sb *strings.Builder, group *nodeGroup, indent string, clusters *int) {
+// dotWriter is what writing the nodes of one graph takes.
+type dotWriter struct {
+	sb    *strings.Builder
+	kinds map[schema.GroupKind]string
+	// clusters numbers them, so that no text from a manifest becomes an
+	// identifier: every node identifier has a "/".
+	clusters int
+}
+
+func (w *dotWriter) writeGroup(group *nodeGroup, indent string) {
 	for _, inner := range group.children() {
-		*clusters++
-		fmt.Fprintf(sb, "%ssubgraph \"cluster_%d\" {\n", indent, *clusters)
-		fmt.Fprintf(sb, "%s  label=\"%s\";\n", indent, dotText(inner.title))
-		writeDOTGroup(sb, inner, indent+"  ", clusters)
-		fmt.Fprintf(sb, "%s}\n", indent)
+		w.clusters++
+		fmt.Fprintf(w.sb, "%ssubgraph \"cluster_%d\" {\n", indent, w.clusters)
+		fmt.Fprintf(w.sb, "%s  label=\"%s\";\n", indent, dotText(inner.title))
+		w.writeGroup(inner, indent+"  ")
+		fmt.Fprintf(w.sb, "%s}\n", indent)
 	}
 	for _, n := range group.nodes {
-		writeDOTNode(sb, n, indent)
+		w.writeNode(n, indent)
 	}
 }
 
-func writeDOTNode(sb *strings.Builder, n Node, indent string) {
+func (w *dotWriter) writeNode(n Node, indent string) {
 	look := `style="rounded,dashed"`
 	if n.Declared {
 		look = `fillcolor="` + categoryOf(n.Kind).color + `"`
 	}
-	fmt.Fprintf(sb, "%s%s [label=\"%s\\n%s\", tooltip=\"%s\", %s];\n",
-		indent, dotID(n.Ref), dotText(kindName(n.GroupKind)), dotText(n.Name), dotText(n.ID()), look)
+	fmt.Fprintf(w.sb, "%s%s [label=\"%s\\n%s\", tooltip=\"%s\", %s];\n",
+		indent, dotID(n.Ref), dotText(w.kinds[n.GroupKind]), dotText(n.Name), dotText(n.ID()), look)
 }
 
 func writeDOTEdge(sb *strings.Builder, e Edge) {

@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"html"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+	"github.com/HMetcalfeW/cartographer/pkg/parser"
 )
 
 // twoNamespacesYAML has a Deployment called "web" in each of two namespaces and
@@ -85,10 +87,12 @@ func TestGenerate_TwoNamespaces_ExactOutput(t *testing.T) {
 	t.Run("Mermaid", func(t *testing.T) {
 		assert.Equal(t, `flowchart LR
     subgraph g1["namespace one"]
+        direction LR
         n3["Deployment<br/>web"]
         n4["ServiceAccount<br/>web"]
     end
     subgraph g2["namespace two"]
+        direction LR
         n5["Deployment<br/>web"]
         n6["ServiceAccount<br/>web"]
     end
@@ -450,6 +454,65 @@ func TestGenerate_EscapedCharacters(t *testing.T) {
 		assert.Contains(t, text, "<title>ClusterRoleBinding/a\"#<b&#1;</title>")
 		assert.Contains(t, text, ">a\"#<b&#1;</text>")
 	})
+}
+
+// Two resources of one name must not look the same, so a custom kind is written
+// with its group when the drawing has its kind name from another one.
+func TestGenerate_KindsOfOneName(t *testing.T) {
+	const (
+		core      = "{apiVersion: v1, kind: Service, metadata: {name: web}}"
+		knative   = "{apiVersion: serving.knative.dev/v1, kind: Service, metadata: {name: web}}"
+		second    = "{apiVersion: serving.knative.dev/v1, kind: Service, metadata: {name: api}}"
+		other     = "{apiVersion: example.com/v1, kind: Service, metadata: {name: web}}"
+		oldStyle  = "{apiVersion: extensions/v1beta1, kind: Ingress, metadata: {name: old}}"
+		ingress   = "{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: new}}"
+		claim     = "{apiVersion: v1, kind: PersistentVolumeClaim, metadata: {name: data}}"
+		customPVC = "{apiVersion: example.com/v1, kind: PVC, metadata: {name: data}}"
+		longClaim = "{apiVersion: example.com/v1, kind: PersistentVolumeClaim, metadata: {name: data}}"
+	)
+	tests := []struct {
+		name    string
+		objects []string
+		// want is the first label line of each drawn node, sorted.
+		want []string
+	}{
+		{"a core and a custom kind", []string{core, knative}, []string{"Service", "Service.serving.knative.dev"}},
+		{"a custom kind alone", []string{knative}, []string{"Service"}},
+		{"two of one custom kind", []string{knative, second}, []string{"Service", "Service"}},
+		{"two custom groups", []string{knative, other}, []string{"Service.example.com", "Service.serving.knative.dev"}},
+		{"two groups that IDs write alike", []string{oldStyle, ingress}, []string{"Ingress", "Ingress"}},
+		{"a custom kind named like an abbreviation", []string{claim, customPVC}, []string{"PVC", "PVC.example.com"}},
+		{"a custom kind named like an abbreviated one", []string{claim, longClaim},
+			[]string{"PVC", "PersistentVolumeClaim.example.com"}},
+	}
+
+	dotKind := regexp.MustCompile(`\[label="([^"\\]*)\\n`)
+	mermaidKind := regexp.MustCompile(`\["([^"<]*)<br/>`)
+	firstLines := func(pattern *regexp.Regexp, output string) []string {
+		var lines []string
+		for _, match := range pattern.FindAllStringSubmatch(output, -1) {
+			lines = append(lines, match[1])
+		}
+		slices.Sort(lines)
+		return lines
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The roots of a neighbourhood are drawn without a link.
+			objs, err := parser.ParseYAML([]byte(strings.Join(tt.objects, "\n---\n")))
+			require.NoError(t, err)
+			g := build(objs...)
+			roots := make([]dependency.Ref, len(objs))
+			for i, obj := range objs {
+				roots[i] = dependency.RefOf(obj, "")
+			}
+			g = g.Neighborhood(roots, 0)
+
+			assert.Equal(t, tt.want, firstLines(dotKind, dependency.GenerateDOT(g)), "DOT")
+			assert.Equal(t, tt.want, firstLines(mermaidKind, dependency.GenerateMermaid(g)), "Mermaid")
+		})
+	}
 }
 
 // Cluster-scoped nodes have no namespace, so they do not make a graph span two.

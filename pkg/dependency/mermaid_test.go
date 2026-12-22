@@ -190,9 +190,10 @@ func TestGenerateMermaid_EscapesLabels(t *testing.T) {
 		{"newline", "a\nb", "a#92;nb"},
 		{"written newline", `a\nb`, "a#92;nb"},
 		{"markdown", "`**a**`", "#96;**a**#96;"},
-		{"math", "$$x$$", "#36;#36;x#36;#36;"},
+		{"math", "$$x$$", "#92;x24#92;x24x#92;x24#92;x24"},
+		{"a single dollar", "a$b", "a$b"},
 		{"directive", "%%{init}%%", "#37;#37;{init}#37;#37;"},
-		{"icon", "fa:fa-car", "fa#58;fa-car"},
+		{"icon", "fa:fa-ban", "fa#92;x3afa-ban"},
 		{"a plain colon", "system:node", "system:node"},
 	}
 
@@ -211,7 +212,9 @@ func TestGenerateMermaid_Grouped(t *testing.T) {
 
 	assert.Equal(t, `flowchart LR
     subgraph g1["namespace one"]
+        direction LR
         subgraph g2["shop"]
+            direction LR
             n1["ConfigMap<br/>cfg"]
             n2["Deployment<br/>web"]
             n4["Service<br/>web"]
@@ -219,7 +222,9 @@ func TestGenerateMermaid_Grouped(t *testing.T) {
         n3["Release<br/>shop"]
     end
     subgraph g3["namespace two"]
+        direction LR
         subgraph g4["blog"]
+            direction LR
             n5["Deployment<br/>web"]
         end
         n6["ServiceAccount<br/>web"]
