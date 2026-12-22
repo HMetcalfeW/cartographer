@@ -558,6 +558,18 @@ func TestAnalyzeCommand_HelmTemplateInput(t *testing.T) {
 		"--cluster=false", "--all-namespaces=false")
 }
 
+// Text on stdout ends with a newline that a file does not get.
+func TestAnalyzeCommand_OutputFileNewline(t *testing.T) {
+	for _, format := range []string{"dot", "mermaid", "json"} {
+		t.Run(format, func(t *testing.T) {
+			stdout := analyze(t, multiResourceYAML, format, false)
+			file := analyze(t, multiResourceYAML, format, true)
+
+			assert.Equal(t, string(file)+"\n", string(stdout))
+		})
+	}
+}
+
 // TestAnalyzeCommand_ProcessStdin runs the built command as a subprocess, so
 // that stdin is a real file descriptor.
 func TestAnalyzeCommand_ProcessStdin(t *testing.T) {
