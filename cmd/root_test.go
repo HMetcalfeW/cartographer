@@ -34,10 +34,10 @@ func TestMain_Success(t *testing.T) {
 		args       []string
 		wantStdout []string
 	}{
-		{name: "a valid manifest", args: []string{"analyze", "--input", manifest}, wantStdout: []string{"digraph"}},
+		{name: "a valid manifest", args: []string{"analyze", manifest}, wantStdout: []string{"digraph"}},
 		{name: "version", args: []string{"version"}, wantStdout: []string{"cartographer dev", "commit:", "built:"}},
 		{name: "no command prints help", wantStdout: []string{"Usage:", "Examples:"}},
-		{name: "help flag", args: []string{"analyze", "--help"}, wantStdout: []string{"Examples:", "--input"}},
+		{name: "help flag", args: []string{"analyze", "--help"}, wantStdout: []string{"Examples:", "[PATH | -]", "--exclude"}},
 		{name: "quiet and verbose help", args: []string{"--help", "-q", "-v"}, wantStdout: []string{"Usage:"}},
 	}
 
@@ -68,15 +68,15 @@ func TestMain_UsageErrors(t *testing.T) {
 		{name: "unknown root flag", args: []string{"--bogus"}, message: "unknown flag: --bogus", hint: rootHint},
 		{name: "removed log level flag", args: []string{"analyze", "--log-level", "debug"}, message: "unknown flag: --log-level", hint: usageHint},
 		{name: "unknown command", args: []string{"nope"}, message: `unknown command "nope" for "cartographer"`, hint: rootHint},
-		{name: "flag without its value", args: []string{"analyze", "--input"}, message: "flag needs an argument: --input", hint: usageHint},
-		{name: "quiet and verbose", args: []string{"analyze", "-q", "-v", "--input", manifest}, message: "--quiet and --verbose cannot be used together", hint: usageHint},
+		{name: "misspelled command keeps its suggestion lines", args: []string{"analyz"}, message: "unknown command \"analyz\" for \"cartographer\"\n\nDid you mean this?\n\tanalyze\n", hint: rootHint},
+		{name: "control characters in a flag", args: []string{"analyze", "--a\x1b[2J"}, message: `unknown flag: --a\x1b[2J`, hint: usageHint},
+		{name: "flag without its value", args: []string{"analyze", "--exclude"}, message: "flag needs an argument: --exclude", hint: usageHint},
+		{name: "quiet and verbose", args: []string{"analyze", "-q", "-v", manifest}, message: "--quiet and --verbose cannot be used together", hint: usageHint},
 		{name: "quiet and verbose before the command", args: []string{"--quiet", "--verbose", "version"}, message: "--quiet and --verbose cannot be used together", hint: "Run 'cartographer version --help' for usage.\n"},
-		{name: "no input source", args: []string{"analyze"}, message: "no input source provided; specify --input or --cluster", hint: usageHint},
-		{name: "two input sources", args: []string{"analyze", "--input", manifest, "--cluster"}, message: "--input and --cluster are mutually exclusive", hint: usageHint},
-		{name: "all namespaces of a file", args: []string{"analyze", "--input", manifest, "--cluster=false", "-A"}, message: "--all-namespaces can only be used with --cluster", hint: usageHint},
-		{name: "unknown format", args: []string{"analyze", "--input", manifest, "--output-format", "gif"}, message: "unknown output format: gif", hint: usageHint},
-		{name: "image on stdout", args: []string{"analyze", "--input", manifest, "--output-format", "png"}, message: "--output-file is required for png format (binary data cannot be printed to stdout)", hint: usageHint},
-		{name: "svg to an empty output file", args: []string{"analyze", "--input", manifest, "--output-format", "svg", "--output-file", ""}, message: "--output-file is required for svg format (binary data cannot be printed to stdout)", hint: usageHint},
+		{name: "all namespaces of a file", args: []string{"analyze", manifest, "--cluster=false", "-A"}, message: "--all-namespaces can only be used with --cluster", hint: usageHint},
+		{name: "unknown format", args: []string{"analyze", manifest, "--output-format", "gif"}, message: "unknown output format: gif", hint: usageHint},
+		{name: "image on stdout", args: []string{"analyze", manifest, "--output-format", "png"}, message: "--output-file is required for png format (binary data cannot be printed to stdout)", hint: usageHint},
+		{name: "svg to an empty output file", args: []string{"analyze", manifest, "--output-format", "svg", "--output-file", ""}, message: "--output-file is required for svg format (binary data cannot be printed to stdout)", hint: usageHint},
 	}
 
 	for _, tt := range tests {
@@ -100,9 +100,9 @@ func TestMain_RuntimeErrors(t *testing.T) {
 		want string
 		also string
 	}{
-		{name: "missing input file", args: []string{"analyze", "--input", missing}, want: "failed to read input file"},
-		{name: "missing config file", args: []string{"analyze", "--config", missing, "--input", missing}, want: "config file"},
-		{name: "invalid manifest", args: []string{"analyze", "--input", writeTestInput(t, brokenSecondDocYAML), "--output-format", "json"}, want: "failed to parse YAML content", also: "document 2"},
+		{name: "missing input file", args: []string{"analyze", missing}, want: "failed to read input file"},
+		{name: "missing config file", args: []string{"analyze", "--config", missing, missing}, want: "config file"},
+		{name: "invalid manifest", args: []string{"analyze", writeTestInput(t, brokenSecondDocYAML), "--output-format", "json"}, want: "failed to parse YAML content", also: "document 2"},
 	}
 
 	for _, tt := range tests {
@@ -116,6 +116,53 @@ func TestMain_RuntimeErrors(t *testing.T) {
 			assert.Equal(t, 1, strings.Count(stderr, tt.want))
 			assert.Contains(t, stderr, tt.also)
 			assert.NotContains(t, stderr, "for usage")
+		})
+	}
+}
+
+// The path of a broken file is from outside, so it cannot control the terminal.
+func TestMain_ErrorEscapesPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a\x1b[2J\rb")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	writeFile(t, filepath.Join(dir, "broken.yaml"), brokenSecondDocYAML)
+
+	code, stdout, stderr := run(t, "", "analyze", dir)
+
+	assert.Equal(t, 2, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, `a\x1b[2J\rb/broken.yaml: document 2: `)
+	assert.NotContains(t, stderr, "\x1b")
+	assert.NotContains(t, stderr, "\r")
+}
+
+// A GraphViz that is missing or fails is reported on the lines it was written on.
+func TestMain_ErrorKeepsGraphVizLines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in for dot is a shell script")
+	}
+	failing := t.TempDir()
+	script := "#!/bin/sh\nprintf 'first\\n\\tsecond \\033[2J\\n' >&2\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(failing, "dot"), []byte(script), 0o700))
+
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "missing", path: t.TempDir(), want: "\n\nInstall GraphViz:\n  macOS:   brew install graphviz\n"},
+		{name: "fails", path: failing, want: "exit status 1\nstderr: first\n\tsecond \\x1b[2J\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PATH", tt.path)
+
+			code, _, stderr := run(t, multiResourceYAML, "analyze",
+				"--output-format", "svg", "--output-file", filepath.Join(t.TempDir(), "graph.svg"))
+
+			assert.Equal(t, 2, code)
+			assert.Contains(t, stderr, tt.want)
+			assert.NotContains(t, stderr, "\x1b")
 		})
 	}
 }
@@ -189,7 +236,7 @@ func TestMain_Logging(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, stdout, stderr := run(t, "", append([]string{"analyze", "--input", lone}, tt.flags...)...)
+			code, stdout, stderr := run(t, "", append([]string{"analyze", lone}, tt.flags...)...)
 
 			require.Equal(t, 0, code)
 			assert.Contains(t, stdout, "digraph")
@@ -218,20 +265,20 @@ func TestMain_RestoresLogger(t *testing.T) {
 func TestMain_CallsShareNothing(t *testing.T) {
 	manifest := writeTestInput(t, multiResourceYAML)
 	noServices := writeTestInput(t, "exclude:\n  kinds: [Service]\n")
-	plain := []string{"analyze", "--input", manifest}
+	plain := []string{"analyze", manifest}
 
 	tests := []struct {
 		name  string
 		first []string
 	}{
-		{name: "format", first: []string{"analyze", "--input", manifest, "--output-format", "json"}},
-		{name: "output file", first: []string{"analyze", "--input", manifest, "--output-file", tempOutputPath(t, "shared-*.dot")}},
-		{name: "config", first: []string{"analyze", "--input", manifest, "--config", noServices}},
-		{name: "namespace", first: []string{"analyze", "--input", manifest, "--namespace", "prod"}},
-		{name: "verbose", first: []string{"analyze", "--input", manifest, "--verbose"}},
-		{name: "quiet", first: []string{"analyze", "--input", manifest, "--quiet"}},
+		{name: "format", first: []string{"analyze", manifest, "--output-format", "json"}},
+		{name: "output file", first: []string{"analyze", manifest, "--output-file", tempOutputPath(t, "shared-*.dot")}},
+		{name: "config", first: []string{"analyze", manifest, "--config", noServices}},
+		{name: "namespace", first: []string{"analyze", manifest, "--namespace", "prod"}},
+		{name: "verbose", first: []string{"analyze", manifest, "--verbose"}},
+		{name: "quiet", first: []string{"analyze", manifest, "--quiet"}},
 		{name: "cluster", first: []string{"analyze", "--cluster", "--config", filepath.Join(t.TempDir(), "absent")}},
-		{name: "all namespaces", first: []string{"analyze", "--input", manifest, "-A"}},
+		{name: "all namespaces", first: []string{"analyze", manifest, "-A"}},
 		{name: "help", first: []string{"analyze", "--help"}},
 	}
 
@@ -262,7 +309,7 @@ func TestMain_CallsShareNothing(t *testing.T) {
 }
 
 func TestMain_EnvironmentIsNotBound(t *testing.T) {
-	args := []string{"analyze", "--input", writeTestInput(t, multiResourceYAML)}
+	args := []string{"analyze", writeTestInput(t, multiResourceYAML)}
 	wantCode, wantStdout, wantStderr := run(t, "", args...)
 	require.Equal(t, 0, wantCode)
 
@@ -310,7 +357,7 @@ func TestMain_ConfigFile(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o600))
 
-			code, stdout, stderr := run(t, "", "analyze", "--config", path, "--input", writeTestInput(t, multiResourceYAML))
+			code, stdout, stderr := run(t, "", "analyze", "--config", path, writeTestInput(t, multiResourceYAML))
 
 			require.Equal(t, 0, code, stderr)
 			for _, name := range []string{"Deployment/web", "Secret/db-creds", "Service/web-svc"} {
@@ -345,7 +392,7 @@ func TestMain_ConfigFileIsStrict(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			path := writeTestInput(t, tt.content)
 
-			code, stdout, stderr := run(t, "", "analyze", "--config", path, "--input", writeTestInput(t, multiResourceYAML))
+			code, stdout, stderr := run(t, "", "analyze", "--config", path, writeTestInput(t, multiResourceYAML))
 
 			assert.Equal(t, 2, code)
 			assert.Empty(t, stdout)
@@ -358,7 +405,7 @@ func TestMain_ConfigFileIsStrict(t *testing.T) {
 func TestMain_MissingConfigFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent\nconfig.yaml")
 
-	code, _, stderr := run(t, "", "analyze", "--config", path, "--input", writeTestInput(t, multiResourceYAML))
+	code, _, stderr := run(t, "", "analyze", "--config", path, writeTestInput(t, multiResourceYAML))
 
 	assert.Equal(t, 2, code)
 	want := fmt.Sprintf("Error: config file %q: ", path)
@@ -394,7 +441,7 @@ func TestMain_ConfigLookup(t *testing.T) {
 			s := isolate(t)
 			writeFile(t, filepath.Join(s.work, configName), tt.local)
 			writeFile(t, filepath.Join(s.home, configName), tt.home)
-			args := []string{"analyze", "--input", manifest}
+			args := []string{"analyze", manifest}
 			if tt.flag != "" {
 				args = append(args, "--config", writeTestInput(t, tt.flag))
 			}
@@ -454,7 +501,7 @@ func TestMain_SignalWhileReading(t *testing.T) {
 			writeFile(t, output, "keep me")
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			t.Cleanup(cancel)
-			command := exec.CommandContext(ctx, binary, "analyze", "--input", "/dev/stdin", "--output-file", output)
+			command := exec.CommandContext(ctx, binary, "analyze", "-", "--output-file", output)
 			command.Dir = dir
 			command.Env = append(os.Environ(), "HOME="+dir, "KUBECONFIG="+filepath.Join(dir, "absent"))
 			stdin, err := command.StdinPipe()

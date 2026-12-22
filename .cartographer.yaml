@@ -6,7 +6,13 @@ cluster:
   context: ""      # kube context (default: current-context)
 
 exclude:
-  kinds:
-    - ReplicaSet   # auto-managed by Deployments
-    - Pod          # auto-managed by ReplicaSets, Jobs, etc.
-  names: []
+  # Without exclude.kinds, the ReplicaSets and Pods that have an owner reference
+  # are left out, because a controller created them; bare ones are drawn.
+  # Listing kinds replaces that default: every object of a listed kind is left
+  # out, owned or not, and [] leaves nothing out. --exclude replaces both keys.
+  # A kind may carry its group, as in Certificate.cert-manager.io.
+  # kinds:
+  #   - ReplicaSet
+  #   - Pod
+  # names:           # "name", "Kind/name" or "namespace/Kind/name", with globs
+  #   - ConfigMap/kube-root-ca.crt
