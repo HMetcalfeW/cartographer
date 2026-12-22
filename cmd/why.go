@@ -102,25 +102,31 @@ func writeDependents(w io.Writer, in *input, g *dependency.Graph, target depende
 	if err != nil {
 		return err
 	}
-	if dependedOn(g, targets) {
-		tree := dependency.GenerateTree(g, dependency.TreeOptions{Roots: targets, Invert: true, Bare: true})
-		return writeOutput(w, "", []byte(tree))
-	}
-
 	var sb strings.Builder
+	shown, all := dependedOn(g), dependedOn(in.fullGraph())
+	drawn := slices.ContainsFunc(targets, func(r dependency.Ref) bool { return shown[r] })
+	if drawn {
+		sb.WriteString(dependency.GenerateTree(g, dependency.TreeOptions{Roots: targets, Invert: true, Bare: true}))
+	}
 	for _, r := range targets {
-		fmt.Fprintf(&sb, "nothing in the input depends on %s\n", dependency.PrintableText(r.ID()))
+		switch id := dependency.PrintableText(r.ID()); {
+		case shown[r]:
+		case all[r]:
+			fmt.Fprintf(&sb, "only excluded resources depend on %s; --exclude '' shows them\n", id)
+		case !drawn:
+			fmt.Fprintf(&sb, "nothing in the input depends on %s\n", id)
+		}
 	}
 	return writeOutput(w, "", []byte(sb.String()))
 }
 
-// dependedOn reports whether anything depends on one of refs.
-func dependedOn(g *dependency.Graph, refs []dependency.Ref) bool {
-	wanted := make(map[dependency.Ref]bool, len(refs))
-	for _, r := range refs {
-		wanted[r] = true
+// dependedOn returns the nodes of g that something depends on.
+func dependedOn(g *dependency.Graph) map[dependency.Ref]bool {
+	refs := make(map[dependency.Ref]bool)
+	for _, e := range g.Edges {
+		refs[e.To] = true
 	}
-	return slices.ContainsFunc(g.Edges, func(e dependency.Edge) bool { return wanted[e.To] })
+	return refs
 }
 
 // writePath draws the shortest chain from source to target, and returns
@@ -141,9 +147,13 @@ func writePath(cmd *cobra.Command, in *input, g *dependency.Graph, target, sourc
 
 	path := g.Path(from, to)
 	if path == nil {
+		hidden := ""
+		if in.fullGraph().Path(from, to) != nil {
+			hidden = " except through excluded resources; --exclude '' shows it"
+		}
 		// The answer, not a warning, so --quiet keeps it.
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "no path from %s to %s\n",
-			dependency.PrintableText(from.ID()), dependency.PrintableText(to.ID()))
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "no path from %s to %s%s\n",
+			dependency.PrintableText(from.ID()), dependency.PrintableText(to.ID()), hidden)
 		return errFound
 	}
 	// All the nodes, so that names show a namespace as they do for the input.
