@@ -203,15 +203,21 @@ Cartographer detects dependencies across the following Kubernetes resource types
 | ServiceAccount | imagePullSecrets, Secrets (via secrets) |
 | Service | Pod/controller targets (via label selector) |
 | Ingress | Backend Services, TLS Secrets |
-| Ingress (`networking.k8s.io`) | Also the default backend Service and the IngressClass (via ingressClassName) |
+| Ingress (`networking.k8s.io`) | Also the default backend Service, the IngressClass (via ingressClassName) and resource backends (via backend.resource) |
 | Ingress (`extensions`) | Also the default backend Service (via spec.backend) |
+| IngressClass | Its parameters object (via parameters) |
+| Gateway (`gateway.networking.k8s.io`) | GatewayClass (via gatewayClassName), certificate Secrets (via listeners' certificateRefs), infrastructure parametersRef |
+| HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute | Parent Gateways, ListenerSets or mesh Services (via parentRefs), backend Services (via backendRefs) |
+| ListenerSet | Parent Gateway (via parentRef), certificate Secrets (via listeners' certificateRefs) |
+| GatewayClass | Its parameters object (via parametersRef) |
 | ValidatingWebhookConfiguration, MutatingWebhookConfiguration | Webhook Services (via clientConfig.service) |
 | APIService | Backing Service (via spec.service) |
 | CustomResourceDefinition | Conversion webhook Service |
 | ValidatingAdmissionPolicyBinding, MutatingAdmissionPolicyBinding | ValidatingAdmissionPolicy or MutatingAdmissionPolicy (via policyName) |
 | NetworkPolicy | Pod/controller targets (via podSelector with matchLabels + matchExpressions) |
 | PodDisruptionBudget | Pod/controller targets (via selector with matchLabels + matchExpressions) |
-| HorizontalPodAutoscaler | Scale target (via scaleTargetRef) |
+| HorizontalPodAutoscaler | Scale target (via scaleTargetRef), the object of an Object metric (via describedObject) |
+| VerticalPodAutoscaler | Target (via targetRef) |
 | RoleBinding, ClusterRoleBinding | Role/ClusterRole (via roleRef), ServiceAccounts (via subjects) |
 | Any resource | Owner references (ownerRef) |
 
