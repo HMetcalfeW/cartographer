@@ -104,7 +104,7 @@ func newTreeWalk(g *Graph, invert bool) *treeWalk {
 	}
 	for _, n := range g.Nodes {
 		w.declared[n.Ref] = n.Declared
-		w.names[n.Ref] = printableText(w.names[n.Ref])
+		w.names[n.Ref] = PrintableText(w.names[n.Ref])
 	}
 	for _, e := range g.Edges {
 		from, to := e.From, e.To
@@ -246,7 +246,7 @@ func (w *treeWalk) countHidden(nodes, linked []Node) int {
 func treeReasons(reasons []Reason) string {
 	names := make([]string, len(reasons))
 	for i, r := range reasons {
-		names[i] = printableText(r.Name)
+		names[i] = PrintableText(r.Name)
 		if r.Optional {
 			names[i] += "?"
 		}
@@ -270,11 +270,11 @@ func writeTreeHeader(sb *strings.Builder, g *Graph, title string) {
 
 	var lead []string
 	if title != "" {
-		lead = append(lead, printableText(title))
+		lead = append(lead, PrintableText(title))
 	}
 	switch {
 	case len(namespaces) == 1:
-		lead = append(lead, "(namespace "+printableText(namespace)+")")
+		lead = append(lead, "(namespace "+PrintableText(namespace)+")")
 	case len(namespaces) > 1:
 		lead = append(lead, fmt.Sprintf("(%d namespaces)", len(namespaces)))
 	}
@@ -289,27 +289,6 @@ func countOf(n int, noun string) string {
 		noun += "s"
 	}
 	return strconv.Itoa(n) + " " + noun
-}
-
-// printableText writes every rune that strconv.IsPrint rejects, and every byte
-// that is not UTF-8, as its Go escape, so that a manifest cannot send control
-// sequences to the terminal.
-func printableText(s string) string {
-	var sb strings.Builder
-	for len(s) > 0 {
-		r, size := utf8.DecodeRuneInString(s)
-		switch {
-		case r == utf8.RuneError && size == 1:
-			fmt.Fprintf(&sb, `\x%02x`, s[0])
-		case strconv.IsPrint(r):
-			sb.WriteString(s[:size])
-		default:
-			quoted := strconv.QuoteRune(r)
-			sb.WriteString(quoted[1 : len(quoted)-1])
-		}
-		s = s[size:]
-	}
-	return sb.String()
 }
 
 // startTreeSection puts a blank line between a section and the one before it.
