@@ -65,10 +65,17 @@ type diffSides[T any] struct {
 	Removed []T `json:"removed"`
 }
 
+// diffLink is a JSONEdge without optional, which Compare does not look at.
+type diffLink struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Reason string `json:"reason"`
+}
+
 type diffDocument struct {
 	SchemaVersion int                 `json:"schemaVersion"`
 	Resources     diffSides[string]   `json:"resources"`
-	Links         diffSides[JSONEdge] `json:"links"`
+	Links         diffSides[diffLink] `json:"links"`
 }
 
 // linkID is what makes a link the same in two graphs.
@@ -210,9 +217,9 @@ func (d Diff) JSON() string {
 	data, _ := json.MarshalIndent(diffDocument{
 		SchemaVersion: diffSchemaVersion,
 		Resources:     diffSides[string]{Added: refIDs(d.AddedNodes), Removed: refIDs(d.RemovedNodes)},
-		Links:         diffSides[JSONEdge]{Added: jsonLinks(d.AddedLinks), Removed: jsonLinks(d.RemovedLinks)},
+		Links:         diffSides[diffLink]{Added: jsonLinks(d.AddedLinks), Removed: jsonLinks(d.RemovedLinks)},
 	}, "", "  ")
-	return string(data)
+	return PrintableJSON(string(data))
 }
 
 func refIDs(refs []Ref) []string {
@@ -223,12 +230,12 @@ func refIDs(refs []Ref) []string {
 	return ids
 }
 
-func jsonLinks(links []Link) []JSONEdge {
-	edges := make([]JSONEdge, len(links))
+func jsonLinks(links []Link) []diffLink {
+	out := make([]diffLink, len(links))
 	for i, l := range links {
-		edges[i] = JSONEdge{From: l.From.ID(), To: l.To.ID(), Reason: l.Reason}
+		out[i] = diffLink{From: l.From.ID(), To: l.To.ID(), Reason: l.Reason}
 	}
-	return edges
+	return out
 }
 
 // Markdown writes a pull request comment: the counts, a table of the first
@@ -304,7 +311,7 @@ func diffDiagram(added, removed []Link) string {
 		if i >= len(added) {
 			arrow = diffMermaidDotArrow
 		}
-		// Quoted, unlike in GenerateMermaid, so that a "|" cannot end the label.
+		// Quoted so that a "|" cannot end the label.
 		fmt.Fprintf(&sb, "    %s %s |\"%s\"| %s\n",
 			ids[l.From.ID()], arrow, mermaidText(l.Reason), ids[l.To.ID()])
 	}

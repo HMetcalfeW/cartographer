@@ -113,18 +113,19 @@ func TestGenerate_TwoNamespaces_ExactOutput(t *testing.T) {
 
 	t.Run("JSON", func(t *testing.T) {
 		assert.JSONEq(t, `{
+  "schemaVersion": 1,
   "nodes": [
-    {"id": "ClusterRole/view", "group": "rbac", "apiGroup": "rbac.authorization.k8s.io", "namespace": "", "declared": false},
-    {"id": "ClusterRoleBinding/read", "group": "rbac", "apiGroup": "rbac.authorization.k8s.io", "namespace": "", "declared": true},
-    {"id": "one/Deployment/web", "group": "workloads", "apiGroup": "apps", "namespace": "one", "declared": true},
-    {"id": "one/ServiceAccount/web", "group": "rbac", "apiGroup": "", "namespace": "one", "declared": false},
-    {"id": "two/Deployment/web", "group": "workloads", "apiGroup": "apps", "namespace": "two", "declared": true},
-    {"id": "two/ServiceAccount/web", "group": "rbac", "apiGroup": "", "namespace": "two", "declared": false}
+    {"id": "ClusterRole/view", "kind": "ClusterRole", "name": "view", "category": "rbac", "apiGroup": "rbac.authorization.k8s.io", "namespace": "", "declared": false},
+    {"id": "ClusterRoleBinding/read", "kind": "ClusterRoleBinding", "name": "read", "category": "rbac", "apiGroup": "rbac.authorization.k8s.io", "namespace": "", "declared": true},
+    {"id": "one/Deployment/web", "kind": "Deployment", "name": "web", "category": "workloads", "apiGroup": "apps", "namespace": "one", "declared": true},
+    {"id": "one/ServiceAccount/web", "kind": "ServiceAccount", "name": "web", "category": "rbac", "apiGroup": "", "namespace": "one", "declared": false},
+    {"id": "two/Deployment/web", "kind": "Deployment", "name": "web", "category": "workloads", "apiGroup": "apps", "namespace": "two", "declared": true},
+    {"id": "two/ServiceAccount/web", "kind": "ServiceAccount", "name": "web", "category": "rbac", "apiGroup": "", "namespace": "two", "declared": false}
   ],
   "edges": [
-    {"from": "ClusterRoleBinding/read", "to": "ClusterRole/view", "reason": "roleRef"},
-    {"from": "one/Deployment/web", "to": "one/ServiceAccount/web", "reason": "serviceAccount"},
-    {"from": "two/Deployment/web", "to": "two/ServiceAccount/web", "reason": "serviceAccount"}
+    {"from": "ClusterRoleBinding/read", "to": "ClusterRole/view", "reason": "roleRef", "optional": false},
+    {"from": "one/Deployment/web", "to": "one/ServiceAccount/web", "reason": "serviceAccount", "optional": false},
+    {"from": "two/Deployment/web", "to": "two/ServiceAccount/web", "reason": "serviceAccount", "optional": false}
   ]
 }`, dependency.GenerateJSON(g))
 	})

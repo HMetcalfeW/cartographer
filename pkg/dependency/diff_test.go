@@ -439,16 +439,19 @@ func TestDiff_HostileNames(t *testing.T) {
 	})
 
 	t.Run("JSON keeps the raw text", func(t *testing.T) {
+		type link struct{ From, To, Reason string }
 		var doc struct {
 			Resources struct{ Added []string }
-			Links     struct{ Added []dependency.JSONEdge }
+			Links     struct{ Added []link }
 		}
 		require.NoError(t, json.Unmarshal([]byte(d.JSON()), &doc))
 
 		assert.Equal(t, []string{from.ID(), to.ID()}, doc.Resources.Added)
-		assert.Equal(t, []dependency.JSONEdge{{From: from.ID(), To: to.ID(), Reason: d.AddedLinks[0].Reason}},
+		assert.Equal(t, []link{{From: from.ID(), To: to.ID(), Reason: d.AddedLinks[0].Reason}},
 			doc.Links.Added)
 		assert.NotContains(t, d.JSON(), "\x1b")
+		assert.NotContains(t, d.JSON(), "\u202e")
+		assert.Contains(t, d.JSON(), `\u202e`)
 	})
 
 	const (

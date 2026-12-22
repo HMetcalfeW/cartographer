@@ -231,7 +231,7 @@ func render(ctx context.Context, g *dependency.Graph, format, title string) ([]b
 	case graphMermaid:
 		return []byte(dependency.GenerateMermaid(g)), nil
 	case graphJSON:
-		return []byte(dependency.GenerateJSON(g) + "\n"), nil
+		return []byte(dependency.GenerateJSON(g)), nil
 	}
 	data, err := dependency.RenderImage(ctx, g, format)
 	if err != nil {
