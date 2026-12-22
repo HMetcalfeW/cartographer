@@ -478,9 +478,9 @@ func TestDiff_HostileNames(t *testing.T) {
 
 		assert.Equal(t, []string{
 			"flowchart LR",
-			`    n1["` + printedFrom + `"]`,
-			`    n2["shop/Secret/b|c` + "`" + `d<img src=x>&amp; @octocat [l](http://e.example) #quot;q#quot;\r\n"]`,
-			`    n1 --> |"r\n\x1b|` + "`" + `#quot;<b>@team"| n2`,
+			`    n1["shop/ConfigMap/a#92;n- resource x#92;x1b[2J#92;u202e"]`,
+			`    n2["shop/Secret/b|c#96;d#lt;img src=x#gt;#38;amp; @octocat [l](http://e.example) #quot;q#quot;#92;r#92;n"]`,
+			`    n1 --> |"r#92;n#92;x1b|#96;#quot;#lt;b#gt;@team"| n2`,
 		}, mermaidLines(t, out))
 		assert.NotContains(t, out, "\x1b")
 		assert.NotContains(t, out, "\u202e")
@@ -516,5 +516,278 @@ spec: {serviceAccountName: missing}
 			"1 resource and 1 link changed",
 		), d.Text())
 		assert.NotContains(t, d.Markdown(), "| + resource | `default/ServiceAccount/missing`")
+	})
+}
+
+// TestDiff_DiagramLabels gives names that Mermaid would read as a directive,
+// Markdown, HTML or an entity.
+func TestDiff_DiagramLabels(t *testing.T) {
+	tests := []struct{ name, namespace, label string }{
+		{
+			name:      "directive",
+			namespace: "%%{init: {'theme':'forest'}}%%x",
+			label:     "#37;#37;{init: {'theme':'forest'}}#37;#37;x",
+		},
+		{name: "leading backtick", namespace: "`**x", label: "#96;**x"},
+		{name: "open directive", namespace: "%%{a: ", label: "#37;#37;{a: "},
+		{name: "HTML", namespace: `<a href=//e.example>x</a>`, label: "#lt;a href=//e.example#gt;x#lt;/a#gt;"},
+		{name: "written entity", namespace: "#quot;", label: "#35;quot;"},
+		{name: "math, backslash and icon", namespace: `$$x$$\n:fa-car`, label: "#92;x24#92;x24x#92;x24#92;x24#92;n#92;x3afa-car"},
+		{name: "prefixed icon and one dollar", namespace: "fa:fa-ban$", label: "fa#92;x3afa-ban$"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			from := dependency.Ref{Namespace: tt.namespace, Name: "a"}
+			from.Kind = "ConfigMap"
+			d := dependency.Diff{AddedLinks: []dependency.Link{
+				{From: from, To: shopRef("Secret", "s"), Reason: tt.namespace},
+			}}
+
+			block := mermaidLines(t, d.Markdown())
+
+			require.Len(t, block, 4)
+			assert.Equal(t, `    n1["`+tt.label+`/ConfigMap/a"]`, block[1])
+			assert.Equal(t, `    n1 --> |"`+tt.label+`"| n2`, block[3])
+		})
+	}
+
+	t.Run("two names cannot make one directive", func(t *testing.T) {
+		d := dependency.Diff{AddedLinks: []dependency.Link{
+			{From: shopRef("ConfigMap", "a%%{a: "), To: shopRef("Secret", "}%%b"), Reason: "env"},
+		}}
+
+		assert.Equal(t, []string{
+			"flowchart LR",
+			`    n1["shop/ConfigMap/a#37;#37;{a: "]`,
+			`    n2["shop/Secret/}#37;#37;b"]`,
+			`    n1 --> |"env"| n2`,
+		}, mermaidLines(t, d.Markdown()))
+	})
+
+	t.Run("GenerateMermaid escapes a name once", func(t *testing.T) {
+		from := shopRef("ConfigMap", `%#"`)
+		to := shopRef("Secret", "s")
+		g := &dependency.Graph{
+			Nodes: declaredNodes(from, to),
+			Edges: []dependency.Edge{edge(from, to, "env")},
+		}
+
+		assert.Contains(t, dependency.GenerateMermaid(g), `n1["ConfigMap/#37;#35;#quot;"]`)
+	})
+}
+
+// TestDiff_DiagramNodesByID has two resources that are printed the same.
+func TestDiff_DiagramNodesByID(t *testing.T) {
+	from := shopRef("Deployment", "api")
+	d := dependency.Diff{AddedLinks: []dependency.Link{
+		{From: from, To: shopRef("Secret", "a\nb"), Reason: "env"},
+		{From: from, To: shopRef("Secret", `a\nb`), Reason: "env"},
+	}}
+
+	assert.Equal(t, []string{
+		"flowchart LR",
+		`    n1["shop/Deployment/api"]`,
+		`    n2["shop/Secret/a#92;nb"]`,
+		`    n3["shop/Secret/a#92;nb"]`,
+		`    n1 --> |"env"| n2`,
+		`    n1 --> |"env"| n3`,
+	}, mermaidLines(t, d.Markdown()))
+}
+
+// section returns the part of markdown from start up to and including end.
+func section(t *testing.T, markdown, start, end string) string {
+	t.Helper()
+	i := strings.Index(markdown, start)
+	require.GreaterOrEqual(t, i, 0, "no %q", start)
+	j := strings.Index(markdown[i:], end)
+	require.GreaterOrEqual(t, j, 0, "no %q", end)
+	return markdown[i : i+j+len(end)]
+}
+
+func TestDiff_MarkdownTableBytes(t *testing.T) {
+	resource := func(length int) dependency.Ref { return shopRef("ConfigMap", strings.Repeat("x", length)) }
+	table := func(markdown string) string {
+		return section(t, markdown, "| Change |", "|\n\n") // up to the blank line
+	}
+	// One resource, then "and 1 more" so that the table ends at a blank line.
+	small := resource(1)
+	one := dependency.Diff{AddedNodes: []dependency.Ref{small}}.Markdown()
+	row := len(tableRows(one)[0]) + 1
+	header := strings.Index(one, "| + ") - strings.Index(one, "| Change |")
+
+	// The length of a second name that brings the table to exactly 30,000 bytes.
+	fits := 30_000 - header - row - row + 1
+
+	t.Run("at the limit", func(t *testing.T) {
+		out := dependency.Diff{AddedNodes: []dependency.Ref{small, resource(fits)}}.Markdown()
+
+		rows := tableRows(out)
+		require.Len(t, rows, 2)
+		assert.Equal(t, 30_000, header+len(rows[0])+1+len(rows[1])+1)
+		assert.NotContains(t, out, " more\n")
+	})
+
+	t.Run("one byte over, and no later row takes its place", func(t *testing.T) {
+		out := dependency.Diff{AddedNodes: []dependency.Ref{small, resource(fits + 1), small}}.Markdown()
+
+		assert.Len(t, tableRows(out), 1)
+		assert.Contains(t, out, "\nand 2 more\n")
+		assert.Less(t, len(table(out)), 30_000)
+	})
+
+	t.Run("the first row alone is too long", func(t *testing.T) {
+		out := dependency.Diff{AddedNodes: []dependency.Ref{resource(30_000)}}.Markdown()
+
+		assert.Empty(t, tableRows(out))
+		assert.Contains(t, out, "| --- |\n\nand 1 more\n")
+	})
+}
+
+func TestDiff_MarkdownDiagramBytes(t *testing.T) {
+	linkTo := func(length int) dependency.Diff {
+		return dependency.Diff{AddedLinks: []dependency.Link{
+			{From: shopRef("Deployment", "api"), To: shopRef("Secret", strings.Repeat("x", length)), Reason: "env"},
+		}}
+	}
+	const tooLarge = "The diagram is too large to show."
+	fits := 30_000 - len(section(t, linkTo(1).Markdown(), "<details>", "</details>\n")) + 1
+
+	t.Run("at the limit", func(t *testing.T) {
+		out := linkTo(fits).Markdown()
+
+		assert.Len(t, section(t, out, "<details>", "</details>\n"), 30_000)
+		assert.NotContains(t, out, tooLarge)
+	})
+
+	t.Run("one byte over", func(t *testing.T) {
+		out := linkTo(fits + 1).Markdown()
+
+		assert.True(t, strings.HasSuffix(out, "\n\n"+tooLarge+"\n"), "no line in place of the diagram")
+		assert.NotContains(t, out, "<details>")
+		assert.NotContains(t, out, "mermaid")
+	})
+}
+
+func TestDiff_MarkdownVeryLongNames(t *testing.T) {
+	long := strings.Repeat("<", 20_000)
+	d := dependency.Diff{AddedNodes: []dependency.Ref{shopRef("ConfigMap", "a"), shopRef("ConfigMap", long)}}
+	for i := range 50 {
+		d.RemovedLinks = append(d.RemovedLinks, dependency.Link{
+			From: shopRef("Deployment", long), To: shopRef("Secret", fmt.Sprintf("%s%d", long, i)), Reason: long,
+		})
+	}
+
+	out := d.Markdown()
+
+	assert.Less(t, len(out), 65_536)
+	assert.True(t, strings.HasPrefix(out, "<!-- cartographer-diff -->\n"+
+		"### Resources: 2 added, 0 removed · Links: 0 added, 50 removed\n"), "marker or counts missing")
+	assert.Len(t, tableRows(out), 2)
+	assert.Contains(t, out, "\nand 50 more\n")
+	assert.Contains(t, out, "\nThe diagram is too large to show.\n")
+}
+
+func TestCompare_ByID(t *testing.T) {
+	const (
+		ingress = `
+apiVersion: extensions/v1beta1
+kind: Ingress
+metadata: {name: web}
+spec:
+  rules:
+    - http:
+        paths:
+          - backend: {serviceName: web, servicePort: 80}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+`
+		movedIngress = `
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web}
+spec:
+  rules:
+    - http:
+        paths:
+          - backend:
+              service: {name: web, port: {number: 80}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+`
+		deployment = `
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+`
+	)
+	hpa := func(target string) string {
+		return `
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: web}
+spec:
+  scaleTargetRef: {` + target + `kind: Deployment, name: web}
+`
+	}
+	compare := func(t *testing.T, before, after string) dependency.Diff {
+		t.Helper()
+		b, a := buildYAML(t, before, dependency.Options{}), buildYAML(t, after, dependency.Options{})
+		require.NotEmpty(t, b.Edges, "no link before")
+		require.NotEmpty(t, a.Edges, "no link after")
+		return dependency.Compare(b, a)
+	}
+
+	t.Run("an Ingress moves between built-in groups", func(t *testing.T) {
+		assert.Equal(t, dependency.Diff{}, compare(t, ingress, movedIngress))
+	})
+
+	t.Run("a target without apiVersion becomes declared", func(t *testing.T) {
+		d := compare(t, hpa(""), hpa("")+deployment)
+
+		assert.Equal(t, lines("+ resource default/Deployment/web", "1 resource changed"), d.Text())
+	})
+
+	t.Run("a corrected apiVersion", func(t *testing.T) {
+		d := compare(t, hpa("apiVersion: extensions/v1beta1, "), hpa("apiVersion: apps/v1, "))
+
+		assert.Equal(t, dependency.Diff{}, d)
+	})
+
+	t.Run("groups outside Kubernetes are different resources", func(t *testing.T) {
+		certificate := func(group string) *dependency.Graph {
+			return buildYAML(t, "apiVersion: "+group+"/v1\nkind: Certificate\nmetadata: {name: web}\n",
+				dependency.Options{})
+		}
+
+		d := dependency.Compare(certificate("cert-manager.io"), certificate("example.com"))
+
+		assert.Equal(t, lines(
+			"+ resource default/Certificate.example.com/web",
+			"- resource default/Certificate.cert-manager.io/web",
+			"2 resources changed",
+		), d.Text())
+	})
+
+	t.Run("two Refs of one graph with one ID", func(t *testing.T) {
+		old, current := shopRef("Deployment", "a"), shopRef("Deployment", "a")
+		old.Group, current.Group = "extensions", "apps"
+		to := shopRef("Secret", "s")
+		g := &dependency.Graph{
+			Nodes: declaredNodes(old, current),
+			Edges: []dependency.Edge{edge(old, to, "env"), edge(current, to, "env")},
+		}
+
+		want := dependency.Diff{
+			AddedNodes: []dependency.Ref{current},
+			AddedLinks: []dependency.Link{{From: current, To: to, Reason: "env"}},
+		}
+		for range 20 {
+			require.Equal(t, want, dependency.Compare(nil, g))
+		}
 	})
 }

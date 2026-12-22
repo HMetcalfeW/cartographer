@@ -7,9 +7,28 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// mermaidEscaper uses Mermaid's entity syntax, because a label has no
-// backslash escape for the quote that delimits it.
-var mermaidEscaper = strings.NewReplacer(`"`, "#quot;")
+var (
+	// mermaidEscaper uses Mermaid's entity syntax, because a label has no
+	// backslash escape for the quote that delimits it. A written "\n" breaks a
+	// line, a backtick starts Markdown and "%%{" a directive. Mermaid looks for
+	// "$$" math and ":fa-" icons after it has decoded the entities, so those
+	// two are written as visible escapes.
+	mermaidEscaper = strings.NewReplacer(
+		`"`, "#quot;",
+		"#", "#35;",
+		"<", "#lt;",
+		">", "#gt;",
+		"&", "#38;",
+		`\`, "#92;",
+		"`", "#96;",
+		"%", "#37;",
+		"$$", "#92;x24#92;x24",
+		":fa-", "#92;x3afa-",
+	)
+)
+
+// mermaidText escapes s for a quoted label.
+func mermaidText(s string) string { return mermaidEscaper.Replace(printableText(s)) }
 
 // GenerateMermaid produces a Mermaid flowchart (left-to-right) with resources
 // color-coded by category via classDef directives. Only the nodes that Connected

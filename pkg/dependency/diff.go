@@ -12,10 +12,15 @@ import (
 
 const (
 	// diffMarker is how a sticky-comment action finds its own comment.
-	diffMarker            = "<!-- cartographer-diff -->"
-	diffSchemaVersion     = 1
-	diffMaxTableRows      = 20
-	diffMaxDiagramLinks   = 40
+	diffMarker          = "<!-- cartographer-diff -->"
+	diffSchemaVersion   = 1
+	diffMaxTableRows    = 20
+	diffMaxDiagramLinks = 40
+	// diffMaxSectionBytes bounds the table and the diagram each, because
+	// GitHub rejects a comment over 65,536 characters and nothing bounds the
+	// length of a name.
+	diffMaxSectionBytes   = 30_000
+	diffTableHeader       = "| Change | Resource | Depends on | Reason |\n| --- | --- | --- | --- |\n"
 	diffAdded             = "+"
 	diffRemoved           = "-"
 	diffMermaidSolidArrow = "-->"
@@ -66,8 +71,13 @@ type diffDocument struct {
 	Links         diffSides[JSONEdge] `json:"links"`
 }
 
+// linkID is what makes a link the same in two graphs.
+type linkID struct{ from, to, reason string }
+
 // Compare reports the declared resources and the links that only one of before
-// and after has. Either may be nil, which is the same as empty.
+// and after has. Either may be nil, which is the same as empty. They are matched
+// by ID and not by Ref: an ID is what is printed, and it leaves out built-in API
+// groups, so an object that moves between them is no change.
 func Compare(before, after *Graph) Diff {
 	oldNodes, newNodes := declaredRefs(before), declaredRefs(after)
 	oldLinks, newLinks := linkSet(before), linkSet(after)
@@ -87,38 +97,40 @@ func Compare(before, after *Graph) Diff {
 	return d
 }
 
-func declaredRefs(g *Graph) map[Ref]bool {
-	refs := make(map[Ref]bool)
+// declaredRefs maps the ID of each declared node to its Ref. Of two that share
+// an ID, the later in Nodes stands for both.
+func declaredRefs(g *Graph) map[string]Ref {
+	refs := make(map[string]Ref)
 	if g == nil {
 		return refs
 	}
 	for _, n := range g.Nodes {
 		if n.Declared {
-			refs[n.Ref] = true
+			refs[n.ID()] = n.Ref
 		}
 	}
 	return refs
 }
 
-func linkSet(g *Graph) map[Link]bool {
-	links := make(map[Link]bool)
+func linkSet(g *Graph) map[linkID]Link {
+	links := make(map[linkID]Link)
 	if g == nil {
 		return links
 	}
 	for _, e := range g.Edges {
 		for _, r := range e.Reasons {
-			links[Link{From: e.From, To: e.To, Reason: r.Name}] = true
+			links[linkID{e.From.ID(), e.To.ID(), r.Name}] = Link{From: e.From, To: e.To, Reason: r.Name}
 		}
 	}
 	return links
 }
 
-// onlyIn returns the keys of a that b lacks, sorted.
-func onlyIn[T comparable](a, b map[T]bool, compare func(T, T) int) []T {
-	var only []T
-	for k := range a {
-		if !b[k] {
-			only = append(only, k)
+// onlyIn returns the values of a whose keys b lacks, sorted.
+func onlyIn[K comparable, V any](a, b map[K]V, compare func(V, V) int) []V {
+	var only []V
+	for k, v := range a {
+		if _, ok := b[k]; !ok {
+			only = append(only, v)
 		}
 	}
 	slices.SortFunc(only, compare)
@@ -230,20 +242,27 @@ func (d Diff) Markdown() string {
 	}
 	fmt.Fprintf(&sb, "### Resources: %d added, %d removed · Links: %d added, %d removed\n\n",
 		len(d.AddedNodes), len(d.RemovedNodes), len(d.AddedLinks), len(d.RemovedLinks))
-	links := d.linkChanges()
-	writeDiffTable(&sb, append(d.resourceChanges(), links...))
-	writeDiffDiagram(&sb, links)
+	writeDiffTable(&sb, append(d.resourceChanges(), d.linkChanges()...))
+	writeDiffDiagram(&sb, d.AddedLinks, d.RemovedLinks)
 	return sb.String()
 }
 
 func writeDiffTable(sb *strings.Builder, changes []diffChange) {
-	sb.WriteString("| Change | Resource | Depends on | Reason |\n| --- | --- | --- | --- |\n")
+	var table strings.Builder
+	table.WriteString(diffTableHeader)
+	rows := 0
 	for _, c := range changes[:min(len(changes), diffMaxTableRows)] {
-		fmt.Fprintf(sb, "| %s %s | %s | %s | %s |\n",
+		row := fmt.Sprintf("| %s %s | %s | %s | %s |\n",
 			c.sign, c.noun(), diffCell(c.from), diffCell(c.to), diffCell(c.reason))
+		if table.Len()+len(row) > diffMaxSectionBytes {
+			break
+		}
+		table.WriteString(row)
+		rows++
 	}
+	sb.WriteString(table.String())
 	// The blank line keeps GitHub from reading this as one more row.
-	if more := len(changes) - diffMaxTableRows; more > 0 {
+	if more := len(changes) - rows; more > 0 {
 		fmt.Fprintf(sb, "\nand %d more\n", more)
 	}
 }
@@ -255,34 +274,50 @@ func diffCell(s string) string {
 	return "`" + diffCellEscaper.Replace(s) + "`"
 }
 
-// writeDiffDiagram draws added links solid and removed ones dotted.
-func writeDiffDiagram(sb *strings.Builder, links []diffChange) {
-	if len(links) == 0 {
+func writeDiffDiagram(sb *strings.Builder, added, removed []Link) {
+	if len(added)+len(removed) == 0 {
 		return
 	}
-	title := "Diagram of the changed links"
-	if len(links) > diffMaxDiagramLinks {
-		title = fmt.Sprintf("Diagram of the first %d of %d changed links", diffMaxDiagramLinks, len(links))
-		links = links[:diffMaxDiagramLinks]
+	diagram := diffDiagram(added, removed)
+	if len(diagram) > diffMaxSectionBytes {
+		diagram = "The diagram is too large to show.\n"
 	}
-	fmt.Fprintf(sb, "\n<details>\n<summary>%s</summary>\n\n```mermaid\nflowchart LR\n", title)
-	ids := writeDiffDiagramNodes(sb, links)
-	for _, l := range links {
+	sb.WriteString("\n" + diagram)
+}
+
+// diffDiagram draws added links solid and removed ones dotted, in a collapsed
+// block.
+func diffDiagram(added, removed []Link) string {
+	title := "Diagram of the changed links"
+	if total := len(added) + len(removed); total > diffMaxDiagramLinks {
+		title = fmt.Sprintf("Diagram of the first %d of %d changed links", diffMaxDiagramLinks, total)
+	}
+	added = added[:min(len(added), diffMaxDiagramLinks)]
+	removed = removed[:min(len(removed), diffMaxDiagramLinks-len(added))]
+	links := slices.Concat(added, removed)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "<details>\n<summary>%s</summary>\n\n```mermaid\nflowchart LR\n", title)
+	ids := writeDiffDiagramNodes(&sb, links)
+	for i, l := range links {
 		arrow := diffMermaidSolidArrow
-		if l.sign == diffRemoved {
+		if i >= len(added) {
 			arrow = diffMermaidDotArrow
 		}
 		// Quoted, unlike in GenerateMermaid, so that a "|" cannot end the label.
-		fmt.Fprintf(sb, "    %s %s |\"%s\"| %s\n", ids[l.from], arrow, mermaidEscaper.Replace(l.reason), ids[l.to])
+		fmt.Fprintf(&sb, "    %s %s |\"%s\"| %s\n",
+			ids[l.From.ID()], arrow, mermaidText(l.Reason), ids[l.To.ID()])
 	}
 	sb.WriteString("```\n\n</details>\n")
+	return sb.String()
 }
 
-// writeDiffDiagramNodes declares the ends of links and returns their Mermaid IDs.
-func writeDiffDiagramNodes(sb *strings.Builder, links []diffChange) map[string]string {
+// writeDiffDiagramNodes declares the ends of links and returns their Mermaid
+// IDs, keyed by ID and not by label: two names can be printed the same.
+func writeDiffDiagramNodes(sb *strings.Builder, links []Link) map[string]string {
 	names := make([]string, 0, 2*len(links))
 	for _, l := range links {
-		names = append(names, l.from, l.to)
+		names = append(names, l.From.ID(), l.To.ID())
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
@@ -290,7 +325,7 @@ func writeDiffDiagramNodes(sb *strings.Builder, links []diffChange) map[string]s
 	ids := make(map[string]string, len(names))
 	for i, name := range names {
 		ids[name] = fmt.Sprintf("n%d", i+1)
-		fmt.Fprintf(sb, "    %s[\"%s\"]\n", ids[name], mermaidEscaper.Replace(name))
+		fmt.Fprintf(sb, "    %s[\"%s\"]\n", ids[name], mermaidText(name))
 	}
 	return ids
 }
