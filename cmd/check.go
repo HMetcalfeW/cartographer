@@ -24,6 +24,7 @@ type checkOptions struct {
 	input                 inputOptions
 	assumeExists          []string
 	baseline, format, out string
+	images                bool
 }
 
 func newCheckCmd(global *globalOptions) *cobra.Command {
@@ -40,10 +41,19 @@ Some references are skipped, such as optional ones and those that point
 outside the input. To skip a target of one object, annotate that object:
   cartographer/ignore-missing: "Secret/api-tls: made by cert-manager"
 
-The exit code is 0 when nothing is missing, 1 when something is, and 2 on an
+With --images, it also reports the images of containers and init containers
+that have no digest and either no tag or the tag "latest", because what they
+name can change. An image that an object got from its owner, such as a Job from
+its CronJob, is reported for the owner only. --exclude and --baseline apply to
+these too.
+
+The exit code is 0 when nothing is found, 1 when something is, and 2 on an
 error.`,
 		Example: `  cartographer check ./manifests
   helm template ./chart | cartographer check -
+
+  # Also report images such as "nginx" or "nginx:latest".
+  cartographer check ./manifests --images
 
   # Accept what is missing today, then fail only on what is new.
   cartographer check ./manifests -o json --out baseline.json
@@ -63,6 +73,7 @@ error.`,
 	// Not a StringSlice, which drops what follows a line break.
 	flags.StringArrayVar(&opts.assumeExists, "assume-exists", nil,
 		"[namespace/]Kind/name globs of objects to treat as present, such as 'Secret/*'; repeatable")
+	flags.BoolVar(&opts.images, "images", false, "Also report images that have no digest and either no tag or the tag latest")
 	flags.StringVar(&opts.baseline, "baseline", "", "Earlier JSON report whose findings are not reported again")
 	flags.StringVarP(&opts.format, "output", "o", formatText, "Report format: text or json")
 	flags.StringVar(&opts.out, "out", "", "File to write the report to instead of stdout")
@@ -95,6 +106,7 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 		Read:         readKinds(in.listed),
 		AssumeExists: assume,
 		Baseline:     baseline,
+		Images:       opts.images,
 	})
 	if !global.quiet {
 		printNotices(cmd.ErrOrStderr(), report.Warnings)
