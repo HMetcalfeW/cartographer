@@ -7,7 +7,7 @@ This document defines the coding standards, testing expectations, and convention
 - **Go 1.27+** with modules enabled.
 - **Linter**: `golangci-lint` — all code must pass with zero issues before committing.
 - **Test framework**: `testing` stdlib + `github.com/stretchr/testify` (assert/require).
-- **CLI framework**: Cobra + Viper.
+- **CLI framework**: Cobra.
 - **CI**: GitHub Actions runs lint, test, and build on every PR to `main` and every push to `main`.
 
 ## Code Style
@@ -29,7 +29,7 @@ This document defines the coding standards, testing expectations, and convention
 ### Test Structure
 - **Unit tests** go in `_test.go` files alongside the code they test, in the same package (for internal functions) or `_test` package (for black-box testing of exported APIs).
 - **Integration tests** exercise the full pipeline: YAML parsing → dependency analysis → output generation. Use embedded YAML constants, not external fixture files.
-- **CLI integration tests** invoke `cmd.RootCmd.Execute()` with `SetArgs()` and capture output via `bytes.Buffer` with `SetOut()`/`SetErr()`.
+- **CLI integration tests** call `run(t, stdin, args...)` from `cmd/harness_test.go`, which runs `Main` with no config file or kubeconfig of the developer's in reach and returns the exit code, stdout and stderr.
 - **Real-world tests** model manifests after actual Helm chart patterns (e.g., Bitnami `app.kubernetes.io/*` labels) to catch issues that synthetic tests miss.
 
 ### Test Quality
@@ -50,7 +50,7 @@ This document defines the coding standards, testing expectations, and convention
 
 ### Package Layout
 - `cmd/` — CLI commands (Cobra). Thin layer that parses flags and delegates to `pkg/`.
-- `cmd/analyze/` — The `analyze` subcommand.
+- `cmd/analyze.go` — The `analyze` subcommand.
 - `cmd/version/` — The `version` subcommand. Version injected via `-ldflags` at build time.
 - `pkg/dependency/` — Core dependency analysis engine: namespace-aware graph (`Graph{Nodes, Edges}`), reference rules, selectors, output generation.
 - `pkg/parser/` — YAML parsing into Kubernetes unstructured objects.
@@ -61,7 +61,7 @@ When adding support for a new Kubernetes resource type:
 2. Dispatch it from `addReferences` in `rules.go`, and record `Reason.Optional` where the API marks the reference optional.
 3. Add unit tests in `rules_test.go` or `handlers_test.go` with inline objects or YAML.
 4. Add integration tests in `dependency_test.go` with embedded YAML manifests.
-5. Add CLI integration tests in `cmd/analyze/analyze_test.go` covering all output formats.
+5. Add CLI integration tests in a `cmd/analyze_*_test.go` file covering all output formats.
 6. Update the "Supported Resource Types" table in `README.md`.
 
 ### Label Selector Matching

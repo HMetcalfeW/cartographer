@@ -45,9 +45,8 @@ Cartographer is a lightweight CLI tool written in Go that analyzes and visualize
   - Applies to all input modes (YAML and cluster).
   - Case-insensitive kind matching (e.g., `configmap` matches `ConfigMap`).
 
-- **Cobra & Viper CLI**
+- **Cobra CLI**
   - Built with [Cobra](https://github.com/spf13/cobra) for intuitive subcommands and flags.
-  - Uses [Viper](https://github.com/spf13/viper) for flexible configuration (e.g., reading from config files or environment variables).
 
 - **Containerized Deployment**
   - Dockerfile for building and running Cartographer in a containerized environment.
@@ -77,7 +76,7 @@ make deps
 ```
 This fetches all necessary dependencies, including:
 
-Cobra & Viper for CLI and config
+Cobra for the CLI
 Kubernetes API packages for unstructured manifest parsing
 
 ### Update Dependencies
@@ -100,6 +99,8 @@ Cartographer offers a flexible CLI with an analyze subcommand that reads Kuberne
 - `--output-format`: Output format — `dot` (default), `mermaid`, `json`, `png`, `svg`.
 - `--output-file`: Output file path. Required for `png` and `svg` formats.
 - `--config`: (Optional) Path to a configuration file for advanced settings.
+- `-q, --quiet`: Print errors only.
+- `-v, --verbose`: Print debug messages. Cannot be used with `--quiet`.
 
 > **Note:** `--input` and `--cluster` are mutually exclusive — specify exactly one.
 
@@ -247,7 +248,7 @@ Each JSON edge has `from` and `to` (node IDs) and `reason`.
 - **No Kustomize support** — Only raw YAML files and live clusters are supported as input.
 
 ## Configuration
-Without `--config`, Cartographer reads `.cartographer.yaml` from the working directory, or from `$HOME` if the working directory has none. `cluster.kubeconfig` and `cluster.context` are the exception: a kubeconfig can run a command, so they are read only from the config file directly in `$HOME`, or from a file given with `--config`. In any other file, one in a subdirectory of `$HOME` included, they are ignored. A reference config ships with the repo at `.cartographer.yaml`.
+Without `--config`, Cartographer reads `.cartographer.yaml` from the working directory, or from `$HOME` if the working directory has none. `cluster.kubeconfig` and `cluster.context` are the exception: a kubeconfig can run a command, so they are read only from the config file directly in `$HOME`, or from a file given with `--config`. In any other file, one in a subdirectory of `$HOME` included, they are ignored. An unknown key or a malformed file is an error, as is a `--config` path that does not exist. This applies to the home file also when a working-directory file is in use: if it exists but cannot be read or parsed, that is an error. A reference config ships with the repo at `.cartographer.yaml`.
 
 ### Default Exclusions
 
@@ -261,9 +262,6 @@ exclude:
 ### Full Config Reference
 
 ```yaml
-log:
-  level: "info"             # Log level: debug, info, warn, error
-
 cluster:                    # Read only from $HOME/.cartographer.yaml or a --config file
   kubeconfig: ""            # Path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)
   context: ""               # Kube context (default: current-context)
@@ -277,7 +275,7 @@ exclude:
     - ClusterRoleBinding/system:*  # (example) ClusterRoleBindings whose name starts with system:
 ```
 
-The `exclude` stanzas apply to every input mode. Kind matching is case-insensitive (`configmap` matches `ConfigMap`); name and namespace matching is case-sensitive. A `kinds` entry is an exact kind name and takes no globs. A `names` entry is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use globs (`*`, `?`, `[a-z]`), with `\` to escape a glob character, as in `team\[1\]`; single-quote an entry that starts with `*` or `[`, as YAML requires (in double quotes `\[` is invalid YAML, and the whole config is then ignored). A plain `name` matches objects of any kind in any namespace. The kind part is the bare kind, without the `.group` suffix that an ID may show: write `Certificate/web-tls`, not `Certificate.cert-manager.io/web-tls`. A three-part entry matches the namespace shown in the node ID (so `default/Deployment/web` matches a Deployment with no `metadata.namespace` unless `--namespace` names another one), and matches a cluster-scoped object, which has none, only if its namespace part is `*`. An entry with a bad pattern, an empty part or more than three parts is ignored with a warning. A kind listed in `kinds` is not drawn at all, and every edge to or from it is dropped; an object excluded by `names` is still drawn while another resource refers to it by name.
+The `exclude` stanzas apply to every input mode. Kind matching is case-insensitive (`configmap` matches `ConfigMap`); name and namespace matching is case-sensitive. A `kinds` entry is an exact kind name and takes no globs. A `names` entry is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use globs (`*`, `?`, `[a-z]`), with `\` to escape a glob character, as in `team\[1\]`; single-quote an entry that starts with `*` or `[`, as YAML requires (in double quotes `\[` is invalid YAML, which is an error). A plain `name` matches objects of any kind in any namespace. The kind part is the bare kind, without the `.group` suffix that an ID may show: write `Certificate/web-tls`, not `Certificate.cert-manager.io/web-tls`. A three-part entry matches the namespace shown in the node ID (so `default/Deployment/web` matches a Deployment with no `metadata.namespace` unless `--namespace` names another one), and matches a cluster-scoped object, which has none, only if its namespace part is `*`. An entry with a bad pattern, an empty part or more than three parts is ignored with a warning. A kind listed in `kinds` is not drawn at all, and every edge to or from it is dropped; an object excluded by `names` is still drawn while another resource refers to it by name.
 
 ## Repo Maintenance
 
