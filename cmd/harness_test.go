@@ -44,11 +44,11 @@ func analyze(t *testing.T, yaml, format string, toFile bool, args ...string) []b
 		t.Skip("graphviz not installed")
 	}
 
-	runArgs := []string{"analyze", writeTestInput(t, yaml), "--output-format", format}
+	runArgs := []string{"analyze", writeTestInput(t, yaml), "-o", format}
 	var outputFile string
 	if toFile || image {
 		outputFile = filepath.Join(t.TempDir(), "graph."+format)
-		runArgs = append(runArgs, "--output-file", outputFile)
+		runArgs = append(runArgs, "--out", outputFile)
 	}
 
 	code, stdout, stderr := run(t, "", append(runArgs, args...)...)

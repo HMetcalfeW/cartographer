@@ -75,9 +75,9 @@ fi
 
 # ---------- test 1: namespace-scoped JSON ----------
 
-bold "1. Test: --cluster --namespace $NAMESPACE --output-format json"
+bold "1. Test: --cluster --namespace $NAMESPACE -o json"
 
-JSON_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --output-format json 2>/dev/null)
+JSON_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
 
 assert_contains "JSON is valid"             "$JSON_OUT" '"nodes"'
 assert_contains "Deployment/web present"    "$JSON_OUT" "$NAMESPACE/Deployment/web"
@@ -97,9 +97,9 @@ echo ""
 
 # ---------- test 2: DOT output ----------
 
-bold "2. Test: --cluster --namespace $NAMESPACE --output-format dot"
+bold "2. Test: --cluster --namespace $NAMESPACE -o dot"
 
-DOT_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --output-format dot 2>/dev/null)
+DOT_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o dot 2>/dev/null)
 
 assert_opening  "DOT opening"      "$DOT_OUT" "digraph"
 assert_contains "DOT Deployment"   "$DOT_OUT" "Deployment/web"
@@ -108,9 +108,9 @@ echo ""
 
 # ---------- test 3: Mermaid output ----------
 
-bold "3. Test: --cluster --namespace $NAMESPACE --output-format mermaid"
+bold "3. Test: --cluster --namespace $NAMESPACE -o mermaid"
 
-MERMAID_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --output-format mermaid 2>/dev/null)
+MERMAID_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o mermaid 2>/dev/null)
 
 assert_opening  "Mermaid opening"    "$MERMAID_OUT" "flowchart"
 assert_contains "Mermaid ConfigMap"  "$MERMAID_OUT" "app-config"
@@ -119,13 +119,13 @@ echo ""
 
 # ---------- test 4: all-namespaces ----------
 
-bold "4. Test: --cluster -A --output-format json"
+bold "4. Test: --cluster -A -o json"
 
 # Write to a temp file — all-namespaces output can be hundreds of KB
 # (every system ClusterRole/Binding), which exceeds shell variable limits
 # on some CI runners.
 ALL_NS_FILE=$(mktemp /tmp/cartographer-allns-XXXXXX.json)
-"$BINARY" analyze --cluster -A --output-format json > "$ALL_NS_FILE" 2>/dev/null
+"$BINARY" analyze --cluster -A -o json > "$ALL_NS_FILE" 2>/dev/null
 
 assert_file_contains "All-ns has nodes"      "$ALL_NS_FILE" '"nodes"'
 assert_file_contains "All-ns has our deploy" "$ALL_NS_FILE" "$NAMESPACE/Deployment/web"
@@ -146,7 +146,7 @@ exclude:
     - Service
 EOF
 
-FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --namespace "$NAMESPACE" --output-format json 2>/dev/null)
+FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
 rm -f "$FILTER_CONFIG"
 
 assert_not_contains "Service excluded by kind" "$FILTERED_OUT" "$NAMESPACE/Service/web-svc"
@@ -165,7 +165,7 @@ exclude:
     - web-svc
 EOF
 
-NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --namespace "$NAMESPACE" --output-format json 2>/dev/null)
+NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
 rm -f "$NAME_CONFIG"
 
 assert_not_contains "web-svc excluded by name" "$NAME_OUT" "$NAMESPACE/Service/web-svc"

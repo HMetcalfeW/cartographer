@@ -18,6 +18,8 @@ const (
 	formatJSON = "json"
 )
 
+var reportFormats = []string{formatText, formatJSON}
+
 type checkOptions struct {
 	input                 inputOptions
 	assumeExists          []string
@@ -134,8 +136,8 @@ func (o *checkOptions) validate(path string) ([]dependency.Pattern, error) {
 		return nil, usagef("--assume-exists: %w", err)
 	}
 	switch {
-	case o.format != formatText && o.format != formatJSON:
-		return nil, usagef("unknown output format: %s", o.format)
+	case !slices.Contains(reportFormats, o.format):
+		return nil, unknownFormat(o.format, reportFormats)
 	case o.baseline == stdinPath:
 		return nil, usagef("--baseline takes a file, not stdin")
 	}
