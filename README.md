@@ -203,6 +203,12 @@ Cartographer detects dependencies across the following Kubernetes resource types
 | ServiceAccount | imagePullSecrets, Secrets (via secrets) |
 | Service | Pod/controller targets (via label selector) |
 | Ingress | Backend Services, TLS Secrets |
+| Ingress (`networking.k8s.io`) | Also the default backend Service and the IngressClass (via ingressClassName) |
+| Ingress (`extensions`) | Also the default backend Service (via spec.backend) |
+| ValidatingWebhookConfiguration, MutatingWebhookConfiguration | Webhook Services (via clientConfig.service) |
+| APIService | Backing Service (via spec.service) |
+| CustomResourceDefinition | Conversion webhook Service |
+| ValidatingAdmissionPolicyBinding, MutatingAdmissionPolicyBinding | ValidatingAdmissionPolicy or MutatingAdmissionPolicy (via policyName) |
 | NetworkPolicy | Pod/controller targets (via podSelector with matchLabels + matchExpressions) |
 | PodDisruptionBudget | Pod/controller targets (via selector with matchLabels + matchExpressions) |
 | HorizontalPodAutoscaler | Scale target (via scaleTargetRef) |

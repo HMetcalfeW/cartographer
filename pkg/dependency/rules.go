@@ -24,17 +24,24 @@ type rule struct {
 	typed bool
 }
 
+const (
+	admissionGroup = "admissionregistration.k8s.io"
+)
+
 var (
-	configMapKind      = schema.GroupKind{Kind: "ConfigMap"}
-	pvKind             = schema.GroupKind{Kind: "PersistentVolume"}
-	pvcKind            = schema.GroupKind{Kind: "PersistentVolumeClaim"}
-	secretKind         = schema.GroupKind{Kind: "Secret"}
-	serviceKind        = schema.GroupKind{Kind: "Service"}
-	serviceAccountKind = schema.GroupKind{Kind: "ServiceAccount"}
-	statefulSetKind    = schema.GroupKind{Group: "apps", Kind: "StatefulSet"}
-	priorityClassKind  = schema.GroupKind{Group: "scheduling.k8s.io", Kind: "PriorityClass"}
-	runtimeClassKind   = schema.GroupKind{Group: "node.k8s.io", Kind: "RuntimeClass"}
-	storageClassKind   = schema.GroupKind{Group: "storage.k8s.io", Kind: "StorageClass"}
+	configMapKind        = schema.GroupKind{Kind: "ConfigMap"}
+	pvKind               = schema.GroupKind{Kind: "PersistentVolume"}
+	pvcKind              = schema.GroupKind{Kind: "PersistentVolumeClaim"}
+	secretKind           = schema.GroupKind{Kind: "Secret"}
+	serviceKind          = schema.GroupKind{Kind: "Service"}
+	serviceAccountKind   = schema.GroupKind{Kind: "ServiceAccount"}
+	statefulSetKind      = schema.GroupKind{Group: "apps", Kind: "StatefulSet"}
+	priorityClassKind    = schema.GroupKind{Group: "scheduling.k8s.io", Kind: "PriorityClass"}
+	runtimeClassKind     = schema.GroupKind{Group: "node.k8s.io", Kind: "RuntimeClass"}
+	storageClassKind     = schema.GroupKind{Group: "storage.k8s.io", Kind: "StorageClass"}
+	ingressClassKind     = schema.GroupKind{Group: "networking.k8s.io", Kind: "IngressClass"}
+	mutatingPolicyKind   = schema.GroupKind{Group: admissionGroup, Kind: "MutatingAdmissionPolicy"}
+	validatingPolicyKind = schema.GroupKind{Group: admissionGroup, Kind: "ValidatingAdmissionPolicy"}
 )
 
 // Field paths below are derived in part from Kustomize,
@@ -74,6 +81,10 @@ var (
 		{path: []string{"spec", "tls", "secretName"}, target: secretKind, reason: "tlsSecret"},
 	}
 
+	webhookRules = []rule{
+		{path: []string{"webhooks", "clientConfig", "service", "name"}, target: serviceKind, reason: "webhookService", withNamespace: true},
+	}
+
 	// kindRules is keyed by group and kind, so that a custom kind which reuses
 	// one of these names gets no edges. The paths start at the object.
 	kindRules = map[schema.GroupKind][]rule{
@@ -95,6 +106,28 @@ var (
 		serviceAccountKind: {
 			{path: []string{"imagePullSecrets", "name"}, target: secretKind, reason: "imagePullSecret"},
 			{path: []string{"secrets", "name"}, target: secretKind, reason: "secret"},
+		},
+		{Group: "networking.k8s.io", Kind: "Ingress"}: {
+			{path: []string{"spec", "ingressClassName"}, target: ingressClassKind, reason: "ingressClass"},
+			{path: []string{"spec", "defaultBackend", "service", "name"}, target: serviceKind, reason: "ingressBackend"},
+			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
+		},
+		{Group: "extensions", Kind: "Ingress"}: {
+			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
+		},
+		{Group: admissionGroup, Kind: "ValidatingWebhookConfiguration"}: webhookRules,
+		{Group: admissionGroup, Kind: "MutatingWebhookConfiguration"}:   webhookRules,
+		{Group: "apiregistration.k8s.io", Kind: "APIService"}: {
+			{path: []string{"spec", "service", "name"}, target: serviceKind, reason: "apiService", withNamespace: true},
+		},
+		{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}: {
+			{path: []string{"spec", "conversion", "webhook", "clientConfig", "service", "name"}, target: serviceKind, reason: "conversionWebhook", withNamespace: true},
+		},
+		{Group: admissionGroup, Kind: "ValidatingAdmissionPolicyBinding"}: {
+			{path: []string{"spec", "policyName"}, target: validatingPolicyKind, reason: "policy"},
+		},
+		{Group: admissionGroup, Kind: "MutatingAdmissionPolicyBinding"}: {
+			{path: []string{"spec", "policyName"}, target: mutatingPolicyKind, reason: "policy"},
 		},
 	}
 )
