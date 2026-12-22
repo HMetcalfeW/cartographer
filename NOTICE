@@ -1,0 +1,7 @@
+Kustomize
+---------
+
+Field paths in pkg/dependency/rules.go are derived in part from Kustomize,
+api/internal/konfig/builtinpluginconsts/namereference.go.
+Copyright 2019 The Kubernetes Authors.
+SPDX-License-Identifier: Apache-2.0
