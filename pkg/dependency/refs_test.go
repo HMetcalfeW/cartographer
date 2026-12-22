@@ -402,8 +402,8 @@ func TestRefs_TargetGroup(t *testing.T) {
 		refsEdges(t, manifest, entry("kind: Issuer, group: cert-manager.io", "kind: Widget, path: spec/ref")))
 }
 
-// Without a kind next to the name, rules that share a source and a path cannot
-// be told apart, and the first in file order applies.
+// Of the rules that share a source and a path, a reference uses the first that
+// agrees with what is written next to the name.
 func TestRefs_FirstRuleWins(t *testing.T) {
 	const (
 		source = "kind: Certificate, group: cert-manager.io, path: spec/issuerRef/name"
@@ -432,8 +432,29 @@ func TestRefs_FirstRuleWins(t *testing.T) {
 		{name: "a written kind picks the first", ref: "{name: a, kind: Issuer}", configs: []string{issuer, cluster}, want: toIssuer},
 		{name: "an empty kind is none", ref: `{name: a, kind: ""}`, configs: []string{issuer, cluster}, want: toIssuer},
 		{name: "a kind of neither", ref: "{name: a, kind: Vault}", configs: []string{issuer, cluster}},
-		{name: "the first refuses the group and the second is not tried", ref: "{name: a, group: other.io}",
-			configs: []string{issuer, entry("kind: ClusterIssuer, group: other.io", source)}},
+		{
+			name:    "the first refuses the group and the second takes it",
+			ref:     "{name: a, group: other.io}",
+			configs: []string{issuer, entry("kind: ClusterIssuer, group: other.io", source)},
+			want:    []string{from + "shop/ClusterIssuer.other.io/a"},
+		},
+		{
+			name:    "both refuse the group",
+			ref:     "{name: a, group: third.io}",
+			configs: []string{issuer, entry("kind: ClusterIssuer, group: other.io", source)},
+		},
+		{
+			name:    "two groups with one kind, and only the kind written",
+			ref:     "{name: a, kind: Issuer}",
+			configs: []string{issuer, entry("kind: Issuer, group: other.io", source)},
+			want:    toIssuer,
+		},
+		{
+			name:    "two groups with one kind, and the second written",
+			ref:     "{name: a, kind: Issuer, group: other.io}",
+			configs: []string{issuer, entry("kind: Issuer, group: other.io", source)},
+			want:    []string{from + "shop/Issuer.other.io/a"},
+		},
 		{
 			name: "a source without a group is the same source",
 			ref:  "{name: a}",
@@ -476,6 +497,76 @@ func TestRefs_FirstRuleWins(t *testing.T) {
 			"shop/Widget.example.com/w -refs-> shop/Secret/a",
 		}, edges)
 	})
+}
+
+// What is next to a field other than "name" describes something else, except
+// for the namespace and whether the reference is optional.
+func TestRefs_OtherFields(t *testing.T) {
+	const object = "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: w, namespace: shop}\n"
+	const from = "shop/Widget.example.com/w "
+	tests := []struct {
+		name string
+		path string
+		body string
+		want string
+	}{
+		{
+			name: "a kind and groups that are not the target's", path: "spec/secretName",
+			body: "spec: {secretName: a, kind: Opaque, group: x.io, apiGroup: y.io, apiVersion: z.io/v1}",
+			want: "-secretName-> shop/Secret/a",
+		},
+		{
+			name: "a list of strings", path: "spec/secrets", body: "spec: {secrets: [a], kind: Opaque}",
+			want: "-secrets-> shop/Secret/a",
+		},
+		{
+			name: "a namespace", path: "spec/secretName", body: "spec: {secretName: a, namespace: ops}",
+			want: "-secretName-> ops/Secret/a",
+		},
+		{
+			name: "optional", path: "spec/secretName", body: "spec: {secretName: a, optional: true}",
+			want: "-secretName?-> shop/Secret/a",
+		},
+		{
+			name: "optional beside a name", path: "spec/ref/name", body: "spec: {ref: {name: a, optional: true}}",
+			want: "-ref?-> shop/Secret/a",
+		},
+		{
+			name: "optional in a mapping at the path", path: "spec/ref", body: "spec: {ref: {name: a, optional: true}}",
+			want: "-ref?-> shop/Secret/a",
+		},
+		{
+			name: "optional that is false", path: "spec/secretName", body: "spec: {secretName: a, optional: false}",
+			want: "-secretName-> shop/Secret/a",
+		},
+		{name: "a kind beside a name", path: "spec/ref/name", body: "spec: {ref: {name: a, kind: Opaque}}"},
+		{
+			name: "the top of the object", path: "secretName", body: "secretName: a\nnamespace: ops\noptional: true",
+			want: "-secretName-> shop/Secret/a",
+		},
+		{
+			name: "a list at the top of the object", path: "secrets", body: "secrets: [a]\noptional: true",
+			want: "-secrets-> shop/Secret/a",
+		},
+		{
+			name: "a mapping at the top counts whole", path: "ref",
+			body: "ref: {name: a, namespace: ops, optional: true}",
+			want: "-ref?-> ops/Secret/a",
+		},
+		{name: "a mapping at the top with another kind", path: "ref", body: "ref: {name: a, kind: Opaque}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var want []string
+			if tt.want != "" {
+				want = []string{from + tt.want}
+			}
+
+			edges := refsEdges(t, object+tt.body+"\n", entry("kind: Secret", "kind: Widget, path: "+tt.path))
+
+			assert.Equal(t, want, edges)
+		})
+	}
 }
 
 // A rule of a file adds to the built-in ones: the same reason on the same edge

@@ -169,6 +169,7 @@ func TestRefsFlag_Errors(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "none.yaml")
 	folder := t.TempDir()
 	const at = `nameReference[0] (kind "Secret"): fieldSpecs[0]: `
+	const more = "a config file holds one document, and this one has more"
 	file := func(config string) string { return writeRefs(t, config) }
 	spec := func(s string) string {
 		return file("nameReference:\n- {kind: Secret, fieldSpecs: [{" + s + "}]}\n")
@@ -188,6 +189,8 @@ func TestRefsFlag_Errors(t *testing.T) {
 		{name: "a field spec without path", file: spec("kind: Widget"), want: at + "no path"},
 		{name: "a field spec without kind", file: spec("path: a"), want: at + "no kind"},
 		{name: "an empty segment", file: spec("kind: Widget, path: a//b"), want: at + `path "a//b" has an empty segment`},
+		{name: "a second document", file: file(refsConfig + "---\n" + rolloutConfig), want: more},
+		{name: "a second document that is not YAML", file: file(refsConfig + "---\n[\n"), want: "yaml: line "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -222,6 +225,23 @@ func TestRefsFlag_Errors(t *testing.T) {
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, fmt.Sprintf("Error: --refs %q", missing))
+		})
+	}
+}
+
+func TestRefsFlag_EmptyDocumentsDoNotCount(t *testing.T) {
+	for name, config := range map[string]string{
+		"a leading marker":              "---\n" + refsConfig,
+		"a comment ahead of the marker": "# refs\n---\n" + refsConfig,
+		"a trailing marker":             refsConfig + "---\n",
+		"trailing empty documents":      refsConfig + "---\n# end\n---\nnull\n",
+		"an end marker":                 refsConfig + "...\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := run(t, refsInput, "analyze", "--refs", writeRefs(t, config), "-o", "json")
+
+			require.Equal(t, 0, code, stderr)
+			assert.Contains(t, stdout, `"reason": "issuerRef"`)
 		})
 	}
 }

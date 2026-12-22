@@ -151,22 +151,31 @@ func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...
 func loadRules(files []string) ([]dependency.Rule, error) {
 	var rules []dependency.Rule
 	for _, file := range files {
-		data, err := os.ReadFile(file)
-		var loaded []dependency.Rule
-		if err == nil {
-			loaded, err = dependency.LoadRules(bytes.NewReader(data))
-		}
+		loaded, err := readRefs(file)
 		if err != nil {
-			// A PathError would print the path a second time.
-			var pathErr *fs.PathError
-			if errors.As(err, &pathErr) {
-				err = pathErr.Err
-			}
 			return nil, fmt.Errorf("--refs %q: %w", file, err)
 		}
 		rules = append(rules, loaded...)
 	}
 	return rules, nil
+}
+
+// readRefs reads one file of --refs.
+func readRefs(file string) ([]dependency.Rule, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		// A PathError would print the path a second time.
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return nil, err
+	}
+	rules, err := dependency.LoadRules(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return rules, checkOneDocument(data)
 }
 
 // useRules gives in the rules of --refs, with a notice for those that have

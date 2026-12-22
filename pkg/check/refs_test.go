@@ -59,3 +59,53 @@ func TestRun_ReasonFromARefsFile(t *testing.T) {
 		assert.Equal(t, reason, doc.Findings[0].Reason)
 	})
 }
+
+// A reference of a --refs rule that says it is optional is not broken.
+func TestRun_OptionalReferenceFromARefsFile(t *testing.T) {
+	const refs = `
+nameReference:
+  - kind: Secret
+    fieldSpecs:
+      - {kind: Rollout, path: 'spec/template/spec/containers[]/envFrom[]/secretRef/name'}
+      - {kind: Rollout, path: 'spec/template/spec/volumes[]/secret/secretName'}
+`
+	const rollout = `
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: {name: checkout}
+spec:
+  template:
+    spec:
+      containers: [{name: app, envFrom: [{secretRef: {name: env, optional: OPTIONAL}}]}]
+      volumes: [{name: v, secret: {secretName: certs, optional: OPTIONAL}}]
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: other}
+`
+	rules, err := dependency.LoadRules(strings.NewReader(refs))
+	require.NoError(t, err)
+	run := func(t *testing.T, optional string) check.Report {
+		t.Helper()
+		objs, err := parser.ParseYAML([]byte(strings.ReplaceAll(rollout, "OPTIONAL", optional)))
+		require.NoError(t, err)
+		return check.Run(dependency.Build(objs, dependency.Options{Rules: rules}), check.Options{})
+	}
+
+	t.Run("optional is skipped", func(t *testing.T) {
+		report := run(t, "true")
+
+		assert.Empty(t, report.Findings)
+		require.Len(t, report.Skipped, 2)
+		for _, skip := range report.Skipped {
+			assert.Equal(t, "optional", skip.Why, skip.To)
+		}
+	})
+
+	t.Run("required is reported", func(t *testing.T) {
+		report := run(t, "false")
+
+		assert.Len(t, report.Findings, 2)
+		assert.Empty(t, report.Skipped)
+	})
+}

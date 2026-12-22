@@ -27,12 +27,9 @@ type rule struct {
 	// anyKind is set where the reference chooses the kind. target is then the
 	// field's default kind and group, and zero where it has none.
 	anyKind bool
-	// fromFile is set for a rule of a refs file. Its path may end at a mapping
-	// that holds the name, or at a list, and a "kind" or group next to the name
-	// must agree with target.
+	// fromFile is set for a rule of a refs file. A "kind" or group that walkNames
+	// hands on with the name must agree with target.
 	fromFile bool
-	// needsKind is set where an earlier rule of a refs file has the same path.
-	needsKind bool
 }
 
 const (
@@ -245,19 +242,18 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 
 func (b *builder) applyRules(src source, root any, rules []rule) {
 	for _, r := range rules {
-		find := walk
-		if r.fromFile {
-			find = walkNames
-		}
-		find(root, r.path, func(holder map[string]any, name string) {
-			ref, ok := r.reference(src, holder, name)
-			if !ok {
-				return
+		walk(root, r.path, func(holder map[string]any, name string) {
+			if ref, ok := r.reference(src, holder, name); ok {
+				b.linkReference(src, r, holder, ref)
 			}
-			optional, _ := holder["optional"].(bool)
-			b.link(src.ref, b.resolve(ref), Reason{Name: r.reason, Optional: r.canBeOptional && optional})
 		})
 	}
+}
+
+// linkReference records that src depends on ref, which r found in holder.
+func (b *builder) linkReference(src source, r rule, holder map[string]any, ref reference) {
+	optional, _ := holder["optional"].(bool)
+	b.link(src.ref, b.resolve(ref), Reason{Name: r.reason, Optional: r.canBeOptional && optional})
 }
 
 // reference returns what the name in holder means under r, and false if it
@@ -274,9 +270,6 @@ func (r rule) reference(src source, holder map[string]any, name string) (referen
 		}
 	}
 	if r.fromFile {
-		if kind := holder["kind"]; r.needsKind && (kind == nil || kind == "") {
-			return ref, false
-		}
 		var ok bool
 		if ref.gk, ref.looseGroup, ok = agreedKind(holder, r.target); !ok {
 			return ref, false
@@ -363,7 +356,8 @@ func walk(v any, path []string, visit func(holder map[string]any, value string))
 }
 
 // walkNames is walk where the value at path may also be a mapping with a "name",
-// which then holds the name, or a list of either.
+// which then holds the name, or a list of either. Such a mapping is handed to
+// visit whole, and with a string only the siblings of its field.
 func walkNames(v any, path []string, visit func(holder map[string]any, name string)) {
 	var named func(holder map[string]any, value any)
 	named = func(holder map[string]any, value any) {
@@ -380,7 +374,20 @@ func walkNames(v any, path []string, visit func(holder map[string]any, name stri
 			}
 		}
 	}
-	walkValues(v, path, named)
+	walkValues(v, path, func(holder map[string]any, value any) { named(siblings(holder, path), value) })
+}
+
+// siblings returns what next to the field at path describes its target. A "kind"
+// or group beside a field such as "secretName" describes something else, and the
+// top of an object describes the object itself.
+func siblings(holder map[string]any, path []string) map[string]any {
+	switch {
+	case len(path) == 1:
+		return nil
+	case path[len(path)-1] == "name":
+		return holder
+	}
+	return map[string]any{"namespace": holder["namespace"], "optional": holder["optional"]}
 }
 
 // walkValues calls visit with what is at path and the map holding it.

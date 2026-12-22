@@ -46,6 +46,7 @@ type fieldSpec struct {
 
 // LoadRules reads the nameReference list of a Kustomize configuration and
 // returns one Rule for each field spec, in file order. Other keys are ignored.
+// It reads the first YAML document only.
 func LoadRules(r io.Reader) ([]Rule, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
@@ -107,7 +108,10 @@ func newRule(target schema.GroupKind, spec fieldSpec) (Rule, error) {
 	}
 	return Rule{
 		source: schema.GroupKind{Group: spec.Group, Kind: spec.Kind},
-		field:  rule{path: path, target: target, reason: reason, withNamespace: true, fromFile: true},
+		field: rule{
+			path: path, target: target, reason: reason,
+			canBeOptional: true, withNamespace: true, fromFile: true,
+		},
 	}, nil
 }
 
@@ -140,22 +144,36 @@ func SourcesOutside(rules []Rule, kinds []schema.GroupKind) []string {
 	return slices.Compact(outside)
 }
 
-// addFileReferences links src to everything that a rule of a refs file finds in
-// obj. Of the rules that share a path, a reference that writes no kind is the
-// first one's.
+// addFileReferences links src to everything that the rules of refs files find in
+// obj. A name means what the first rule for its path that agrees with what is
+// written next to it says.
 func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) {
-	gk := obj.GroupVersionKind().GroupKind()
-	var rules []rule
+	for _, rules := range b.rulesByPath(obj.GroupVersionKind().GroupKind()) {
+		walkNames(obj.Object, rules[0].path, func(holder map[string]any, name string) {
+			for _, r := range rules {
+				if ref, ok := r.reference(src, holder, name); ok {
+					b.linkReference(src, r, holder, ref)
+					return
+				}
+			}
+		})
+	}
+}
+
+// rulesByPath groups the rules for gk by their path, each group in file order.
+func (b *builder) rulesByPath(gk schema.GroupKind) [][]rule {
+	var groups [][]rule
 	for _, r := range b.rules {
 		if !r.appliesTo(gk) {
 			continue
 		}
-		r.field.needsKind = slices.ContainsFunc(rules, func(earlier rule) bool {
-			return slices.Equal(earlier.path, r.field.path)
-		})
-		rules = append(rules, r.field)
+		i := slices.IndexFunc(groups, func(g []rule) bool { return slices.Equal(g[0].path, r.field.path) })
+		if i < 0 {
+			i, groups = len(groups), append(groups, nil)
+		}
+		groups[i] = append(groups[i], r.field)
 	}
-	b.applyRules(src, obj.Object, rules)
+	return groups
 }
 
 // agreedKind is referredKind for a rule of a refs file, which fixes the kind:
