@@ -243,11 +243,12 @@ exclude:
   kinds:                    # Resource kinds to exclude from ALL input modes
     - ReplicaSet            # (default) auto-managed by Deployments
     - Pod                   # (default) auto-managed by ReplicaSets, Jobs, etc.
-  names:                    # Resource names to exclude from ALL input modes
+  names:                    # name, Kind/name or namespace/Kind/name, to exclude from ALL input modes
     - kube-root-ca.crt      # (example) auto-created system ConfigMap
+    - ClusterRole/system:*  # (example) ClusterRoles whose name starts with system:
 ```
 
-The `exclude` stanzas apply universally to YAML, Helm, and live cluster inputs. Kind matching is case-insensitive (`configmap` matches `ConfigMap`).
+The `exclude` stanzas apply to every input mode. Kind matching is case-insensitive (`configmap` matches `ConfigMap`); name and namespace matching is case-sensitive. A `kinds` entry is an exact kind name and takes no globs. A `names` entry is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use globs (`*`, `?`, `[a-z]`), with `\` to escape a glob character, as in `team\[1\]`; quote an entry that starts with `*` or `[`, as YAML requires. A plain `name` matches objects of any kind in any namespace. A three-part entry matches an object that has no `metadata.namespace` only if its namespace part is `*`. An entry with a bad pattern, an empty part or more than three parts is ignored with a warning.
 
 ## Repo Maintenance
 
