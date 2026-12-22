@@ -1,8 +1,9 @@
 package dependency
 
 import (
-	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,7 +52,7 @@ func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
 		log.WithFields(log.Fields{
 			"func": "addTarget",
 			"id":   ref.ID(),
-		}).WithError(err).Warn("Ignoring pod labels that are not a string map")
+		}).WithError(shapeError(obj.Object, labelPath...)).Warn("Ignoring pod labels that are not a string map")
 		return
 	}
 	b.targets = append(b.targets, selectorTarget{
@@ -115,13 +116,20 @@ func serviceSelector(svc *unstructured.Unstructured) (labels.Selector, error) {
 	if svcType, _, _ := unstructured.NestedString(svc.Object, "spec", "type"); svcType == "ExternalName" {
 		return labels.Nothing(), nil
 	}
-	raw, _, err := unstructured.NestedFieldNoCopy(svc.Object, "spec", "selector")
-	if err != nil || raw == nil {
-		return labels.Nothing(), err
+	path := []string{"spec", "selector"}
+	raw, _, err := unstructured.NestedFieldNoCopy(svc.Object, path...)
+	if err != nil {
+		return nil, shapeError(svc.Object, path...)
 	}
-	set, _, err := unstructured.NestedStringMap(svc.Object, "spec", "selector")
-	if err != nil || len(set) == 0 {
-		return labels.Nothing(), err
+	if raw == nil {
+		return labels.Nothing(), nil
+	}
+	set, _, err := unstructured.NestedStringMap(svc.Object, path...)
+	if err != nil {
+		return nil, shapeError(svc.Object, path...)
+	}
+	if len(set) == 0 {
+		return labels.Nothing(), nil
 	}
 	return labels.ValidatedSelectorFromSet(set)
 }
@@ -141,18 +149,18 @@ func pdbSelector(pdb *unstructured.Unstructured) (labels.Selector, error) {
 func labelSelector(obj *unstructured.Unstructured, absent labels.Selector, path ...string) (labels.Selector, error) {
 	raw, _, err := unstructured.NestedFieldNoCopy(obj.Object, path...)
 	if err != nil {
-		return nil, err
+		return nil, shapeError(obj.Object, path...)
 	}
 	if raw == nil {
 		return absent, nil
 	}
 	m, ok := raw.(map[string]any)
 	if !ok {
-		return nil, errors.New("selector is not a map")
+		return nil, shapeError(obj.Object, path...)
 	}
 	var ls metav1.LabelSelector
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &ls); err != nil {
-		return nil, err
+		return nil, fmt.Errorf(".%s has a field of the wrong type", strings.Join(path, "."))
 	}
 	return metav1.LabelSelectorAsSelector(&ls)
 }
