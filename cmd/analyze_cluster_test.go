@@ -112,8 +112,12 @@ func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 			return http.StatusOK
 		}
 	}
-	const warnings = "warning: secrets: forbidden\n" +
-		"warning: horizontalpodautoscalers.autoscaling: 503: the backend is down\n"
+	// The one object that the server holds has no links.
+	const (
+		noLinksWarning = "warning: no links found among 1 resource\n"
+		warnings       = "warning: secrets: forbidden\n" +
+			"warning: horizontalpodautoscalers.autoscaling: 503: the backend is down\n" + noLinksWarning
+	)
 
 	for name, args := range map[string][]string{"one namespace": {"-n", "prod"}, "all namespaces": {"-A"}} {
 		t.Run(name, func(t *testing.T) {
@@ -124,7 +128,7 @@ func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 
 			require.Equal(t, 0, code, stderr)
 			assert.True(t, strings.HasPrefix(stderr, warnings), stderr)
-			assert.Equal(t, 2, strings.Count(stderr, "warning: "), stderr)
+			assert.Equal(t, 3, strings.Count(stderr, "warning: "), stderr)
 			assert.NotContains(t, stderr, "alice")
 		})
 	}
@@ -146,7 +150,7 @@ func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 		code, stderr := runAnalyzeCluster("-A")
 
 		require.Equal(t, 0, code, stderr)
-		assert.NotContains(t, stderr, "warning: ")
+		assert.Equal(t, noLinksWarning, stderr)
 	})
 }
 
@@ -221,11 +225,11 @@ func TestAnalyzeCommand_Cluster_ObjectsReachTheGraph(t *testing.T) {
 			}
 			isolate(t)
 			serveObjects(t, items)
-			args := []string{"analyze", "--cluster", "-A", "--output-format", format}
+			args := []string{"analyze", "--cluster", "-A", "-o", format}
 			var file string
 			if image {
 				file = filepath.Join(t.TempDir(), "graph."+format)
-				args = append(args, "--output-file", file)
+				args = append(args, "--out", file)
 			}
 
 			code, stdout, stderr := call("", args...)
@@ -262,7 +266,7 @@ func TestAnalyzeCommand_Cluster_ObjectsReachTheGraph(t *testing.T) {
 			asked := serveObjects(t, items)
 
 			code, stdout, stderr := call("",
-				append([]string{"analyze", "--cluster", "--output-format", "json"}, tc.args...)...)
+				append([]string{"analyze", "--cluster", "-o", "json"}, tc.args...)...)
 
 			require.Equal(t, 0, code, stderr)
 			var graph struct {

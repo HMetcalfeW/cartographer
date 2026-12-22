@@ -34,7 +34,7 @@ func TestMain_Success(t *testing.T) {
 		args       []string
 		wantStdout []string
 	}{
-		{name: "a valid manifest", args: []string{"analyze", manifest}, wantStdout: []string{"digraph"}},
+		{name: "a valid manifest", args: []string{"analyze", manifest, "-o", "dot"}, wantStdout: []string{"digraph"}},
 		{name: "version", args: []string{"version"}, wantStdout: []string{"cartographer dev", "commit:", "built:"}},
 		{name: "no command prints help", wantStdout: []string{"Usage:", "Examples:"}},
 		{name: "help flag", args: []string{"analyze", "--help"}, wantStdout: []string{"Examples:", "[PATH | -]", "--exclude"}},
@@ -72,9 +72,9 @@ func TestMain_UsageErrors(t *testing.T) {
 		{name: "quiet and verbose", args: []string{"analyze", "-q", "-v", manifest}, message: "--quiet and --verbose cannot be used together", hint: usageHint},
 		{name: "quiet and verbose before the command", args: []string{"--quiet", "--verbose", "version"}, message: "--quiet and --verbose cannot be used together", hint: "Run 'cartographer version --help' for usage.\n"},
 		{name: "all namespaces of a file", args: []string{"analyze", manifest, "--cluster=false", "-A"}, message: "--all-namespaces can only be used with --cluster", hint: usageHint},
-		{name: "unknown format", args: []string{"analyze", manifest, "--output-format", "gif"}, message: "unknown output format: gif", hint: usageHint},
-		{name: "image on stdout", args: []string{"analyze", manifest, "--output-format", "png"}, message: "--output-file is required for png format (binary data cannot be printed to stdout)", hint: usageHint},
-		{name: "svg to an empty output file", args: []string{"analyze", manifest, "--output-format", "svg", "--output-file", ""}, message: "--output-file is required for svg format (binary data cannot be printed to stdout)", hint: usageHint},
+		{name: "unknown format", args: []string{"analyze", manifest, "-o", "gif"}, message: "unknown output format: gif", hint: usageHint},
+		{name: "image on stdout", args: []string{"analyze", manifest, "-o", "png"}, message: "--out is required for png format (binary data cannot be printed to stdout)", hint: usageHint},
+		{name: "svg to an empty output file", args: []string{"analyze", manifest, "-o", "svg", "--out", ""}, message: "--out is required for svg format (binary data cannot be printed to stdout)", hint: usageHint},
 	}
 
 	for _, tt := range tests {
@@ -100,7 +100,7 @@ func TestMain_RuntimeErrors(t *testing.T) {
 	}{
 		{name: "missing input file", args: []string{"analyze", missing}, want: "failed to read input file"},
 		{name: "missing config file", args: []string{"analyze", "--config", missing, missing}, want: "config file"},
-		{name: "invalid manifest", args: []string{"analyze", writeTestInput(t, brokenSecondDocYAML), "--output-format", "json"}, want: "failed to parse YAML content", also: "document 2"},
+		{name: "invalid manifest", args: []string{"analyze", writeTestInput(t, brokenSecondDocYAML), "-o", "json"}, want: "failed to parse YAML content", also: "document 2"},
 	}
 
 	for _, tt := range tests {
@@ -169,7 +169,7 @@ func TestMain_NilArgs(t *testing.T) {
 }
 
 func TestMain_Logging(t *testing.T) {
-	const warning = "No dependencies found; the graph is empty"
+	const warning = "warning: no links found among 1 resource\n"
 	lone := writeTestInput(t, loneConfigMapYAML)
 
 	tests := []struct {
@@ -187,7 +187,7 @@ func TestMain_Logging(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, stdout, stderr := run(t, "", append([]string{"analyze", lone}, tt.flags...)...)
+			code, stdout, stderr := run(t, "", append([]string{"analyze", lone, "-o", "dot"}, tt.flags...)...)
 
 			require.Equal(t, 0, code)
 			assert.Contains(t, stdout, "digraph")
@@ -222,8 +222,8 @@ func TestMain_CallsShareNothing(t *testing.T) {
 		name  string
 		first []string
 	}{
-		{name: "format", first: []string{"analyze", manifest, "--output-format", "json"}},
-		{name: "output file", first: []string{"analyze", manifest, "--output-file", tempOutputPath(t, "shared-*.dot")}},
+		{name: "format", first: []string{"analyze", manifest, "-o", "json"}},
+		{name: "output file", first: []string{"analyze", manifest, "--out", tempOutputPath(t, "shared-*.dot")}},
 		{name: "config", first: []string{"analyze", manifest, "--config", noServices}},
 		{name: "namespace", first: []string{"analyze", manifest, "--namespace", "prod"}},
 		{name: "verbose", first: []string{"analyze", manifest, "--verbose"}},
@@ -452,7 +452,7 @@ func TestMain_SignalWhileReading(t *testing.T) {
 			writeFile(t, output, "keep me")
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			t.Cleanup(cancel)
-			command := exec.CommandContext(ctx, binary, "analyze", "-", "--output-file", output)
+			command := exec.CommandContext(ctx, binary, "analyze", "-", "--out", output)
 			command.Dir = dir
 			command.Env = append(os.Environ(), "HOME="+dir, "KUBECONFIG="+filepath.Join(dir, "absent"))
 			stdin, err := command.StdinPipe()

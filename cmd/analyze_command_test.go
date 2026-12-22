@@ -384,7 +384,7 @@ func TestAnalyzeCommand_FilterExcludesKinds(t *testing.T) {
 	configPath := writeTestInput(t, "exclude:\n  kinds: [Service]\n")
 
 	output := analyze(t, multiResourceYAML, "json", false,
-		"--config", configPath, "--cluster=false", "--all-namespaces=false", "--output-file", "")
+		"--config", configPath, "--cluster=false", "--all-namespaces=false", "--out", "")
 
 	assertNamed(t, output, resources{
 		present: []string{"default/Deployment/web", "default/Secret/db-creds"},
@@ -396,7 +396,7 @@ func TestAnalyzeCommand_FilterExcludesNames(t *testing.T) {
 	configPath := writeTestInput(t, "exclude:\n  names: [web-svc]\n")
 
 	output := analyze(t, multiResourceYAML, "json", false,
-		"--config", configPath, "--cluster=false", "--all-namespaces=false", "--output-file", "")
+		"--config", configPath, "--cluster=false", "--all-namespaces=false", "--out", "")
 
 	assertNamed(t, output, resources{
 		present: []string{"default/Deployment/web", "default/Secret/db-creds"},
@@ -478,6 +478,8 @@ func TestAnalyzeCommand_HelmFlagsRemoved(t *testing.T) {
 		{"--input", "unknown flag: --input"},
 		{"-i", "unknown shorthand flag: 'i' in -i"},
 		{"-l", "unknown shorthand flag: 'l' in -l"},
+		{"--output-format", "unknown flag: --output-format"},
+		{"--output-file", "unknown flag: --output-file"},
 	}
 
 	for _, tt := range tests {
@@ -583,7 +585,7 @@ func TestAnalyzeCommand_ProcessStdin(t *testing.T) {
 
 	for name, args := range map[string][]string{"no argument": nil, "dash": {"-"}, "device path": {"/dev/stdin"}} {
 		t.Run("pipe with "+name, func(t *testing.T) {
-			stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), args...)
+			stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), append(args, "-o", "dot")...)
 			require.NoError(t, err, stderr)
 			assertOpening(t, "dot", []byte(stdout))
 			assertNamed(t, []byte(stdout), want)
@@ -595,7 +597,7 @@ func TestAnalyzeCommand_ProcessStdin(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = file.Close() })
 
-		stdout, stderr, err := run(t, file)
+		stdout, stderr, err := run(t, file, "-o", "dot")
 		require.NoError(t, err, stderr)
 		assertOpening(t, "dot", []byte(stdout))
 		assertNamed(t, []byte(stdout), want)
@@ -610,13 +612,13 @@ func TestAnalyzeCommand_ProcessStdin(t *testing.T) {
 	})
 
 	t.Run("output file is the process's stdout", func(t *testing.T) {
-		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "--output-file", "/dev/stdout")
+		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "--out", "/dev/stdout", "-o", "dot")
 		require.NoError(t, err, stderr)
 		assertNamed(t, []byte(stdout), want)
 	})
 
 	t.Run("stdout carries only the graph", func(t *testing.T) {
-		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "--output-format", "json")
+		stdout, stderr, err := run(t, strings.NewReader(helmTemplateYAML), "-o", "json")
 		require.NoError(t, err, stderr)
 
 		assertOpening(t, "json", []byte(stdout))
