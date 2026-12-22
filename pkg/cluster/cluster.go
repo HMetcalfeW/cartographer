@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/tools/pager"
 )
 
@@ -36,7 +39,42 @@ const (
 	kindServiceAccount        = "ServiceAccount"
 	kindGroup                 = "Group"
 	serviceAccountGroupPrefix = "system:serviceaccounts:"
+
+	reasonForbidden   = "forbidden"
+	reasonUnreachable = "unreachable"
 )
+
+// Options chooses what Fetch reads: one namespace, or all of them.
+type Options struct {
+	Namespace     string
+	AllNamespaces bool
+}
+
+// Connection is a client and the kubeconfig context it was built from.
+type Connection struct {
+	Client dynamic.Interface
+	// Context is the one in use, also when it is the kubeconfig's current one.
+	// It and Namespace are empty inside a cluster.
+	Context   string
+	Namespace string
+}
+
+// Skipped is a kind that could not be listed and is worth a warning.
+type Skipped struct {
+	Kind   schema.GroupKind
+	Reason string
+	// Err is the cause without the request URL, which can hold a username. It
+	// is nil for a refusal, whose text names the user and adds nothing.
+	Err error
+}
+
+// Result is what Fetch read.
+type Result struct {
+	Objects []*unstructured.Unstructured
+	// Listed holds every kind that was listed in full for the mode.
+	Listed  []schema.GroupKind
+	Skipped []Skipped
+}
 
 // resourceType describes one GroupVersionResource the dependency engine understands.
 type resourceType struct {
@@ -51,6 +89,10 @@ type resourceType struct {
 	// when one of its subjects is a ServiceAccount of the target namespace, or
 	// the system:serviceaccounts:<namespace> group.
 	namespaceSubjects bool
+}
+
+func (rt resourceType) groupKind() schema.GroupKind {
+	return schema.GroupKind{Group: rt.gvr.Group, Kind: strings.TrimSuffix(rt.listKind, "List")}
 }
 
 var supportedResources = []resourceType{
@@ -80,6 +122,26 @@ var supportedResources = []resourceType{
 	{
 		gvr:      schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"},
 		listKind: "PersistentVolumeClaimList",
+	},
+	{
+		gvr:           schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumes"},
+		listKind:      "PersistentVolumeList",
+		clusterScoped: true,
+	},
+	{
+		gvr:           schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"},
+		listKind:      "StorageClassList",
+		clusterScoped: true,
+	},
+	{
+		gvr:           schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingressclasses"},
+		listKind:      "IngressClassList",
+		clusterScoped: true,
+	},
+	{
+		gvr:           schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"},
+		listKind:      "PriorityClassList",
+		clusterScoped: true,
 	},
 
 	// RBAC
@@ -115,23 +177,53 @@ var supportedResources = []resourceType{
 	},
 }
 
-// NewClient builds a dynamic.Interface from the given kubeconfig path and
-// context name. Empty strings use defaults (standard kubeconfig resolution
-// and current-context, respectively).
-func NewClient(kubeconfigPath, contextName string) (dynamic.Interface, error) {
-	config, err := buildRESTConfig(kubeconfigPath, contextName)
+// Connect builds a client from a kubeconfig path and a context name. Empty
+// strings use the standard kubeconfig resolution and the current context. A
+// leading ~/ in the path stands for the home directory.
+func Connect(kubeconfig, contextName string) (Connection, error) {
+	path, err := expandHome(kubeconfig)
 	if err != nil {
-		return nil, err
+		return Connection{}, err
+	}
+
+	loader := newClientConfig(path, contextName)
+	config, err := buildRESTConfig(loader)
+	if err != nil {
+		return Connection{}, err
 	}
 
 	client, err := dynamic.NewForConfig(config)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create dynamic client: %w", err)
+		return Connection{}, fmt.Errorf("failed to create dynamic client: %w", err)
 	}
-	return client, nil
+
+	raw, err := loader.RawConfig()
+	if err != nil {
+		return Connection{}, fmt.Errorf("failed to build kubeconfig: %w", err)
+	}
+	name, namespace := contextInUse(raw, contextName)
+	return Connection{Client: client, Context: name, Namespace: namespace}, nil
 }
 
-func buildRESTConfig(kubeconfigPath, contextName string) (*rest.Config, error) {
+// expandHome replaces a leading ~/, which only a shell would otherwise do.
+func expandHome(path string) (string, error) {
+	rest, ok := strings.CutPrefix(path, "~/")
+	if !ok {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to expand %q: %w", path, err)
+	}
+	// A relative HOME would name a kubeconfig in the working directory, which
+	// may not be trusted.
+	if !filepath.IsAbs(home) {
+		return "", fmt.Errorf("failed to expand %q: $HOME is not an absolute path", path)
+	}
+	return filepath.Join(home, rest), nil
+}
+
+func newClientConfig(kubeconfigPath, contextName string) clientcmd.ClientConfig {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfigPath != "" {
 		rules.ExplicitPath = kubeconfigPath
@@ -142,9 +234,28 @@ func buildRESTConfig(kubeconfigPath, contextName string) (*rest.Config, error) {
 		overrides.CurrentContext = contextName
 	}
 
-	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
-		rules, overrides,
-	).ClientConfig()
+	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
+}
+
+// contextInUse returns the name and namespace of the context that the client
+// was built from. A context that names no server is not that one: client-go has
+// then fallen back to the cluster that the process runs in.
+func contextInUse(raw clientcmdapi.Config, contextName string) (name, namespace string) {
+	if contextName == "" {
+		contextName = raw.CurrentContext
+	}
+	selected := raw.Contexts[contextName]
+	if selected == nil {
+		return "", ""
+	}
+	if cluster := raw.Clusters[selected.Cluster]; cluster == nil || cluster.Server == "" {
+		return "", ""
+	}
+	return contextName, selected.Namespace
+}
+
+func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
+	config, err := loader.ClientConfig()
 	if err != nil {
 		return nil, fmt.Errorf("failed to build kubeconfig: %w", err)
 	}
@@ -161,47 +272,52 @@ func applyDefaultTimeout(config *rest.Config) {
 	}
 }
 
-// FetchResources lists all supported Kubernetes resource types from the cluster.
-// If allNamespaces is true, resources are listed across all namespaces and
-// cluster-scoped resources (ClusterRole, ClusterRoleBinding) are included.
-// When a specific namespace is given, ClusterRoles are skipped (they appear as
-// roleRef edge targets) and only ClusterRoleBindings granting access to that
-// namespace's ServiceAccounts are kept, since a binding is an edge source and
-// would otherwise be invisible.
+// Fetch lists all supported Kubernetes resource types from the cluster.
+// With AllNamespaces, resources are listed across all namespaces and
+// cluster-scoped resources are included. With one namespace, cluster-scoped
+// resources are left out (they appear as edge targets) except the
+// ClusterRoleBindings granting access to that namespace's ServiceAccounts,
+// since a binding is an edge source and would otherwise be invisible.
 //
 // The first type is listed alone, then the rest concurrently; results keep the
 // order of supportedResources.
-// A type that is not served (404) or fails is logged and skipped so the rest of
-// the graph is still built. An error is returned when the context ends, or when
-// types failed and none could be listed.
-func FetchResources(
-	ctx context.Context,
-	client dynamic.Interface,
-	namespace string,
-	allNamespaces bool,
-) ([]*unstructured.Unstructured, error) {
-	outcomes := listTypes(ctx, client, namespace, allNamespaces)
+// A type that is not served (404) or fails is skipped so the rest of the graph
+// is still built, and the failures worth a warning are returned in Skipped. An
+// error is returned when the context ends, or when types failed and none could
+// be listed.
+func Fetch(ctx context.Context, client dynamic.Interface, opts Options) (Result, error) {
+	if opts.AllNamespaces && opts.Namespace != "" {
+		return Result{}, errors.New("a namespace and all namespaces are mutually exclusive")
+	}
+	if !opts.AllNamespaces && opts.Namespace == "" {
+		return Result{}, errors.New("either a namespace or all namespaces must be set")
+	}
+
+	outcomes := listTypes(ctx, client, opts.Namespace, opts.AllNamespaces)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 
 	var (
-		result []*unstructured.Unstructured
+		result Result
 		sum    listSummary
 	)
 	for _, o := range outcomes {
 		if o.err != nil {
-			sum.record(o.rt, scopeNamespace(o.rt, namespace, allNamespaces), allNamespaces, o.err)
+			sum.record(o.rt, opts.AllNamespaces, o.err)
 			continue
 		}
 		sum.succeeded++
-		result = append(result, o.items...)
+		result.Listed = append(result.Listed, o.rt.groupKind())
+		result.Objects = append(result.Objects, o.items...)
 	}
 
-	if err := sum.finish(); err != nil {
-		return nil, err
+	skipped, err := sum.finish()
+	if err != nil {
+		return Result{}, err
 	}
-	log.WithField("func", "FetchResources").Infof("Fetched %d resources from cluster", len(result))
+	result.Skipped = skipped
+	log.WithField("func", "Fetch").Infof("Fetched %d resources from cluster", len(result.Objects))
 	return result, nil
 }
 
@@ -260,22 +376,21 @@ func failsEveryList(err error) bool {
 	return errors.As(err, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "getting credentials:")
 }
 
-// listSummary tallies the outcome of every list call so FetchResources can
+// listSummary tallies the outcome of every list call so Fetch can
 // decide whether a partial graph is still worth returning.
 type listSummary struct {
 	succeeded int
 	failed    []listFailure
 }
 
-// listFailure is held back until the outcome is known: per-type warnings are
-// only useful when the rest of the graph is returned.
+// listFailure is held back until the outcome is known: per-type skips are only
+// useful when the rest of the graph is returned.
 type listFailure struct {
-	rt        resourceType
-	namespace string
-	err       error
+	rt  resourceType
+	err error
 }
 
-func (s *listSummary) record(rt resourceType, namespace string, allNamespaces bool, err error) {
+func (s *listSummary) record(rt resourceType, allNamespaces bool, err error) {
 	fields := log.Fields{"func": "listSummary.record", "gvr": rt.gvr.String()}
 
 	switch {
@@ -288,54 +403,47 @@ func (s *listSummary) record(rt resourceType, namespace string, allNamespaces bo
 			rt.gvr.Resource,
 		)
 	default:
-		s.failed = append(s.failed, listFailure{rt: rt, namespace: namespace, err: err})
+		s.failed = append(s.failed, listFailure{rt: rt, err: err})
 	}
 }
 
-// warn logs the failure and returns its short reason for the summary.
-func (f listFailure) warn() string {
-	fields := log.Fields{"func": "listFailure.warn", "gvr": f.rt.gvr.String()}
-
+// reason is the short form of why the type could not be listed.
+func (f listFailure) reason() string {
 	if apierrors.IsForbidden(f.err) {
-		fields["namespace"] = f.namespace
-		log.WithFields(fields).Warn("Not permitted to list resource type")
-		return "forbidden"
+		return reasonForbidden
 	}
-
-	fields["error"] = f.err
-	// url.Error repeats the request URL, which can hold a username.
-	var urlErr *url.Error
-	if errors.As(f.err, &urlErr) {
-		fields["error"] = urlErr.Err
-	}
-	log.WithFields(fields).Warn("Failed to list resource type")
 	var status apierrors.APIStatus
 	if !errors.As(f.err, &status) {
-		return "unreachable"
+		return reasonUnreachable
 	}
 	return strconv.Itoa(int(status.Status().Code))
 }
 
-func (s *listSummary) finish() error {
-	fields := log.Fields{"func": "FetchResources"}
-
-	if s.succeeded == 0 && len(s.failed) > 0 {
-		return s.totalFailure()
-	}
-	if s.succeeded == 0 {
-		log.WithFields(fields).Warn("no supported resource types are served by this cluster")
-	}
-	if len(s.failed) == 0 {
+// cause is the error to report for the failure, as Skipped.Err describes it.
+func (f listFailure) cause() error {
+	if apierrors.IsForbidden(f.err) {
 		return nil
 	}
-
-	skipped := make([]string, len(s.failed))
-	for i, f := range s.failed {
-		skipped[i] = fmt.Sprintf("%s (%s)", f.rt.gvr.Resource, f.warn())
+	var urlErr *url.Error
+	if errors.As(f.err, &urlErr) {
+		return urlErr.Err
 	}
-	fields["skipped"] = len(skipped)
-	log.WithFields(fields).Warnf("Graph is incomplete, skipped resource types: [%s]", strings.Join(skipped, ", "))
-	return nil
+	return f.err
+}
+
+func (s *listSummary) finish() ([]Skipped, error) {
+	if s.succeeded == 0 && len(s.failed) > 0 {
+		return nil, s.totalFailure()
+	}
+	if s.succeeded == 0 {
+		log.WithField("func", "Fetch").Warn("no supported resource types are served by this cluster")
+	}
+
+	var skipped []Skipped
+	for _, f := range s.failed {
+		skipped = append(skipped, Skipped{Kind: f.rt.groupKind(), Reason: f.reason(), Err: f.cause()})
+	}
+	return skipped, nil
 }
 
 // totalFailure is the error for a run that listed nothing. Any API status error

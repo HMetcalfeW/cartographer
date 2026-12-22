@@ -2,9 +2,12 @@ package dependency
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -166,4 +169,25 @@ func (g *nodeGroup) children() []*nodeGroup {
 		groups[i] = g.inner[key]
 	}
 	return groups
+}
+
+// PrintableText writes every rune that strconv.IsPrint rejects, and every byte
+// that is not UTF-8, as its Go escape, so that a manifest cannot send control
+// sequences to the terminal.
+func PrintableText(s string) string {
+	var sb strings.Builder
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&sb, `\x%02x`, s[0])
+		case strconv.IsPrint(r):
+			sb.WriteString(s[:size])
+		default:
+			quoted := strconv.QuoteRune(r)
+			sb.WriteString(quoted[1 : len(quoted)-1])
+		}
+		s = s[size:]
+	}
+	return sb.String()
 }

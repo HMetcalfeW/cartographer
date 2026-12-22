@@ -496,7 +496,19 @@ func TestAnalyzeCluster_SettingsReachTheClient(t *testing.T) {
 			want: []string{"/apis/apps/v1/namespaces/prod/deployments", "/api/v1/namespaces/prod/secrets"},
 		},
 		{
+			name: "no namespace flag", namespaced: true,
+			want: []string{"/apis/apps/v1/namespaces/default/deployments", "/api/v1/namespaces/default/secrets"},
+		},
+		{
 			name: "all namespaces", args: []string{"-A"},
+			want: []string{
+				"/apis/apps/v1/deployments", "/api/v1/secrets", "/api/v1/persistentvolumes",
+				"/apis/storage.k8s.io/v1/storageclasses", "/apis/networking.k8s.io/v1/ingressclasses",
+				"/apis/scheduling.k8s.io/v1/priorityclasses",
+			},
+		},
+		{
+			name: "all namespaces win over a namespace", args: []string{"-A", "--namespace", "prod"},
 			want: []string{"/apis/apps/v1/deployments", "/api/v1/secrets"},
 		},
 	}
@@ -511,7 +523,7 @@ func TestAnalyzeCluster_SettingsReachTheClient(t *testing.T) {
 kind: Config
 clusters: [{name: a, cluster: {server: %q}}, {name: b, cluster: {server: %q}}]
 users: [{name: u, user: {}}]
-contexts: [{name: current, context: {cluster: a, user: u}}, {name: chosen, context: {cluster: b, user: u}}]
+contexts: [{name: current, context: {cluster: a, user: u}}, {name: chosen, context: {cluster: b, user: u, namespace: team}}]
 current-context: current
 `, current, chosen))
 			t.Setenv("KUBECONFIG", kubeconfig)

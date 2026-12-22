@@ -17,13 +17,13 @@ var (
 )
 
 // dotText escapes s for a quoted label or tooltip.
-func dotText(s string) string { return dotTextEscaper.Replace(printableText(s)) }
+func dotText(s string) string { return dotTextEscaper.Replace(PrintableText(s)) }
 
 // dotID writes the identifier of r. A backslash is doubled before control
 // characters are escaped, so that a newline and a written "\n" stay two IDs.
 // GraphViz replaces a name that starts with "%" by one of its own.
 func dotID(r Ref) string {
-	id := printableText(strings.ReplaceAll(r.ID(), `\`, `\\`))
+	id := PrintableText(strings.ReplaceAll(r.ID(), `\`, `\\`))
 	if strings.HasPrefix(id, "%") {
 		id = `\` + id
 	}

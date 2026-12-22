@@ -33,7 +33,7 @@ var (
 )
 
 // mermaidText escapes s for a quoted label.
-func mermaidText(s string) string { return mermaidEscaper.Replace(printableText(s)) }
+func mermaidText(s string) string { return mermaidEscaper.Replace(PrintableText(s)) }
 
 // GenerateMermaid produces a Mermaid flowchart (left-to-right) with resources
 // color-coded by category via classDef directives, in subgraphs by namespace
