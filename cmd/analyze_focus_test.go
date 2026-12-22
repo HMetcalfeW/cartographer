@@ -187,6 +187,8 @@ func TestAnalyzeCommand_FocusPatterns(t *testing.T) {
 func TestAnalyzeCommand_FocusNoMatch(t *testing.T) {
 	const noMatch = ": no resource matches"
 	const hint = "; for the kind, write --focus "
+	const excluded = noMatch + "; what it matches is excluded by --exclude, the config or the default " +
+		"(--exclude '' excludes nothing)"
 
 	tests := []struct {
 		name string
@@ -200,8 +202,11 @@ func TestAnalyzeCommand_FocusNoMatch(t *testing.T) {
 		{name: "a kind alone", args: []string{"--focus", "Deployment"}, want: "Deployment" + noMatch + hint + "'Deployment/*'"},
 		{name: "a kind alone in lower case", args: []string{"--focus", "ingress"}, want: "ingress" + noMatch + hint + "'ingress/*'"},
 		{name: "a kind that is absent", args: []string{"--focus", "StatefulSet"}, want: "StatefulSet" + noMatch},
-		{name: "excluded by name", args: []string{"--focus", "Deployment/api", "--exclude", "Deployment/api"}, want: "Deployment/api" + noMatch},
-		{name: "excluded by kind", args: []string{"--focus", "Deployment", "--exclude", "Deployment"}, want: "Deployment" + noMatch},
+		{name: "excluded by name", args: []string{"--focus", "Deployment/api", "--exclude", "Deployment/api"}, want: "Deployment/api" + excluded},
+		{name: "excluded by kind", args: []string{"--focus", "Deployment/*", "--exclude", "Deployment"}, want: "Deployment/*" + excluded},
+		{name: "an excluded kind alone", args: []string{"--focus", "Deployment", "--exclude", "Deployment"}, want: "Deployment" + noMatch},
+		{name: "a kind in a namespace", args: []string{"--focus", "default/deployment"}, want: "default/deployment" + noMatch + hint + "'default/deployment/*'"},
+		{name: "a kind in another namespace", args: []string{"--focus", "prod/Deployment"}, want: "prod/Deployment" + noMatch},
 	}
 
 	for _, tt := range tests {

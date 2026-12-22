@@ -177,27 +177,3 @@ func onlyMatch(in *input, g *dependency.Graph, p dependency.Pattern) (dependency
 	return dependency.Ref{}, fmt.Errorf("%s matches %d resources; give one of:%s",
 		dependency.PrintableText(p.String()), len(refs), list.String())
 }
-
-// mustMatch is matching in g, a graph of in, with an error when nothing does.
-// option is the flag that gave the pattern, with a space after it, or empty for
-// an argument.
-func mustMatch(in *input, g *dependency.Graph, p dependency.Pattern, option string) ([]dependency.Ref, error) {
-	if refs := matching(g, p); len(refs) > 0 {
-		return refs, nil
-	}
-
-	entry := p.String()
-	err := fmt.Errorf("%s%s: no resource matches", option, entry)
-	// Someone who copies the name of a Pod from kubectl must learn that it is
-	// there, and hidden.
-	if len(matching(in.fullGraph(), p)) > 0 {
-		return nil, fmt.Errorf("%w; what it matches is excluded by --exclude, the config or the default "+
-			"(--exclude '' excludes nothing)", err)
-	}
-	// "Kind" alone is read as a name, and "namespace/Kind" as a kind and a name,
-	// so show how to write the kind. ParsePattern rejects a fourth part.
-	if kind, parseErr := dependency.ParsePattern(entry + "/*"); parseErr == nil && len(matching(g, kind)) > 0 {
-		err = fmt.Errorf("%w; for the kind, write %s'%s/*'", err, option, entry)
-	}
-	return nil, err
-}

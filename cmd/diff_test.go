@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -337,36 +336,6 @@ func TestDiffCommand_ControlCharacters(t *testing.T) {
 			if format == formatJSON {
 				assert.True(t, json.Valid([]byte(out)), out)
 			}
-		})
-	}
-}
-
-func TestRejectEmptyOut(t *testing.T) {
-	tests := []struct {
-		name    string
-		args    []string
-		message string
-	}{
-		{name: "not given"},
-		{name: "a file", args: []string{"--out", "f"}},
-		{name: "stdout", args: []string{"--out", "-"}},
-		{name: "empty", args: []string{"--out", ""}, message: "--out is empty"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cmd := &cobra.Command{}
-			cmd.Flags().String("out", "", "")
-			require.NoError(t, cmd.ParseFlags(tt.args))
-
-			err := rejectEmptyOut(cmd)
-
-			if tt.message == "" {
-				assert.NoError(t, err)
-				return
-			}
-			var usage usageError
-			assert.ErrorAs(t, err, &usage)
-			assert.EqualError(t, err, tt.message)
 		})
 	}
 }

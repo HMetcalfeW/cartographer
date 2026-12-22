@@ -177,7 +177,7 @@ func TestAnalyzeCommand_ExcludeNames_ShownNamespace(t *testing.T) {
 	t.Run("cluster-scoped objects have no namespace", func(t *testing.T) {
 		config := writeTestInput(t, "exclude:\n  names: [default/ClusterRoleBinding/*]\n")
 
-		out := analyze(t, excludeNamesYAML, "json", false, "--config", config, "--out", "")
+		out := analyze(t, excludeNamesYAML, "json", false, "--config", config)
 
 		assertNamed(t, out, resources{present: []string{"ClusterRoleBinding/system:node"}})
 	})

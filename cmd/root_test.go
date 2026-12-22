@@ -76,7 +76,7 @@ func TestMain_UsageErrors(t *testing.T) {
 		{name: "all namespaces of a file", args: []string{"analyze", manifest, "--cluster=false", "-A"}, message: "--all-namespaces can only be used with --cluster", hint: usageHint},
 		{name: "unknown format", args: []string{"analyze", manifest, "-o", "gif"}, message: `unknown output format "gif": use tree, dot, mermaid, json, png or svg`, hint: usageHint},
 		{name: "image on stdout", args: []string{"analyze", manifest, "-o", "png"}, message: "-o png needs --out FILE, or --out - for stdout", hint: usageHint},
-		{name: "svg to an empty output file", args: []string{"analyze", manifest, "-o", "svg", "--out", ""}, message: "-o svg needs --out FILE, or --out - for stdout", hint: usageHint},
+		{name: "svg to an empty output file", args: []string{"analyze", manifest, "-o", "svg", "--out", ""}, message: "--out is empty", hint: usageHint},
 	}
 
 	for _, tt := range tests {

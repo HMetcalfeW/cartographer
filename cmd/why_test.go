@@ -9,8 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 const (
@@ -404,52 +402,6 @@ func TestWhyCommand_Excluded(t *testing.T) {
 		stderr := assertWhyError(t, ownedPod, "Pod/web-2: no resource matches\n", "Pod/web-2")
 
 		assert.NotContains(t, stderr, "excluded")
-	})
-}
-
-// analyze is to call mustMatch for --focus, so the flag is named in front of
-// the pattern.
-func TestMustMatch_Option(t *testing.T) {
-	in := loadInput(t, config{}, ownedPod, "")
-	tests := []struct {
-		entry, want string
-	}{
-		{entry: "Secret", want: "--focus Secret: no resource matches"},
-		{entry: "default/absent", want: "--focus default/absent: no resource matches"},
-		{entry: "Pod/web-1", want: "--focus Pod/web-1: " + strings.TrimSuffix(excludedMatch, "\n")},
-	}
-	for _, tt := range tests {
-		t.Run(tt.entry, func(t *testing.T) {
-			p, err := dependency.ParsePattern(tt.entry)
-			require.NoError(t, err)
-
-			_, err = mustMatch(in, in.graph(), p, "--focus ")
-
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.want)
-		})
-	}
-
-	t.Run("the kind hint names the flag", func(t *testing.T) {
-		in := loadInput(t, config{}, whyShop, "")
-		p, err := dependency.ParsePattern("default/secret")
-		require.NoError(t, err)
-
-		_, err = mustMatch(in, in.graph(), p, "--focus ")
-
-		assert.EqualError(t, err,
-			"--focus default/secret: no resource matches; for the kind, write --focus 'default/secret/*'")
-	})
-
-	t.Run("a match", func(t *testing.T) {
-		in := loadInput(t, config{}, whyShop, "")
-		p, err := dependency.ParsePattern("Ingress/shop")
-		require.NoError(t, err)
-
-		refs, err := mustMatch(in, in.graph(), p, "")
-
-		require.NoError(t, err)
-		assert.Len(t, refs, 1)
 	})
 }
 

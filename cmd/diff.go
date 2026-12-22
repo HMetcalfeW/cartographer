@@ -104,15 +104,6 @@ func (o *diffOptions) validate(cmd *cobra.Command) error {
 	return nil
 }
 
-// rejectEmptyOut rejects an --out without a name, as an unset shell variable
-// gives, which would print to stdout and leave the file missing.
-func rejectEmptyOut(cmd *cobra.Command) error {
-	if out := cmd.Flags().Lookup("out"); out.Changed && out.Value.String() == "" {
-		return usagef("--out is empty")
-	}
-	return nil
-}
-
 // renderDiff writes d in one of diffFormats.
 func renderDiff(d dependency.Diff, format string) []byte {
 	switch format {
