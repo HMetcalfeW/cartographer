@@ -177,7 +177,9 @@ func (g *nodeGroup) children() []*nodeGroup {
 
 // PrintableText writes every rune that strconv.IsPrint rejects, and every byte
 // that is not UTF-8, as its Go escape, so that a manifest cannot send control
-// sequences to the terminal.
+// sequences to the terminal. It also writes the "[" of "##[", and the first ":"
+// of text that starts with "::", as an escape: the GitHub runner reads the first
+// anywhere in a line, and the second after spaces, as a command.
 func PrintableText(s string) string {
 	var sb strings.Builder
 	for len(s) > 0 {
@@ -193,5 +195,9 @@ func PrintableText(s string) string {
 		}
 		s = s[size:]
 	}
-	return sb.String()
+	text := strings.ReplaceAll(sb.String(), "##[", `##\x5b`)
+	if rest := strings.TrimLeft(text, " "); strings.HasPrefix(rest, "::") {
+		text = text[:len(text)-len(rest)] + `\x3a` + rest[1:]
+	}
+	return text
 }
