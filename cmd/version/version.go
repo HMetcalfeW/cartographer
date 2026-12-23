@@ -2,16 +2,50 @@ package version
 
 import (
 	"fmt"
+	"runtime/debug"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
 
+const (
+	unsetVersion = "dev"
+	unsetStamp   = "unknown"
+	// develVersion is what Go records for a build whose version it does not know.
+	develVersion = "(devel)"
+)
+
 // Build-time variables set via -ldflags.
 var (
-	Version = "dev"
-	Commit  = "unknown"
-	Date    = "unknown"
+	Version = unsetVersion
+	Commit  = unsetStamp
+	Date    = unsetStamp
 )
+
+// stamp is what the version command says about a binary.
+type stamp struct{ version, commit, date string }
+
+// choose returns set, which holds what -ldflags set, or what info knows when
+// they set nothing. info may be nil.
+func choose(set stamp, info *debug.BuildInfo) stamp {
+	if set != (stamp{unsetVersion, unsetStamp, unsetStamp}) || info == nil {
+		return set
+	}
+	if v := info.Main.Version; v != "" && v != develVersion {
+		// Releases print the version without the v of its tag.
+		set.version = strings.TrimPrefix(v, "v")
+	}
+	// `go install module@version` records no VCS settings.
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			set.commit = s.Value
+		case "vcs.time":
+			set.date = s.Value
+		}
+	}
+	return set
+}
 
 // NewCommand returns the version subcommand.
 func NewCommand() *cobra.Command {
@@ -20,7 +54,10 @@ func NewCommand() *cobra.Command {
 		Short:   "Print the version of Cartographer",
 		Example: "  cartographer version",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "cartographer %s (commit: %s, built: %s)\n", Version, Commit, Date)
+			// info is nil for a binary that records none.
+			info, _ := debug.ReadBuildInfo()
+			s := choose(stamp{Version, Commit, Date}, info)
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "cartographer %s (commit: %s, built: %s)\n", s.version, s.commit, s.date)
 			return err
 		},
 	}
