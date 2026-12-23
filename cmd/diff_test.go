@@ -327,6 +327,7 @@ func TestDiffCommand_Help(t *testing.T) {
 	assert.Contains(t, out, "its own labels do not count")
 	assert.Contains(t, out, "Compare rendered manifests on both sides")
 	assert.Contains(t, out, "helm get manifest shop > old.yaml")
+	assert.Contains(t, out, "-f values.yaml --no-hooks | cartographer diff old.yaml -")
 	assert.NotContains(t, out, "live.yaml")
 	assert.NotContains(t, out, "--cluster")
 }

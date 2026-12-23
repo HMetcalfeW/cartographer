@@ -1091,17 +1091,120 @@ func TestDiff_ChangedFormats(t *testing.T) {
 	})
 }
 
-func TestDiff_MarkdownChangedRowCap(t *testing.T) {
-	node := dependency.ChangedNode{Ref: shopRef("ConfigMap", "cfg")}
-	for i := range 25 {
+// changedNode is a changed ConfigMap that n Deployments d00, d01, ... need.
+func changedNode(name string, n int) dependency.ChangedNode {
+	node := dependency.ChangedNode{Ref: shopRef("ConfigMap", name)}
+	for i := range n {
 		node.NeededBy = append(node.NeededBy,
 			dependency.Dependent{From: shopRef("Deployment", fmt.Sprintf("d%02d", i)), Reason: "envFrom"})
 	}
+	return node
+}
 
-	out := dependency.Diff{ChangedNodes: []dependency.ChangedNode{node}, AddedLinks: numberedLinks(2)}.Markdown()
+// neededByRows are the table rows of the first n dependents of changedNode(name, ...).
+func neededByRows(name string, n int) []string {
+	rows := make([]string, n)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("| needs it | `shop/Deployment/d%02d` | `shop/ConfigMap/%s` | `envFrom` |", i, name)
+	}
+	return rows
+}
 
-	assert.Len(t, tableRows(out), 20)
-	assert.Contains(t, out, "|\n\nand 8 more\n")
+func TestDiff_MarkdownManyDependents(t *testing.T) {
+	d := dependency.Diff{
+		ChangedNodes: []dependency.ChangedNode{changedNode("cfg", 25), changedNode("e", 0), changedNode("f", 0)},
+		AddedLinks:   numberedLinks(1),
+	}
+
+	t.Run("Markdown keeps every change", func(t *testing.T) {
+		out := d.Markdown()
+
+		want := append([]string{"| ~ resource | `shop/ConfigMap/cfg` |  |  |"}, neededByRows("cfg", 5)...)
+		want = append(want,
+			"| needs it | and 20 more | `shop/ConfigMap/cfg` |  |",
+			"| ~ resource | `shop/ConfigMap/e` |  |  |",
+			"| ~ resource | `shop/ConfigMap/f` |  |  |",
+			"| + link | `shop/Deployment/api` | `shop/ConfigMap/c00` | `envFrom` |",
+		)
+		assert.Equal(t, want, tableRows(out))
+		assert.NotContains(t, out, " more\n")
+	})
+
+	t.Run("text and JSON are complete", func(t *testing.T) {
+		text, doc := d.Text(), d.JSON()
+
+		assert.Equal(t, 25, strings.Count(text, "    needed by "))
+		assert.Equal(t, 25, strings.Count(doc, `"from": "shop/Deployment/d`))
+		assert.NotContains(t, text+doc, " more")
+	})
+
+	for dependents, last := range map[int]string{5: "", 6: "| needs it | and 1 more | `shop/ConfigMap/cfg` |  |"} {
+		t.Run(fmt.Sprintf("%d dependents", dependents), func(t *testing.T) {
+			out := dependency.Diff{ChangedNodes: []dependency.ChangedNode{changedNode("cfg", dependents)}}.Markdown()
+
+			want := append([]string{"| ~ resource | `shop/ConfigMap/cfg` |  |  |"}, neededByRows("cfg", 5)...)
+			if last != "" {
+				want = append(want, last)
+			}
+			assert.Equal(t, want, tableRows(out))
+		})
+	}
+
+	t.Run("21 changes", func(t *testing.T) {
+		out := dependency.Diff{
+			ChangedNodes: []dependency.ChangedNode{changedNode("cfg", 6)},
+			AddedLinks:   numberedLinks(20),
+		}.Markdown()
+
+		rows := tableRows(out)
+		assert.Len(t, rows, 1+6+19)
+		assert.Equal(t, 19, countContaining(rows, "| + link |"))
+		assert.Contains(t, out, "|\n\nand 1 more\n")
+	})
+}
+
+// The byte limit falls inside the rows of a changed resource: they are written
+// whole or not at all.
+func TestDiff_MarkdownDependentBytes(t *testing.T) {
+	withLastDependent := func(length int) dependency.Diff {
+		node := changedNode("cfg", 2)
+		node.NeededBy[1].From.Name = strings.Repeat("x", length)
+		return dependency.Diff{
+			AddedNodes:   []dependency.Ref{shopRef("ConfigMap", "a")},
+			ChangedNodes: []dependency.ChangedNode{node},
+		}
+	}
+	short := withLastDependent(1).Markdown()
+	fits := 30_000 - len(short[strings.Index(short, "| Change |"):]) + 1
+
+	t.Run("at the limit", func(t *testing.T) {
+		out := withLastDependent(fits).Markdown()
+
+		assert.Len(t, out[strings.Index(out, "| Change |"):], 30_000)
+		assert.Len(t, tableRows(out), 4)
+		assert.NotContains(t, out, " more\n")
+	})
+
+	t.Run("one byte over", func(t *testing.T) {
+		out := withLastDependent(fits + 1).Markdown()
+
+		assert.Equal(t, []string{"| + resource | `shop/ConfigMap/a` |  |  |"}, tableRows(out))
+		assert.Contains(t, out, "|\n\nand 1 more\n")
+	})
+
+	t.Run("very long hostile names", func(t *testing.T) {
+		long := strings.Repeat("<|`\n", 5_000)
+		node := changedNode(long, 25)
+		for i := range node.NeededBy {
+			node.NeededBy[i].From.Name = long
+		}
+
+		out := dependency.Diff{ChangedNodes: []dependency.ChangedNode{node, changedNode("b", 0)}}.Markdown()
+
+		assert.Less(t, len(out), 65_536)
+		assert.Empty(t, tableRows(out))
+		assert.Contains(t, out, "| --- |\n\nand 2 more\n")
+	})
 }
 
 // TestDiff_ChangedSecretValues changes every part of a Secret, and no field name
@@ -1150,9 +1253,66 @@ func TestDiff_ChangedHostileNames(t *testing.T) {
 		"| needs it | `" + from + "` | `shop/Secret/b\\x7cc\\x60d<img>\\r\\n` | `r\\n\\x1b\\x7c\\x60` |",
 	}, tableRows(d.Markdown()))
 
+	// The row that counts the further dependents names the resource too.
+	many := dependency.ChangedNode{Ref: changed, NeededBy: changedNode("cfg", 6).NeededBy}
+	assert.Contains(t, dependency.Diff{ChangedNodes: []dependency.ChangedNode{many}}.Markdown(),
+		"\n| needs it | and 1 more | `shop/Secret/b\\x7cc\\x60d<img>\\r\\n` |  |\n")
+
 	out := d.JSON()
 	assert.True(t, json.Valid([]byte(out)), out)
 	assert.NotContains(t, out, "\x1b")
 	assert.NotContains(t, out, "\u202e")
 	assert.Contains(t, out, `\u202e`)
+}
+
+// An owner reference draws a link from the owner, which need not be declared.
+func TestCompare_ChangedOwner(t *testing.T) {
+	secret := func(value string) string {
+		return "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: s, ownerReferences: " +
+			"[{apiVersion: external-secrets.io/v1, kind: ExternalSecret, name: db, uid: u}]}\n" +
+			"data: {k: " + value + "}\n"
+	}
+	const (
+		owner = "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: s}\n"
+		id    = "s/ExternalSecret.external-secrets.io/db"
+	)
+	before, after := secret("b25l"), secret("dHdv")
+
+	tests := []struct {
+		name          string
+		before, after string
+		resource      string
+		mark          string
+		changed       bool
+	}{
+		{name: "declared by neither", before: before, after: after},
+		{name: "declared by OLD only", before: manifests(before, owner), after: after, resource: "- resource " + id},
+		{
+			name: "declared by NEW only", before: before, after: manifests(after, owner),
+			resource: "+ resource " + id, mark: ", added", changed: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := compareYAML(t, tt.before, tt.after)
+
+			want := []string{"~ resource s/Secret/db", "    needed by " + id + " (ownerRef)" + tt.mark, "1 resource changed"}
+			if tt.resource != "" {
+				want = []string{tt.resource, want[0], want[1], "2 resources changed"}
+			}
+			assert.Equal(t, lines(want...), d.Text())
+
+			var doc struct {
+				Resources struct {
+					Changed []struct {
+						NeededBy []struct{ Changed bool }
+					}
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(d.JSON()), &doc))
+			require.Len(t, doc.Resources.Changed, 1)
+			require.Len(t, doc.Resources.Changed[0].NeededBy, 1)
+			assert.Equal(t, tt.changed, doc.Resources.Changed[0].NeededBy[0].Changed)
+		})
+	}
 }

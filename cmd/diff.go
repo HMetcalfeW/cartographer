@@ -46,7 +46,7 @@ The exit code is 0 when nothing changed, 1 when something did, and 2 on an
 error. --out writes its file whether or not something changed.`,
 		Example: `  cartographer diff ./main ./branch
   helm get manifest shop > old.yaml
-  helm template shop ./chart | cartographer diff old.yaml -
+  helm template shop ./chart -f values.yaml --no-hooks | cartographer diff old.yaml -
   cartographer diff old.yaml new.yaml -o markdown --out comment.md`,
 		Args: diffArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

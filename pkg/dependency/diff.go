@@ -19,6 +19,9 @@ const (
 	diffSchemaVersion   = 1
 	diffMaxTableRows    = 20
 	diffMaxDiagramLinks = 40
+	// diffMaxDependents bounds the table rows of the dependents of one changed
+	// resource.
+	diffMaxDependents = 5
 	// diffMaxSectionBytes bounds the table and the diagram each, because
 	// GitHub rejects a comment over 65,536 characters and nothing bounds the
 	// length of a name.
@@ -85,6 +88,8 @@ type diffChange struct {
 	to, reason string
 	// mark says that a dependent is itself changed or added.
 	mark string
+	// neededBy holds the dependents of a changed resource.
+	neededBy []diffChange
 }
 
 func (c diffChange) label() string {
@@ -106,6 +111,26 @@ func (c diffChange) line() string {
 		return c.label() + " " + c.from
 	}
 	return fmt.Sprintf("%s %s -> %s (%s)", c.label(), c.from, c.to, c.reason)
+}
+
+func (c diffChange) tableRow() string {
+	return fmt.Sprintf("| %s | %s | %s | %s |\n",
+		c.label(), diffCell(c.from), diffCell(c.to), diffCell(c.reason))
+}
+
+// tableRows is the row of a change, followed by those of its first dependents
+// and, if it has more, one that says how many.
+func (c diffChange) tableRows() string {
+	var sb strings.Builder
+	sb.WriteString(c.tableRow())
+	shown := min(len(c.neededBy), diffMaxDependents)
+	for _, dep := range c.neededBy[:shown] {
+		sb.WriteString(dep.tableRow())
+	}
+	if more := len(c.neededBy) - shown; more > 0 {
+		fmt.Fprintf(&sb, "| needs it | and %d more | %s |  |\n", more, diffCell(c.from))
+	}
+	return sb.String()
 }
 
 type diffSides[T any] struct {
@@ -160,7 +185,7 @@ func Compare(before, after *Graph) Diff {
 		RemovedLinks: onlyIn(oldLinks, newLinks, compareLinks),
 	}
 	changed := changedRefs(before, after, oldNodes, newNodes)
-	d.ChangedNodes = withDependents(changed, oldNodes, newLinks)
+	d.ChangedNodes = withDependents(changed, oldNodes, newNodes, newLinks)
 
 	slog.Debug("Compared graphs",
 		"resources", len(d.AddedNodes)+len(d.RemovedNodes)+len(d.ChangedNodes),
@@ -244,16 +269,19 @@ func annotationsOf(obj *unstructured.Unstructured) any {
 
 // withDependents returns the changed resources sorted by ID, each with the links
 // of the new graph that end at it.
-func withDependents(changed, oldNodes map[string]Ref, newLinks map[linkID]Link) []ChangedNode {
+func withDependents(changed, oldNodes, newNodes map[string]Ref, newLinks map[linkID]Link) []ChangedNode {
 	neededBy := make(map[string][]Dependent)
 	for id, l := range newLinks {
 		if _, ok := changed[id.to]; !ok {
 			continue
 		}
+		// An owner that no input declares has a link too, and is not added.
+		_, declared := newNodes[id.from]
 		_, existed := oldNodes[id.from]
 		_, isChanged := changed[id.from]
+		added := declared && !existed
 		neededBy[id.to] = append(neededBy[id.to],
-			Dependent{From: l.From, Reason: l.Reason, Changed: isChanged || !existed, Added: !existed})
+			Dependent{From: l.From, Reason: l.Reason, Changed: isChanged || added, Added: added})
 	}
 
 	var nodes []ChangedNode
@@ -302,6 +330,9 @@ func (d Diff) Text() string {
 	var sb strings.Builder
 	for _, c := range append(d.resourceChanges(), d.linkChanges()...) {
 		sb.WriteString(c.line() + "\n")
+		for _, dep := range c.neededBy {
+			sb.WriteString(dep.line() + "\n")
+		}
 	}
 	sb.WriteString(d.summary() + "\n")
 	return sb.String()
@@ -327,25 +358,24 @@ func (d Diff) resourceChanges() []diffChange {
 	}
 	add(diffAdded, d.AddedNodes)
 	add(diffRemoved, d.RemovedNodes)
-	return append(changes, d.changedRows()...)
+	return append(changes, d.changedResources()...)
 }
 
-// changedRows is a row for each changed resource, followed by its dependents.
-func (d Diff) changedRows() []diffChange {
-	var rows []diffChange
-	for _, n := range d.ChangedNodes {
-		id := PrintableText(n.ID())
-		rows = append(rows, diffChange{sign: diffChanged, from: id})
+func (d Diff) changedResources() []diffChange {
+	changes := make([]diffChange, len(d.ChangedNodes))
+	for i, n := range d.ChangedNodes {
+		c := diffChange{sign: diffChanged, from: PrintableText(n.ID())}
 		for _, dep := range n.NeededBy {
-			rows = append(rows, diffChange{
+			c.neededBy = append(c.neededBy, diffChange{
 				from:   PrintableText(dep.From.ID()),
-				to:     id,
+				to:     c.from,
 				reason: PrintableText(dep.Reason),
 				mark:   dep.mark(),
 			})
 		}
+		changes[i] = c
 	}
-	return rows
+	return changes
 }
 
 func (d Diff) linkChanges() []diffChange {
@@ -426,19 +456,18 @@ func (d Diff) Markdown() string {
 func writeDiffTable(sb *strings.Builder, changes []diffChange) {
 	var table strings.Builder
 	table.WriteString(diffTableHeader)
-	rows := 0
+	shown := 0
 	for _, c := range changes[:min(len(changes), diffMaxTableRows)] {
-		row := fmt.Sprintf("| %s | %s | %s | %s |\n",
-			c.label(), diffCell(c.from), diffCell(c.to), diffCell(c.reason))
-		if table.Len()+len(row) > diffMaxSectionBytes {
+		rows := c.tableRows()
+		if table.Len()+len(rows) > diffMaxSectionBytes {
 			break
 		}
-		table.WriteString(row)
-		rows++
+		table.WriteString(rows)
+		shown++
 	}
 	sb.WriteString(table.String())
 	// The blank line keeps GitHub from reading this as one more row.
-	if more := len(changes) - rows; more > 0 {
+	if more := len(changes) - shown; more > 0 {
 		fmt.Fprintf(sb, "\nand %d more\n", more)
 	}
 }
