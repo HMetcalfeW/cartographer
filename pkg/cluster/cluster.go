@@ -27,6 +27,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/tools/pager"
+
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 const (
@@ -226,7 +228,7 @@ func Connect(kubeconfig, contextName string) (Connection, error) {
 	loader := newClientConfig(path, contextName)
 	raw, err := loader.RawConfig()
 	if err != nil {
-		return Connection{}, loadError(err)
+		return Connection{}, loadError(loader, err)
 	}
 	// client-go repeats a URL that it cannot use, password included, in errors
 	// that share no type, so each URL is checked before client-go can report it.
@@ -365,7 +367,7 @@ func checkServerURL(clusterName string, cluster *clientcmdapi.Cluster, config *r
 func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
 	config, err := loader.ClientConfig()
 	if err != nil {
-		return nil, loadError(err)
+		return nil, loadError(loader, err)
 	}
 	applyDefaultTimeout(config)
 	// A run is one short burst of lists, which client-go's default of 5 per
@@ -377,7 +379,7 @@ func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
 
 // loadError is the error for a kubeconfig that client-go cannot load. One that
 // quotes the file is rebuilt, so that nothing wraps the original.
-func loadError(err error) error {
+func loadError(loader clientcmd.ClientConfig, err error) error {
 	errs := []error{err}
 	if aggregate, ok := errors.AsType[utilerrors.Aggregate](err); ok {
 		errs = slices.Clone(aggregate.Errors())
@@ -391,7 +393,21 @@ func loadError(err error) error {
 	if rebuilt {
 		err = utilerrors.NewAggregate(errs)
 	}
+	err = onOneLine(err, loader.ConfigAccess().GetLoadingPrecedence())
 	return fmt.Errorf("failed to build kubeconfig: %w", err)
+}
+
+// onOneLine escapes the kubeconfig paths that client-go puts into its messages
+// as they are.
+func onOneLine(err error, paths []string) error {
+	msg := err.Error()
+	for _, path := range paths {
+		msg = strings.ReplaceAll(msg, path, dependency.PrintableText(path))
+	}
+	if msg == err.Error() {
+		return err
+	}
+	return errors.New(msg)
 }
 
 // withoutDump cuts msg at its earliest marker: a dump can hold the text of

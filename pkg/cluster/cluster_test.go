@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -583,7 +584,13 @@ func TestFetch_NotFoundIsSkippedQuietly(t *testing.T) {
 	assert.Len(t, result.Listed, 18)
 
 	assert.Empty(t, logs.At(slog.LevelWarn), "NotFound must not warn")
-	assert.Contains(t, logs.Messages(slog.LevelDebug), "Resource type not served")
+	assert.Equal(t, []logtest.Record{{
+		Level:   slog.LevelDebug,
+		Message: "Resource type not served",
+		Attrs:   map[string]any{"gvr": "networking.k8s.io/v1, Resource=ingresses"},
+	}}, slices.DeleteFunc(logs.At(slog.LevelDebug), func(r logtest.Record) bool {
+		return r.Message != "Resource type not served"
+	}))
 	assert.Empty(t, logs.At(slog.LevelInfo), "progress is not logged")
 }
 

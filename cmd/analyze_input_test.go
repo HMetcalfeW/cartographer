@@ -776,6 +776,60 @@ func TestAnalyzeCommand_ParseErrorNamesSource(t *testing.T) {
 	}
 }
 
+// A line break or another control character in a file name must not split the
+// message that names the file.
+func TestMain_PathsInErrorsStayOnOneLine(t *testing.T) {
+	const (
+		name  = "a\nb\x1bc"
+		shown = `a\nb\x1bc`
+	)
+	dir := t.TempDir()
+	broken := filepath.Join(dir, name+".yaml")
+	writeFile(t, broken, "kind: [\n")
+	comments := filepath.Join(dir, name+"-comments.yaml")
+	writeFile(t, comments, "# nothing\n")
+	locked := filepath.Join(dir, name+"-locked.yaml")
+	writeFile(t, locked, "# nothing\n")
+	require.NoError(t, os.Chmod(locked, 0))
+	bare := filepath.Join(dir, name+"-bare")
+	require.NoError(t, os.Mkdir(bare, 0o700))
+	app := writeTestInput(t, multiResourceYAML)
+	missing := filepath.Join(dir, name+"-gone")
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+		// unreadable needs a user whom the file mode stops.
+		unreadable bool
+	}{
+		{name: "a path that is not there", args: []string{"analyze", missing}, want: "failed to read input file: stat "},
+		{name: "a file that cannot be read", args: []string{"analyze", locked}, want: "failed to read input file: open ", unreadable: true},
+		{name: "a file that does not parse", args: []string{"analyze", broken}, want: "failed to parse YAML content: "},
+		{name: "a file without objects", args: []string{"analyze", comments}, want: "no Kubernetes objects in "},
+		{name: "one of several that does not parse", args: []string{"analyze", app, broken}, want: ": document 1: "},
+		{name: "a folder without objects", args: []string{"analyze", bare}, want: "no Kubernetes objects found under "},
+		{name: "a baseline that is not there", args: []string{"check", app, "--baseline", missing}, want: "failed to open baseline: open "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.unreadable && os.Geteuid() == 0 {
+				t.Skip("root reads everything")
+			}
+
+			code, stdout, stderr := run(t, "", tt.args...)
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			lines := assertPrintable(t, stderr)
+			require.Len(t, lines, 1, "%q", stderr)
+			assert.Contains(t, lines[0], tt.want)
+			assert.Contains(t, lines[0], shown)
+		})
+	}
+}
+
 func TestAnalyzeCommand_TerminalStdin(t *testing.T) {
 	t.Run("no argument is a usage error", func(t *testing.T) {
 		code, stdout, stderr := runWith(t, terminal{unread{t}}, "analyze")
