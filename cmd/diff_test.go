@@ -46,11 +46,13 @@ metadata: {name: api-flags, namespace: shop}
 `
 	diffText = "+ resource shop/ConfigMap/api-flags\n" +
 		"- resource shop/Secret/api-legacy\n" +
+		"~ resource shop/Deployment/api\n" +
 		"+ link shop/Deployment/api -> shop/ConfigMap/api-flags (envFrom)\n" +
 		"- link shop/Deployment/api -> shop/Secret/api-legacy (envFrom)\n" +
-		"2 resources and 2 links changed\n"
-	noChangesJSON = `{"schemaVersion":1,"resources":{"added":[],"removed":[]},"links":{"added":[],"removed":[]}}`
-	noChanges     = "<!-- cartographer-diff -->\nNo dependency changes.\n"
+		"3 resources and 2 links changed\n"
+	noChangesJSON = `{"schemaVersion":1,"resources":{"added":[],"removed":[],"changed":[]},` +
+		`"links":{"added":[],"removed":[]}}`
+	noChanges = "<!-- cartographer-diff -->\nNo dependency changes.\n"
 
 	// unwritten names no namespace, and written names shop.
 	unwritten = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: flags}\n"
@@ -96,7 +98,8 @@ func TestDiffCommand_Formats(t *testing.T) {
 		out := assertDiff(t, exitFound, "", before, after, "-o", "json")
 
 		assert.JSONEq(t, `{"schemaVersion":1,
-			"resources":{"added":["shop/ConfigMap/api-flags"],"removed":["shop/Secret/api-legacy"]},
+			"resources":{"added":["shop/ConfigMap/api-flags"],"removed":["shop/Secret/api-legacy"],
+				"changed":[{"id":"shop/Deployment/api","neededBy":[]}]},
 			"links":{
 				"added":[{"from":"shop/Deployment/api","to":"shop/ConfigMap/api-flags","reason":"envFrom"}],
 				"removed":[{"from":"shop/Deployment/api","to":"shop/Secret/api-legacy","reason":"envFrom"}]}}`, out)
@@ -180,12 +183,12 @@ func TestDiffCommand_Exclude(t *testing.T) {
 	}
 
 	t.Run("all that changed", func(t *testing.T) {
-		assert.Empty(t, assertDiff(t, exitOK, "", before, after, "--exclude", "Secret,ConfigMap"))
+		assert.Empty(t, assertDiff(t, exitOK, "", before, after, "--exclude", "Secret,ConfigMap,Deployment"))
 	})
 
 	t.Run("config", func(t *testing.T) {
 		config := filepath.Join(t.TempDir(), "config.yaml")
-		writeFile(t, config, "exclude:\n  kinds: [Secret, ConfigMap]\n")
+		writeFile(t, config, "exclude:\n  kinds: [Secret, ConfigMap, Deployment]\n")
 
 		assert.Empty(t, assertDiff(t, exitOK, "", before, after, "--config", config))
 	})
@@ -321,6 +324,10 @@ func TestDiffCommand_Help(t *testing.T) {
 	assert.Contains(t, out, "Examples:")
 	assert.Contains(t, out, "The exit code is 0 when nothing changed, 1 when something did, and 2 on an\nerror.")
 	assert.Contains(t, out, "Namespace of objects that name none")
+	assert.Contains(t, out, "its own labels do not count")
+	assert.Contains(t, out, "Compare rendered manifests on both sides")
+	assert.Contains(t, out, "helm get manifest shop > old.yaml")
+	assert.NotContains(t, out, "live.yaml")
 	assert.NotContains(t, out, "--cluster")
 }
 
@@ -336,6 +343,127 @@ func TestDiffCommand_ControlCharacters(t *testing.T) {
 			if format == formatJSON {
 				assert.True(t, json.Valid([]byte(out)), out)
 			}
+		})
+	}
+}
+
+const (
+	changedOld = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: api-config, namespace: shop, labels: {helm.sh/chart: api-1.0.0}}
+data: {level: info}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop, labels: {helm.sh/chart: api-1.0.0}}
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: api
+          envFrom: [{configMapRef: {name: api-config}}]
+`
+	changedText = "~ resource shop/ConfigMap/api-config\n" +
+		"    needed by shop/Deployment/api (envFrom)\n" +
+		"1 resource changed\n"
+)
+
+// changedInputs returns changedOld and a copy in which only the data of the
+// ConfigMap differs, beside its chart label.
+func changedInputs(t *testing.T) (before, after string) {
+	t.Helper()
+	edited := strings.NewReplacer("level: info", "level: debug", "api-1.0.0", "api-1.1.0").Replace(changedOld)
+	return writeTestInput(t, changedOld), writeTestInput(t, edited)
+}
+
+func TestDiffCommand_Changed_Text(t *testing.T) {
+	before, after := changedInputs(t)
+
+	assert.Equal(t, changedText, assertDiff(t, exitFound, "", before, after))
+}
+
+func TestDiffCommand_Changed_JSON(t *testing.T) {
+	before, after := changedInputs(t)
+
+	out := assertDiff(t, exitFound, "", before, after, "-o", "json")
+
+	assert.JSONEq(t, `{"schemaVersion":1,
+		"resources":{"added":[],"removed":[],"changed":[
+			{"id":"shop/ConfigMap/api-config",
+			 "neededBy":[{"from":"shop/Deployment/api","reason":"envFrom","changed":false}]}]},
+		"links":{"added":[],"removed":[]}}`, out)
+}
+
+func TestDiffCommand_Changed_Markdown(t *testing.T) {
+	before, after := changedInputs(t)
+
+	out := assertDiff(t, exitFound, "", before, after, "-o", "markdown")
+
+	assert.Equal(t, "<!-- cartographer-diff -->\n"+
+		"### Resources: 0 added, 0 removed, 1 changed · Links: 0 added, 0 removed\n\n"+
+		"| Change | Resource | Depends on | Reason |\n"+
+		"| --- | --- | --- | --- |\n"+
+		"| ~ resource | `shop/ConfigMap/api-config` |  |  |\n"+
+		"| needs it | `shop/Deployment/api` | `shop/ConfigMap/api-config` | `envFrom` |\n", out)
+}
+
+func TestDiffCommand_Changed_MetadataOnly(t *testing.T) {
+	before := writeTestInput(t, changedOld)
+	after := writeTestInput(t, strings.ReplaceAll(changedOld, "api-1.0.0", "api-1.1.0"))
+
+	for format, want := range map[string]string{"text": "", "markdown": noChanges} {
+		t.Run(format, func(t *testing.T) {
+			assert.Equal(t, want, assertDiff(t, exitOK, "", before, after, "-o", format))
+		})
+	}
+	t.Run("json", func(t *testing.T) {
+		assert.JSONEq(t, noChangesJSON, assertDiff(t, exitOK, "", before, after, "-o", "json"))
+	})
+}
+
+// The same objects written as YAML and as JSON are no change, numbers included.
+func TestDiffCommand_Changed_YAMLAgainstJSON(t *testing.T) {
+	after := `{"apiVersion": "v1", "kind": "List", "items": [
+		{"apiVersion": "v1", "kind": "ConfigMap",
+		 "metadata": {"name": "api-config", "namespace": "shop"}, "data": {"level": "info"}},
+		{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "api", "namespace": "shop"},
+		 "spec": {"replicas": 2, "template": {"spec": {"containers": [
+			{"name": "api", "envFrom": [{"configMapRef": {"name": "api-config"}}]}]}}}}]}`
+
+	assert.Empty(t, assertDiff(t, exitOK, "", writeTestInput(t, changedOld), writeTestInput(t, after)))
+}
+
+func TestDiffCommand_Changed_Exclude(t *testing.T) {
+	before, after := changedInputs(t)
+
+	t.Run("the changed object", func(t *testing.T) {
+		assert.Empty(t, assertDiff(t, exitOK, "", before, after, "--exclude", "ConfigMap"))
+	})
+
+	t.Run("a dependent", func(t *testing.T) {
+		out := assertDiff(t, exitFound, "", before, after, "--exclude", "Deployment")
+
+		assert.Equal(t, "~ resource shop/ConfigMap/api-config\n1 resource changed\n", out)
+	})
+}
+
+func TestDiffCommand_Changed_NoValues(t *testing.T) {
+	secret := func(value string) string {
+		return writeTestInput(t, "apiVersion: v1\nkind: Secret\nmetadata: {name: creds, namespace: shop}\n"+
+			"stringData: {marker-key: "+value+"}\n")
+	}
+	before, after := secret("marker-old"), secret("marker-new")
+
+	for _, format := range diffFormats {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, "", "diff", before, after, "-o", format, "-v")
+
+			assert.Equal(t, exitFound, code)
+			assert.Contains(t, stdout, "shop/Secret/creds")
+			assert.Contains(t, stderr, "Compared graphs")
+			assert.NotContains(t, stdout+stderr, "marker-")
 		})
 	}
 }
