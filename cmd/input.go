@@ -240,7 +240,7 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 		in.defaultNamespace = opts.Namespace
 	}
 
-	result, err := cluster.Fetch(ctx, conn.Client, opts)
+	result, err := cluster.Fetch(ctx, conn, opts)
 	if err != nil {
 		return fmt.Errorf("failed to fetch cluster resources: %w", err)
 	}

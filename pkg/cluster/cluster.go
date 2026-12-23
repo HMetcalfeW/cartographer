@@ -44,6 +44,7 @@ const (
 
 	reasonForbidden   = "forbidden"
 	reasonUnreachable = "unreachable"
+	reasonUnsupported = "unsupported"
 )
 
 // client-go and its YAML decoder end some load errors with what they were
@@ -64,6 +65,9 @@ var (
 type Options struct {
 	Namespace     string
 	AllNamespaces bool
+	// Kinds are read too when the server has them. A kind without a group
+	// means that kind in any group, unless a built-in kind has that name.
+	Kinds []schema.GroupKind
 }
 
 // Connection is a client and the kubeconfig context it was built from.
@@ -73,12 +77,17 @@ type Connection struct {
 	// It and Namespace are empty inside a cluster.
 	Context   string
 	Namespace string
+	// discovery shares the HTTP client of Client. Only Connect sets it, so
+	// Options.Kinds needs a Connection from there.
+	discovery rest.Interface
 }
 
 // Skipped is a kind that could not be listed and is worth a warning.
 type Skipped struct {
-	Kind   schema.GroupKind
-	Reason string
+	Kind schema.GroupKind
+	// Resource is the name that the list was asked by.
+	Resource schema.GroupResource
+	Reason   string
 	// Err is the cause without the request URL, which can hold a username. It
 	// is nil for a refusal, whose text names the user and adds nothing.
 	Err error
@@ -90,6 +99,12 @@ type Result struct {
 	// Listed holds every kind that was listed in full for the mode.
 	Listed  []schema.GroupKind
 	Skipped []Skipped
+	// ClusterScoped holds the kinds of Options.Kinds that the server has
+	// without a namespace, listed or not.
+	ClusterScoped []schema.GroupKind
+	// Discovery is set when the kinds could not be looked up, so that none of
+	// Options.Kinds was read. Its Kind and Resource are empty.
+	Discovery *Skipped
 }
 
 // resourceType describes one GroupVersionResource the dependency engine understands.
@@ -222,13 +237,31 @@ func Connect(kubeconfig, contextName string) (Connection, error) {
 		return Connection{}, err
 	}
 
-	client, err := dynamic.NewForConfig(config)
+	conn, err := newClients(config)
+	if err != nil {
+		return Connection{}, err
+	}
+	conn.Context, conn.Namespace = contextInUse(raw, contextName)
+	return conn, nil
+}
+
+// newClients builds both clients on one HTTP client, so that discovery reaches
+// the server with the connections and credentials of the lists.
+func newClients(config *rest.Config) (Connection, error) {
+	config = dynamic.ConfigFor(config)
+	httpClient, err := rest.HTTPClientFor(config)
 	if err != nil {
 		return Connection{}, fmt.Errorf("failed to create dynamic client: %w", err)
 	}
-
-	name, namespace := contextInUse(raw, contextName)
-	return Connection{Client: client, Context: name, Namespace: namespace}, nil
+	client, err := dynamic.NewForConfigAndClient(config, httpClient)
+	if err != nil {
+		return Connection{}, fmt.Errorf("failed to create dynamic client: %w", err)
+	}
+	discovery, err := rest.UnversionedRESTClientForConfigAndClient(config, httpClient)
+	if err != nil {
+		return Connection{}, fmt.Errorf("failed to create discovery client: %w", err)
+	}
+	return Connection{Client: client, discovery: discovery}, nil
 }
 
 // expandHome replaces a leading ~/, which only a shell would otherwise do.
@@ -373,7 +406,8 @@ func applyDefaultTimeout(config *rest.Config) {
 	}
 }
 
-// Fetch lists all supported Kubernetes resource types from the cluster.
+// Fetch lists all supported Kubernetes resource types from the cluster, and
+// those of Options.Kinds that discovery finds on the server.
 // With AllNamespaces, resources are listed across all namespaces and
 // cluster-scoped resources are included. With one namespace, cluster-scoped
 // resources are left out (they appear as edge targets) except the
@@ -381,12 +415,12 @@ func applyDefaultTimeout(config *rest.Config) {
 // since a binding is an edge source and would otherwise be invisible.
 //
 // The first type is listed alone, then the rest concurrently; results keep the
-// order of supportedResources.
+// order of supportedResources, followed by the found kinds by group and kind.
 // A type that is not served (404) or fails is skipped so the rest of the graph
 // is still built, and the failures worth a warning are returned in Skipped. An
 // error is returned when the context ends, or when types failed and none could
-// be listed.
-func Fetch(ctx context.Context, client dynamic.Interface, opts Options) (Result, error) {
+// be listed. A failed discovery is no error: it is reported in Discovery.
+func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
 	if opts.AllNamespaces && opts.Namespace != "" {
 		return Result{}, errors.New("a namespace and all namespaces are mutually exclusive")
 	}
@@ -394,15 +428,13 @@ func Fetch(ctx context.Context, client dynamic.Interface, opts Options) (Result,
 		return Result{}, errors.New("either a namespace or all namespaces must be set")
 	}
 
-	outcomes := listTypes(ctx, client, opts.Namespace, opts.AllNamespaces)
+	outcomes, found := listTypes(ctx, conn, opts)
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
 
-	var (
-		result Result
-		sum    listSummary
-	)
+	result := Result{ClusterScoped: clusterScopedKinds(found.types), Discovery: found.failed}
+	var sum listSummary
 	for _, o := range outcomes {
 		if o.err != nil {
 			sum.record(o.rt, opts.AllNamespaces, o.err)
@@ -428,36 +460,39 @@ type listOutcome struct {
 	err   error
 }
 
-// listTypes lists the types that apply to the mode, the first alone and then the
-// rest at once, and returns the outcomes in table order.
-func listTypes(
-	ctx context.Context,
-	client dynamic.Interface,
-	namespace string,
-	allNamespaces bool,
-) []listOutcome {
-	var outcomes []listOutcome
-	for _, rt := range supportedResources {
-		if rt.clusterScoped && !allNamespaces && !rt.namespaceSubjects {
-			continue
-		}
-		outcomes = append(outcomes, listOutcome{rt: rt})
-	}
-
+// listTypes lists the types that apply to the mode, the first of the table
+// alone, then the rest and those that discovery finds at once. The outcomes are
+// in table order, followed by the found types.
+func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcome, lookup) {
 	list := func(o *listOutcome) {
-		o.items, o.err = fetchResourceType(ctx, client, o.rt, namespace, allNamespaces)
+		o.items, o.err = fetchResourceType(ctx, conn.Client, o.rt, opts.Namespace, opts.AllNamespaces)
 	}
+	outcomes := outcomesFor(supportedResources, opts.AllNamespaces)
 	list(&outcomes[0])
 	if failsEveryList(outcomes[0].err) {
-		return outcomes[:1]
+		return outcomes[:1], lookup{}
 	}
 
+	found := lookUp(ctx, conn.discovery, opts.Kinds)
+	outcomes = append(outcomes, outcomesFor(found.types, opts.AllNamespaces)...)
 	var wg sync.WaitGroup
 	for i := 1; i < len(outcomes); i++ {
 		o := &outcomes[i]
 		wg.Go(func() { list(o) })
 	}
 	wg.Wait()
+	return outcomes, found
+}
+
+// outcomesFor holds a place for each of types that the mode lists.
+func outcomesFor(types []resourceType, allNamespaces bool) []listOutcome {
+	var outcomes []listOutcome
+	for _, rt := range types {
+		if rt.clusterScoped && !allNamespaces && !rt.namespaceSubjects {
+			continue
+		}
+		outcomes = append(outcomes, listOutcome{rt: rt})
+	}
 	return outcomes
 }
 
@@ -507,6 +542,9 @@ func (s *listSummary) record(rt resourceType, allNamespaces bool, err error) {
 
 // reason is the short form of why the type could not be listed.
 func (f listFailure) reason() string {
+	if errors.Is(f.err, errNoAggregatedDiscovery) {
+		return reasonUnsupported
+	}
 	if apierrors.IsForbidden(f.err) {
 		return reasonForbidden
 	}
@@ -539,7 +577,12 @@ func (s *listSummary) finish() ([]Skipped, error) {
 
 	var skipped []Skipped
 	for _, f := range s.failed {
-		skipped = append(skipped, Skipped{Kind: f.rt.groupKind(), Reason: f.reason(), Err: f.cause()})
+		skipped = append(skipped, Skipped{
+			Kind:     f.rt.groupKind(),
+			Resource: f.rt.gvr.GroupResource(),
+			Reason:   f.reason(),
+			Err:      f.cause(),
+		})
 	}
 	return skipped, nil
 }

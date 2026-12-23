@@ -234,7 +234,7 @@ func TestFetch_DroppedConnectionSkipsOneType(t *testing.T) {
 				}
 			})
 
-			result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+			result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 			require.NoError(t, err)
 			assert.Equal(t, []string{"web"}, orderedNames(result.Objects))
 			require.Len(t, result.Skipped, 1)
@@ -296,7 +296,7 @@ func TestFetch_ContinueTokenOnPageTwo(t *testing.T) {
 				}
 			})
 
-			result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+			result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, orderedNames(result.Objects))
 			var skipped []string

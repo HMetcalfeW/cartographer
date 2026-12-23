@@ -128,7 +128,7 @@ func namesOf(objs []*unstructured.Unstructured) map[string]bool {
 
 // fetchObjects is Fetch for the tests that only look at the objects.
 func fetchObjects(ctx context.Context, client dynamic.Interface, opts Options) ([]*unstructured.Unstructured, error) {
-	result, err := Fetch(ctx, client, opts)
+	result, err := Fetch(ctx, Connection{Client: client}, opts)
 	return result.Objects, err
 }
 
@@ -555,7 +555,7 @@ func TestFetch_NotFoundIsSkippedQuietly(t *testing.T) {
 		schema.GroupResource{Group: "networking.k8s.io", Resource: "ingresses"}, "",
 	))
 
-	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+	result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.True(t, kindsOf(result.Objects)["Deployment"])
 	assert.Empty(t, result.Skipped, "a type that is not served is not worth a warning")
@@ -601,11 +601,11 @@ func TestFetch_OneTypeFailing(t *testing.T) {
 			client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 			failList(client, hpa.Resource, tc.err)
 
-			result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+			result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 			require.NoError(t, err)
 			assert.Equal(t, map[string]bool{"web": true}, namesOf(result.Objects))
 			assert.Equal(t, []Skipped{{
-				Kind: kind("autoscaling", "HorizontalPodAutoscaler"), Reason: tc.reason, Err: tc.cause,
+				Kind: kind("autoscaling", "HorizontalPodAutoscaler"), Resource: hpa, Reason: tc.reason, Err: tc.cause,
 			}}, result.Skipped)
 			assert.NotContains(t, result.Listed, kind("autoscaling", "HorizontalPodAutoscaler"))
 			assert.Len(t, result.Listed, 18)
@@ -622,7 +622,7 @@ func TestFetch_SkippedErrOmitsRequestURL(t *testing.T) {
 		Op: "Get", URL: "https://someone@api.example.test:6443/api/v1/secrets?limit=500", Err: cause,
 	})
 
-	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+	result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 	require.NoError(t, err)
 
 	require.Len(t, result.Skipped, 1)
@@ -653,14 +653,14 @@ func TestFetch_Listed(t *testing.T) {
 	}
 
 	t.Run("one namespace", func(t *testing.T) {
-		result, err := Fetch(context.Background(), newFakeClient(), Options{Namespace: "default"})
+		result, err := Fetch(context.Background(), Connection{Client: newFakeClient()}, Options{Namespace: "default"})
 		require.NoError(t, err)
 		assert.ElementsMatch(t, namespaced, result.Listed)
 		assert.Empty(t, result.Skipped)
 	})
 
 	t.Run("all namespaces", func(t *testing.T) {
-		result, err := Fetch(context.Background(), newFakeClient(), Options{AllNamespaces: true})
+		result, err := Fetch(context.Background(), Connection{Client: newFakeClient()}, Options{AllNamespaces: true})
 		require.NoError(t, err)
 		assert.ElementsMatch(t, append(clusterOnly, namespaced...), result.Listed)
 		assert.Empty(t, result.Skipped)
@@ -670,7 +670,7 @@ func TestFetch_Listed(t *testing.T) {
 func TestFetch_NeitherNamespaceNorAllNamespaces(t *testing.T) {
 	client := newFakeClient()
 
-	result, err := Fetch(context.Background(), client, Options{})
+	result, err := Fetch(context.Background(), Connection{Client: client}, Options{})
 	require.ErrorContains(t, err, "either a namespace or all namespaces")
 	assert.Zero(t, result)
 	assert.Empty(t, client.Actions(), "nothing is listed")
@@ -683,9 +683,11 @@ func TestFetch_ForbiddenSkipDoesNotCarryTheUsersName(t *testing.T) {
 		schema.GroupResource{Resource: "secrets"}, "", errors.New(`User "alice" cannot list resource "secrets"`),
 	))
 
-	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+	result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 	require.NoError(t, err)
-	assert.Equal(t, []Skipped{{Kind: kind("", "Secret"), Reason: "forbidden"}}, result.Skipped)
+	assert.Equal(t, []Skipped{{
+		Kind: kind("", "Secret"), Resource: schema.GroupResource{Resource: "secrets"}, Reason: "forbidden",
+	}}, result.Skipped)
 	for _, record := range logs.Records() {
 		assert.NotContains(t, record.String(), "alice")
 	}
@@ -700,13 +702,13 @@ func TestFetch_ClusterScopedStorageAndClassTypes(t *testing.T) {
 	)
 
 	t.Run("listed with all namespaces", func(t *testing.T) {
-		result, err := Fetch(context.Background(), client, Options{AllNamespaces: true})
+		result, err := Fetch(context.Background(), Connection{Client: client}, Options{AllNamespaces: true})
 		require.NoError(t, err)
 		assert.Equal(t, map[string]bool{"pv": true, "fast": true, "nginx": true, "high": true}, namesOf(result.Objects))
 	})
 
 	t.Run("not listed with one namespace", func(t *testing.T) {
-		result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+		result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 		require.NoError(t, err)
 		assert.Empty(t, result.Objects)
 		assert.Empty(t, result.Skipped)
@@ -716,7 +718,7 @@ func TestFetch_ClusterScopedStorageAndClassTypes(t *testing.T) {
 func TestFetch_NamespaceWithAllNamespaces(t *testing.T) {
 	client := newFakeClient()
 
-	result, err := Fetch(context.Background(), client, Options{Namespace: "prod", AllNamespaces: true})
+	result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "prod", AllNamespaces: true})
 	require.ErrorContains(t, err, "mutually exclusive")
 	assert.Zero(t, result)
 	assert.Empty(t, client.Actions(), "nothing is listed")
@@ -809,7 +811,7 @@ func TestFetch_AllTypesFailing(t *testing.T) {
 		client := newFakeClient()
 		failList(client, "*", cause)
 
-		result, err := Fetch(context.Background(), client, Options{AllNamespaces: true})
+		result, err := Fetch(context.Background(), Connection{Client: client}, Options{AllNamespaces: true})
 		require.ErrorContains(t, err, "failed to list any resource type (24 failed)")
 		assert.Zero(t, result)
 	})
@@ -840,7 +842,7 @@ func TestFetch_NothingServed(t *testing.T) {
 	client := newFakeClient()
 	failList(client, "*", apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, ""))
 
-	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+	result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.Zero(t, result)
 
@@ -859,7 +861,7 @@ func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
 		client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 		failList(client, "clusterrolebindings", forbidden)
 
-		result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+		result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 		require.NoError(t, err)
 		assert.True(t, kindsOf(result.Objects)["Deployment"])
 		assert.Empty(t, result.Skipped, "expected for namespace-limited users")
@@ -877,7 +879,7 @@ func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
 		failList(client, "*", apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, ""))
 		failList(client, "clusterrolebindings", forbidden)
 
-		result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+		result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 		require.NoError(t, err)
 		assert.Zero(t, result)
 	})
@@ -886,9 +888,12 @@ func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
 		client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 		failList(client, "clusterrolebindings", forbidden)
 
-		result, err := Fetch(context.Background(), client, Options{AllNamespaces: true})
+		result, err := Fetch(context.Background(), Connection{Client: client}, Options{AllNamespaces: true})
 		require.NoError(t, err)
-		assert.Equal(t, []Skipped{{Kind: bindings, Reason: "forbidden"}}, result.Skipped)
+		assert.Equal(t, []Skipped{{
+			Kind: bindings, Reason: "forbidden",
+			Resource: schema.GroupResource{Group: bindings.Group, Resource: "clusterrolebindings"},
+		}}, result.Skipped)
 		assert.NotContains(t, result.Listed, bindings)
 	})
 }
@@ -914,8 +919,14 @@ func TestFetch_OutcomeTable(t *testing.T) {
 			name:    "one listed type turns every failure into a skip, in table order",
 			perType: map[string]error{"secrets": transport, "pods": serviceUnavailable(), "jobs": notFound},
 			wantSkipped: []Skipped{
-				{Kind: kind("", "Pod"), Reason: "503", Err: serviceUnavailable()},
-				{Kind: kind("", "Secret"), Reason: "unreachable", Err: transport.Err},
+				{
+					Kind: kind("", "Pod"), Resource: schema.GroupResource{Resource: "pods"},
+					Reason: "503", Err: serviceUnavailable(),
+				},
+				{
+					Kind: kind("", "Secret"), Resource: schema.GroupResource{Resource: "secrets"},
+					Reason: "unreachable", Err: transport.Err,
+				},
 			},
 		},
 		{
@@ -962,7 +973,7 @@ func TestFetch_OutcomeTable(t *testing.T) {
 				return tc.every != nil, nil, tc.every
 			})
 
-			result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+			result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 			if tc.wantErr == nil {
 				require.NoError(t, err)
 			} else {
@@ -1058,11 +1069,14 @@ func TestFetch_OtherErrorOnLaterPageSkipsTypeWhole(t *testing.T) {
 		return true, page, nil
 	})
 
-	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
+	result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"web-svc": true}, namesOf(result.Objects))
 	assert.Equal(t,
-		[]Skipped{{Kind: kind("apps", "Deployment"), Reason: "503", Err: serviceUnavailable()}}, result.Skipped)
+		[]Skipped{{
+			Kind: kind("apps", "Deployment"), Resource: schema.GroupResource{Group: "apps", Resource: "deployments"},
+			Reason: "503", Err: serviceUnavailable(),
+		}}, result.Skipped)
 	assert.NotContains(t, result.Listed, kind("apps", "Deployment"), "a type read in part is not listed")
 }
 
