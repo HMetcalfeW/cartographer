@@ -104,7 +104,8 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 	g := in.fullGraph()
 	report := check.Run(g, check.Options{
 		Excluded:     func(r dependency.Ref) bool { return in.excluded(g, r) },
-		Read:         readKinds(in.listed),
+		Read:         readKinds(in.listed, in.unlisted),
+		Complete:     opts.input.allNamespaces,
 		AssumeExists: assume,
 		Baseline:     baseline,
 		Images:       opts.images,
@@ -168,9 +169,10 @@ func readBaseline(path string) ([]check.Finding, error) {
 	return known, nil
 }
 
-// readKinds is check.Options.Read for a run that listed these kinds. It is nil
-// for files, where every kind was read.
-func readKinds(listed []schema.GroupKind) func(schema.GroupKind) bool {
+// readKinds is check.Options.Read for a run that listed these kinds, and not the
+// unlisted ones that the cluster has too. It is nil for files, where every kind
+// was read.
+func readKinds(listed, unlisted []schema.GroupKind) func(schema.GroupKind) bool {
 	if listed == nil {
 		return nil
 	}
@@ -180,6 +182,10 @@ func readKinds(listed []schema.GroupKind) func(schema.GroupKind) bool {
 		// Without a group it may also name a custom kind, unless a built-in kind
 		// has that name.
 		anyGroup := target.Group == "" && !cluster.ListsBuiltIn(target.Kind)
+		// The object may then be in any group that serves the kind.
+		if anyGroup && slices.ContainsFunc(unlisted, func(gk schema.GroupKind) bool { return gk.Kind == target.Kind }) {
+			return false
+		}
 		return slices.ContainsFunc(listed, func(gk schema.GroupKind) bool {
 			return gk.Kind == target.Kind &&
 				(anyGroup || gk.Group == target.Group || builtIn && dependency.BuiltInGroup(gk.Group))

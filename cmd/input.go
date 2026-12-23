@@ -247,6 +247,7 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 		return fmt.Errorf("failed to fetch cluster resources: %w", err)
 	}
 	in.title, in.objs, in.listed = conn.Context, result.Objects, result.Listed
+	in.unlisted = unlistedKinds(result)
 	in.clusterScoped = result.ClusterScoped
 	if d := result.Discovery; d != nil {
 		in.notices = append(in.notices, skipNotice("discovery", *d)+", so --cluster read only the built-in kinds")
@@ -258,6 +259,22 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 		return fmt.Errorf("no Kubernetes objects in %s", source)
 	}
 	return nil
+}
+
+// unlistedKinds returns the kinds that the server has and whose objects were not
+// all listed: those that failed, and the cluster-scoped ones that the mode leaves
+// out.
+func unlistedKinds(result cluster.Result) []schema.GroupKind {
+	var kinds []schema.GroupKind
+	for _, s := range result.Skipped {
+		kinds = append(kinds, s.Kind)
+	}
+	for _, gk := range result.ClusterScoped {
+		if !slices.Contains(result.Listed, gk) {
+			kinds = append(kinds, gk)
+		}
+	}
+	return kinds
 }
 
 // skipNotice says why what was not read.
@@ -276,6 +293,8 @@ type input struct {
 	title   string
 	notices []string
 	listed  []schema.GroupKind // nil for files: every kind counts as read
+	// unlisted holds the kinds that a cluster has and were not listed in full.
+	unlisted []schema.GroupKind
 	// clusterScoped holds the custom kinds that a cluster has without a
 	// namespace.
 	clusterScoped []schema.GroupKind

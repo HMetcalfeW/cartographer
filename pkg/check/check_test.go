@@ -296,6 +296,39 @@ func TestRun_Escapes(t *testing.T) {
 	}
 }
 
+// A complete input has no external targets, and the other escapes still apply.
+func TestRun_Complete(t *testing.T) {
+	annotated := strings.Replace(clusterBinding, "name: bind}",
+		`name: bind, annotations: {cartographer/ignore-missing: "*: known"}}`, 1)
+
+	tests := []struct {
+		name     string
+		manifest string
+		opts     check.Options
+		finding  check.Finding
+		why      string
+	}{
+		{"no object of a cluster kind", clusterBinding, check.Options{}, missingRole, ""},
+		{"nothing in the namespace", subjectBinding, check.Options{}, missingUser, ""},
+		{"excluded", clusterBinding, check.Options{Excluded: only(missingRole.From)}, missingRole, "excluded"},
+		{"optional", reservedVolume, check.Options{}, missingClaim, "optional"},
+		{"unread", clusterBinding, check.Options{Read: unreadKind("ClusterRole")}, missingRole, "unread"},
+		{"assumed", clusterBinding, check.Options{AssumeExists: patterns(t, "ClusterRole/acme-*")}, missingRole, "assumed"},
+		{"annotated", annotated, check.Options{}, missingRole, "annotated"},
+		{"baselined", clusterBinding, check.Options{Baseline: []check.Finding{missingRole}}, missingRole, "baselined"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := tt.opts
+			opts.Complete = true
+
+			report := check.Run(build(t, tt.manifest), opts)
+
+			assertOutcome(t, report, tt.finding, tt.why)
+		})
+	}
+}
+
 func TestRun_BuiltInPatterns(t *testing.T) {
 	priorityClass := func(name string) string {
 		return `

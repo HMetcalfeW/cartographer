@@ -651,6 +651,10 @@ func TestReadKinds(t *testing.T) {
 		{Group: "cert-manager.io", Kind: "ClusterIssuer"},
 		{Group: "networking.istio.io", Kind: "Gateway"},
 		{Group: "serving.knative.dev", Kind: "Service"},
+		{Group: "gateway.solo.io", Kind: "VirtualService"},
+	}, []schema.GroupKind{
+		{Group: "networking.istio.io", Kind: "VirtualService"},
+		{Group: "example.com", Kind: "Secret"},
 	})
 
 	tests := []struct {
@@ -671,6 +675,10 @@ func TestReadKinds(t *testing.T) {
 		{name: "no group for a custom kind", target: schema.GroupKind{Kind: "ClusterIssuer"}, want: true},
 		{name: "no group for a built-in name that only a custom kind was listed for", target: schema.GroupKind{Kind: "Service"}},
 		{name: "a built-in group for a name that only a custom kind was listed for", target: schema.GroupKind{Group: "apps", Kind: "Service"}},
+		{name: "no group and one group of the name unlisted", target: schema.GroupKind{Kind: "VirtualService"}},
+		{name: "the listed group of that name", target: schema.GroupKind{Group: "gateway.solo.io", Kind: "VirtualService"}, want: true},
+		{name: "the unlisted group of that name", target: schema.GroupKind{Group: "networking.istio.io", Kind: "VirtualService"}},
+		{name: "a core kind whose name an unlisted custom kind has", target: schema.GroupKind{Kind: "Secret"}, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -679,7 +687,7 @@ func TestReadKinds(t *testing.T) {
 	}
 
 	t.Run("files read every kind", func(t *testing.T) {
-		assert.Nil(t, readKinds(nil))
+		assert.Nil(t, readKinds(nil, nil))
 	})
 }
 
@@ -810,6 +818,95 @@ func TestCheckCommand_Cluster(t *testing.T) {
 		assert.Empty(t, stdout)
 		assert.Contains(t, stderr, "failed to create cluster client")
 	})
+}
+
+// A list of all namespaces is complete, so what it lacks is missing. Files and
+// one namespace hold only a part, and there the same target is skipped.
+func TestCheckCommand_ClusterAllNamespaces(t *testing.T) {
+	const (
+		claim = `{"apiVersion":"v1","kind":"PersistentVolumeClaim",` +
+			`"metadata":{"name":"data","namespace":"shop"},"spec":{"storageClassName":"fast"}}`
+		role = `{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role",` +
+			`"metadata":{"name":"reader","namespace":"shop"}}`
+		binding = `{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBinding",` +
+			`"metadata":{"name":"read","namespace":"shop"},` +
+			`"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"reader"},` +
+			`"subjects":[{"kind":"ServiceAccount","name":"scraper","namespace":"monitoring"}]}`
+		pod = `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"once","namespace":"shop"},` +
+			`"spec":{"priorityClassName":"system-node-critical"}}`
+
+		class    = "shop/PersistentVolumeClaim/data -> StorageClass/fast (storageClass)"
+		scraper  = "shop/RoleBinding/read -> monitoring/ServiceAccount/scraper (subject)"
+		critical = "shop/Pod/once -> PriorityClass/system-node-critical (priorityClass)"
+	)
+	cluster := map[string]string{
+		"persistentvolumeclaims": claim, "roles": role, "rolebindings": binding, "pods": pod,
+	}
+	files := strings.Join([]string{claim, role, binding, pod}, "\n---\n")
+
+	tests := []struct {
+		name    string
+		args    []string
+		refused []string
+		want    wantReport
+		notice  string
+	}{
+		{
+			name: "all namespaces",
+			args: []string{"--cluster", "-A"},
+			want: wantReport{
+				found:   []string{class, scraper},
+				skipped: []string{critical + " assumed"},
+				summary: "2 broken references; 1 skipped (1 assumed)",
+			},
+		},
+		{
+			name: "one namespace",
+			args: []string{"--cluster", "-n", "shop"},
+			want: wantReport{
+				skipped: []string{class + " unread", scraper + " external", critical + " unread"},
+				summary: "0 broken references; 3 skipped (2 unread, 1 external)",
+			},
+		},
+		{
+			name:    "a kind that may not be listed",
+			args:    []string{"--cluster", "-A"},
+			refused: []string{"storageclasses"},
+			want: wantReport{
+				found:   []string{scraper},
+				skipped: []string{class + " unread", critical + " assumed"},
+				summary: "1 broken reference; 2 skipped (1 unread, 1 assumed)",
+			},
+			notice: "warning: storageclasses.storage.k8s.io: forbidden\n",
+		},
+		{
+			name: "files",
+			args: []string{"-"},
+			want: wantReport{
+				skipped: []string{class + " external", scraper + " external", critical + " external"},
+				summary: "0 broken references; 3 skipped (3 external)",
+			},
+		},
+	}
+	for _, tt := range tests {
+		for _, format := range []string{formatText, formatJSON} {
+			t.Run(tt.name+" "+format, func(t *testing.T) {
+				isolate(t)
+				serveLists(t, cluster, tt.refused...)
+
+				code, stdout, stderr := call(files, append([]string{"check", "-o", format}, tt.args...)...)
+
+				assert.Equal(t, tt.want.code(), code, stderr)
+				assert.Equal(t, tt.notice, stderr)
+				if format == formatJSON {
+					assertJSONReport(t, []byte(stdout), tt.want)
+					return
+				}
+				assert.ElementsMatch(t,
+					strings.SplitAfter(tt.want.text(), "\n"), strings.SplitAfter(stdout, "\n"))
+			})
+		}
+	}
 }
 
 // floating has a broken reference and two images without a fixed version, one
