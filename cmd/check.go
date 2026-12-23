@@ -32,12 +32,19 @@ func newCheckCmd(global *globalOptions) *cobra.Command {
 	opts := &checkOptions{}
 	cmd := &cobra.Command{
 		Use:   "check [PATH... | -]",
-		Short: "Find references to objects that the input lacks",
-		Long: `Find references to objects that the input lacks.
+		Short: "Find references to objects, keys and ports that the input lacks",
+		Long: `Find references to objects, keys and ports that the input lacks.
 
 PATH is a manifest file or a directory of them. Without it, or with "-", the
 manifests are read from stdin. Several paths, of which one may be "-", are read
-as one input.
+as one input. A file among several that holds no Kubernetes object gives a
+warning instead of an error.
+
+A key is reported when a pod reads it from a ConfigMap or Secret that is in the
+input and has no such key. A port is reported when an Ingress, a Gateway API
+route, a webhook, an APIService or a CRD conversion webhook names one that its
+Service does not have, and when a Service has a named targetPort that no pod it
+selects has.
 
 Some references are skipped, such as optional ones and those that point
 outside the input. To skip a target of one object, annotate that object:
@@ -53,6 +60,7 @@ The exit code is 0 when nothing is found, 1 when something is, and 2 on an
 error.`,
 		Example: `  cartographer check ./manifests
   helm template ./chart | cartographer check -
+  cartographer check k8s/*.yaml
 
   # Also report images such as "nginx" or "nginx:latest".
   cartographer check ./manifests --images

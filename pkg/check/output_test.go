@@ -299,3 +299,55 @@ func TestReport_Keys(t *testing.T) {
 }
 `, report.JSON())
 }
+
+func TestReport_Ports(t *testing.T) {
+	const (
+		written = `"p\nERROR a -> b\x1b[2K\u202e"`
+		raw     = "p\nERROR a -> b\x1b[2K\u202e"
+		shown   = `p\nERROR a -> b\x1b[2K\u202e`
+	)
+
+	report := check.Run(build(t,
+		ingress("{service: {name: web, port: {number: 8080}}}"),
+		portService("{selector: {app: web}, ports: [{port: 80, targetPort: "+written+"}]}"),
+		portPod("one", listening("web")),
+	), check.Options{Baseline: []check.Finding{portFinding("shop/Ingress/in", "ingressBackend", "8080")}})
+
+	assert.Equal(t, "ERROR shop/Service/web -> shop/Pod/one (selector): port "+shown+
+		" not in input\n1 broken reference; 1 skipped (1 baselined)\n", report.Text())
+	assert.Equal(t, `{
+  "schemaVersion": 1,
+  "findings": [
+    {
+      "from": "shop/Service/web",
+      "to": "shop/Pod/one",
+      "reason": "selector",
+      "port": "p\nERROR a -> b\u001b[2K\u202e"
+    }
+  ],
+  "skipped": [
+    {
+      "from": "shop/Ingress/in",
+      "to": "shop/Service/web",
+      "reason": "ingressBackend",
+      "port": "8080",
+      "why": "baselined"
+    }
+  ]
+}
+`, report.JSON())
+	baseline, err := check.ReadBaseline(strings.NewReader(report.JSON()))
+	require.NoError(t, err)
+	assert.Contains(t, baseline, targetFinding("one", raw))
+}
+
+// A port that a backend names by a hostile string is escaped too.
+func TestReport_HostileBackendPort(t *testing.T) {
+	report := check.Run(build(t,
+		ingress(`{service: {name: web, port: {name: "a\tb\r\n::error"}}}`),
+		portService("{}"),
+	), check.Options{})
+
+	assert.Equal(t, `ERROR shop/Ingress/in -> shop/Service/web (ingressBackend): port a\tb\r\n::error not in input`+
+		"\n1 broken reference\n", report.Text())
+}

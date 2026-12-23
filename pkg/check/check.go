@@ -25,6 +25,19 @@ var (
 	// whyOrder is the order in which the escapes apply.
 	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyAssumed, whyAnnotated, whyBaselined}
 
+	// podKinds are the built-in kinds with pods that a cluster read asks for.
+	// ReplicationController is not one of them: it is never listed, and its
+	// pods are read as Pods.
+	podKinds = []schema.GroupKind{
+		{Kind: "Pod"},
+		{Group: "apps", Kind: "Deployment"},
+		{Group: "apps", Kind: "StatefulSet"},
+		{Group: "apps", Kind: "DaemonSet"},
+		{Group: "apps", Kind: "ReplicaSet"},
+		{Group: "batch", Kind: "Job"},
+		{Group: "batch", Kind: "CronJob"},
+	}
+
 	// builtIn matches what a cluster has without any input declaring it.
 	builtIn = mustParsePatterns(
 		"ServiceAccount/default",
@@ -47,14 +60,15 @@ var (
 )
 
 // Finding is one way in which From depends on To, which is not in the input.
-// From and To are IDs, as dependency.Ref.ID writes them. When Key is set, To is
-// in the input and lacks that key. For the reason "unpinnedImage", To is
-// instead an image of From, as written.
+// From and To are IDs, as dependency.Ref.ID writes them. When Key or Port is
+// set, To is in the input and lacks that key or port. For the reason
+// "unpinnedImage", To is instead an image of From, as written.
 type Finding struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Reason string `json:"reason"`
 	Key    string `json:"key,omitempty"`
+	Port   string `json:"port,omitempty"`
 }
 
 // Skip is a reference to something not in the input that is not reported as a
@@ -66,8 +80,8 @@ type Skip struct {
 
 // Report is the result of Run. Findings and Skipped have the order of the
 // graph's edges, which Build sorts by From, To and Reason. Those about keys
-// follow, by From, To, Reason and Key, and then those about images, by From and
-// To.
+// follow, by From, To, Reason and Key, then those about ports, by From, To,
+// Reason and Port, and then those about images, by From and To.
 type Report struct {
 	Findings []Finding
 	Skipped  []Skip
@@ -109,11 +123,13 @@ func (c candidate) finding() Finding {
 }
 
 // partCandidate is something that from reads of to, which is declared without
-// it. assumed says that something else fills it in.
+// it. assumed says that something else fills it in, and unread that it may be in
+// a kind that was not read.
 type partCandidate struct {
 	from, to dependency.Ref
 	finding  Finding
 	assumed  bool
+	unread   bool
 }
 
 type checker struct {
@@ -139,6 +155,7 @@ func Run(g *dependency.Graph, opts Options) Report {
 		report.add(f, c.escape(x))
 	}
 	c.addParts(&report, matched, c.missingKeys(g))
+	c.addParts(&report, matched, c.missingPorts(g))
 	if opts.Images {
 		c.checkImages(g, &report, matched)
 	}
@@ -169,7 +186,7 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 	slices.SortFunc(found, func(a, b partCandidate) int {
 		x, y := a.finding, b.finding
 		return cmp.Or(cmp.Compare(x.From, y.From), cmp.Compare(x.To, y.To),
-			cmp.Compare(x.Reason, y.Reason), cmp.Compare(x.Key, y.Key))
+			cmp.Compare(x.Reason, y.Reason), cmp.Compare(x.Key, y.Key), cmp.Compare(x.Port, y.Port))
 	})
 	found = slices.CompactFunc(found, func(a, b partCandidate) bool { return a.finding == b.finding })
 	for _, x := range found {
@@ -246,6 +263,8 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
+	case x.unread:
+		return whyUnread
 	case x.assumed:
 		return whyAssumed
 	case matchesAny(c.ignores[x.from], x.to):
@@ -258,6 +277,13 @@ func (c *checker) partEscape(x partCandidate) string {
 
 func (c *checker) excluded(r dependency.Ref) bool {
 	return c.opts.Excluded != nil && c.opts.Excluded(r)
+}
+
+// readsPodSources reports whether the run read every kind of podKinds. One that
+// was not read may hold what no object that was read has.
+func (c *checker) readsPodSources() bool {
+	unread := func(gk schema.GroupKind) bool { return !c.opts.Read(gk) }
+	return c.opts.Read == nil || !slices.ContainsFunc(podKinds, unread)
 }
 
 // external reports whether the input has nothing that would suggest it is meant

@@ -54,6 +54,7 @@ metadata: {name: api-creds, namespace: shop}
 apiVersion: v1
 kind: Service
 metadata: {name: web-svc, namespace: shop}
+spec: {ports: [{port: 80}]}
 `
 	missingCreds   = "shop/Deployment/api -> shop/Secret/api-creds (envFrom)"
 	missingService = "shop/Ingress/web -> shop/Service/web-svc (ingressBackend)"

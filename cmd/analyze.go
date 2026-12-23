@@ -118,7 +118,8 @@ func newAnalyzeCmd(global *globalOptions) *cobra.Command {
 
 PATH is a manifest file or a directory of them. Without it, or with "-", the
 manifests are read from stdin. Several paths, of which one may be "-", are read
-as one input.
+as one input. A file among several that holds no Kubernetes object gives a
+warning instead of an error.
 
 The result is a tree on stdout. Use -o for another format and --out to write a
 file. Without -o, the extension of the file picks the format: .txt (tree),
