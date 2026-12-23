@@ -457,7 +457,8 @@ func TestDiffCommand_Broken_Help(t *testing.T) {
 	assert.Contains(t, out, "A reference is listed as fixed when check reports it for OLD, "+
 		"and for NEW neither reports nor skips it.")
 	assert.Contains(t, out, "So is one to a resource that the change removes, when check skips it for NEW as external")
-	assert.Contains(t, out, "A missing key, port or listener is not fixed while NEW lacks the whole object.")
+	assert.Contains(t, out, "A port that a Service or monitor selects is the same reference whichever object is named for it.")
+	assert.Contains(t, out, "It is not fixed when the Service or monitor stays and no longer selects that object.")
 	assert.Contains(t, out, "ConfigMaps and Secrets whose names differ only in a Kustomize hash are matched too")
 }
 
@@ -507,8 +508,9 @@ spec: {defaultBackend: {service: {name: api, port: {name: http}}}}
 		{"keys, the annotated Secret goes", reader + bare, ignoring(reader, "api", "Secret/db"), ""},
 		{"keys, an ExternalSecret makes the Secret", reader + bare, reader + maker, ""},
 		{"keys, the missing Secret comes without them", reader, reader + other, ""},
-		// check takes an empty one for a placeholder, and reports no key of it.
-		{"keys, the missing Secret comes empty", reader, reader + bare, wasGone},
+		// check skips the keys of both, so nothing says that the reference works.
+		{"keys, the missing Secret comes empty", reader, reader + bare, ""},
+		{"keys, the missing Secret comes without them, annotated", reader, ignoring(reader, "api", "Secret/db") + other, ""},
 		{"keys, the missing Secret comes with one", reader, reader + partial, ""},
 		{"keys, the missing Secret comes with both", reader, reader + full, wasGone},
 		{"a port, the Service goes", caller + noPort, caller,
@@ -686,4 +688,108 @@ func TestDiffCommand_Broken_ColonInName(t *testing.T) {
 
 	assert.Contains(t, assertDiff(t, exitFound, "", before, after, "-o", "markdown"),
 		"| `shop/Deployment/api -> shop/ConfigMap/a: b (volume)` | `not in input` |\n")
+}
+
+// check reports a port that a selector leads to only when nothing selected has
+// it, and the object that it names is only one of those that lack it.
+func TestDiffCommand_Broken_Selected(t *testing.T) {
+	// workload has the container port, and service none of that name.
+	workload := func(name, app, port string) string {
+		return fmt.Sprintf(`---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: %s, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: %s}}
+    spec: {containers: [{name: c, image: api:1, ports: [{name: %s, containerPort: 80}]}]}
+`, name, app, port)
+	}
+	service := func(name, port string) string {
+		return fmt.Sprintf(`---
+apiVersion: v1
+kind: Service
+metadata: {name: %s, namespace: shop, labels: {app: api}}
+spec: {selector: {app: api}, ports: [{name: %s, port: 80, targetPort: http}]}
+`, name, port)
+	}
+	const (
+		monitor = `---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: api, namespace: shop}
+spec: {selector: {matchLabels: {app: api}}, endpoints: [{port: metrics}]}
+`
+		caller = `---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web, namespace: shop}
+spec: {defaultBackend: {service: {name: NAME, port: {name: admin}}}}
+`
+		reads = `---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec: {template: {spec: {containers: [{name: c, image: api:1}]}}}
+`
+		secretKey = `---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    spec:
+      containers: [{name: c, image: api:1, env: [{name: A, valueFrom: {secretKeyRef: {name: db, key: user}}}]}]
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: db, namespace: shop}
+stringData: {other: x}
+`
+		scraped = "shop/ServiceMonitor.monitoring.coreos.com/api -> shop/Service/a (selector): port metrics not in input\n"
+		toA     = "shop/Service/api -> shop/Deployment/a (selector): port http not in input\n"
+		toB     = "shop/Service/api -> shop/Deployment/b (selector): port http not in input\n"
+	)
+	svc := service("api", "web")
+	a, b := workload("a", "api", "web"), workload("b", "api", "web")
+	sa, sb := service("a", "web"), service("b", "web")
+
+	tests := []struct {
+		name          string
+		before, after string
+		want          string
+	}{
+		{name: "the named Service under a monitor goes", before: monitor + sa + sb, after: monitor + sb},
+		{name: "the other Service under a monitor goes", before: monitor + sa + sb, after: monitor + sa},
+		{name: "both Services under a monitor go", before: monitor + sa + sb, after: monitor},
+		{name: "the monitor and its Service go", before: monitor + sa, want: "* fixed reference " + scraped},
+		{name: "the first workload under a Service goes", before: svc + a + b, after: svc + b},
+		{name: "the second workload under a Service goes", before: svc + a + b, after: svc + a},
+		{name: "both workloads under a Service go", before: svc + a + b, after: svc},
+		{name: "the Service and its workload go", before: svc + a, want: "* fixed reference " + toA},
+		{name: "nothing is selected after a relabel", before: svc + a, after: svc + workload("a", "other", "web")},
+		{name: "a relabel, and another workload has the port", before: svc + a,
+			after: svc + workload("a", "other", "web") + workload("b", "api", "http")},
+		{name: "the workload gains the port", before: svc + a, after: svc + workload("a", "api", "http"),
+			want: "* fixed reference " + toA},
+		{name: "a Service breaks with two workloads at fault",
+			before: svc + workload("a", "api", "http") + workload("b", "api", "http"), after: svc + a + b,
+			want: "! broken reference " + toA + "! broken reference " + toB},
+		{name: "an Ingress names another Service", before: strings.Replace(caller, "NAME", "a", 1) + sa,
+			after: strings.Replace(caller, "NAME", "b", 1) + sa + service("b", "admin"),
+			want:  "* fixed reference shop/Ingress/web -> shop/Service/a (ingressBackend): port admin not in input\n"},
+		{name: "a Secret goes with its reference", before: secretKey, after: reads,
+			want: `* fixed reference shop/Deployment/api -> shop/Secret/db (env): key "user" not in input` + "\n"},
+	}
+	// Something that stays, so that neither side is empty.
+	kept := configMapNamed("kept")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := writeTestInput(t, kept+tt.before), writeTestInput(t, kept+tt.after)
+
+			out := assertDiff(t, exitFound, "", before, after)
+
+			assert.Equal(t, tt.want, referenceLines(out))
+		})
+	}
 }

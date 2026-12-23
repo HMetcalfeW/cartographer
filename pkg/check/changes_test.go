@@ -224,6 +224,15 @@ func TestChanges_Parts(t *testing.T) {
 				assert.Empty(t, fixed)
 			})
 
+			for _, why := range []string{"annotated", "assumed", "created"} {
+				t.Run("the object was missing and its part is skipped as "+why, func(t *testing.T) {
+					broken, fixed := changes(found(whole), skip(why, part))
+
+					assert.Empty(t, broken)
+					assert.Empty(t, fixed)
+				})
+			}
+
 			t.Run("the object was external and lacks the part", func(t *testing.T) {
 				broken, fixed := changes(skip("external", whole), found(part))
 
@@ -297,4 +306,53 @@ func TestChanges_ColonInName(t *testing.T) {
 	assert.Equal(t, "not in input", broken[0].Problem)
 	assert.Equal(t, "shop/Deployment/a: b (readinessProbe)", broken[1].Reference)
 	assert.Equal(t, `port "p: q" not in its container`, broken[1].Problem)
+}
+
+func TestChanges_Selected(t *testing.T) {
+	service := dependency.Ref{GroupKind: schema.GroupKind{Kind: "Service"}, Namespace: "shop", Name: "api"}
+	workload := func(name string) dependency.Ref {
+		return dependency.Ref{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, Namespace: "shop", Name: name}
+	}
+	port := func(to, reason string) check.Finding {
+		return check.Finding{From: service.ID(), To: workload(to).ID(), Reason: reason, Port: "http"}
+	}
+	key := check.Finding{From: service.ID(), To: workload("a").ID(), Reason: "env", Key: "k"}
+	found := func(f check.Finding) check.Report { return check.Report{Findings: []check.Finding{f}} }
+	skipped := func(f check.Finding) check.Report {
+		return check.Report{Skipped: []check.Skip{{Finding: f, Why: "annotated"}}}
+	}
+	unlinked := func(reason string, removed ...dependency.Ref) dependency.Diff {
+		return dependency.Diff{
+			RemovedNodes: removed,
+			RemovedLinks: []dependency.Link{{From: service, To: workload("a"), Reason: reason}},
+		}
+	}
+
+	tests := []struct {
+		name          string
+		before, after check.Report
+		d             dependency.Diff
+		broken, fixed int
+	}{
+		{name: "another object is named", before: found(port("a", "selector")), after: found(port("b", "selector"))},
+		{name: "another object is named by a skip", before: found(port("a", "selector")),
+			after: skipped(port("b", "selector"))},
+		{name: "another object of a name", before: found(port("a", "ingressBackend")),
+			after: found(port("b", "ingressBackend")), broken: 1, fixed: 1},
+		{name: "the link stays", before: found(port("a", "selector")), fixed: 1},
+		{name: "the link goes", before: found(port("a", "selector")), d: unlinked("selector")},
+		{name: "the link goes with its From", before: found(port("a", "selector")),
+			d: unlinked("selector", service), fixed: 1},
+		{name: "the link of a port by name goes", before: found(port("a", "ingressBackend")),
+			d: unlinked("ingressBackend"), fixed: 1},
+		{name: "the link of a key goes", before: found(key), d: unlinked("env"), fixed: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := check.Changes(tt.before, tt.after, tt.after, tt.d)
+
+			assert.Len(t, broken, tt.broken)
+			assert.Len(t, fixed, tt.fixed)
+		})
+	}
 }

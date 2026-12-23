@@ -56,6 +56,10 @@ A missing key, port or listener is not fixed while NEW lacks the whole object.
 An object that OLD lacks and NEW has without such a part is neither broken nor
 fixed.
 
+A port that a Service or monitor selects is the same reference whichever object
+is named for it. It is not fixed when the Service or monitor stays and no longer
+selects that object.
+
 Compare rendered manifests on both sides: objects read from a cluster have
 fields that the server added, so they show as changed.
 

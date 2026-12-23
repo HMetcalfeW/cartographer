@@ -20,7 +20,7 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 	reported := make(map[Finding]bool, len(before.Findings))
 	for i, f := range before.Findings {
 		old[i] = moved(f)
-		reported[old[i]] = true
+		reported[old[i].subject()] = true
 	}
 	// external may exist outside the input. Without it, an unrelated new object
 	// would break an untouched reference.
@@ -32,31 +32,45 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 	}
 	add := func(f Finding) {
 		// A part of what before lacked altogether never worked.
-		if !reported[f] && !reported[f.whole()] && !external[f] {
+		if !reported[f.subject()] && !reported[f.whole()] && !external[f] {
 			broken = append(broken, referenceChange(f, after.location(f.From)))
 		}
 	}
 
 	// A reference that after skips, for any reason, was not fixed.
 	remaining := make(map[Finding]bool, len(after.Findings)+len(after.Skipped))
-	for _, s := range after.Skipped {
-		remaining[s.Finding] = true
-	}
 	// partly holds the references whose object after has, without a part.
 	partly := make(map[Finding]bool)
-	for _, f := range after.Findings {
-		remaining[f] = true
+	remains := func(f Finding) {
+		remaining[f.subject()] = true
 		if f != f.whole() {
 			partly[f.whole()] = true
 		}
+	}
+	for _, s := range after.Skipped {
+		remains(s.Finding)
+	}
+	for _, f := range after.Findings {
+		remains(f)
 		add(f)
 	}
-	for _, f := range removedExternals(after, complete, d.RemovedNodes) {
+	gone := make(map[string]bool, len(d.RemovedNodes))
+	for _, r := range d.RemovedNodes {
+		gone[r.ID()] = true
+	}
+	for _, f := range removedExternals(after, complete, gone) {
 		add(f)
+	}
+	// A link has the form of a finding about a whole object.
+	unlinked := make(map[Finding]bool, len(d.RemovedLinks))
+	for _, l := range d.RemovedLinks {
+		unlinked[Finding{From: l.From.ID(), To: l.To.ID(), Reason: l.Reason}] = true
 	}
 	for _, f := range old {
+		// Nothing says that what a selector no longer leads to has the port now.
+		unselected := f.bySelector() && unlinked[f.whole()] && !gone[f.From]
 		// A part is not fixed while its whole object is missing.
-		if !remaining[f] && !remaining[f.whole()] && !partly[f] {
+		if !unselected && !remaining[f.subject()] && !remaining[f.whole()] && !partly[f] {
 			// Where before declared it may hold something else by now.
 			fixed = append(fixed, referenceChange(f, location{}))
 		}
@@ -67,11 +81,7 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 // removedExternals returns what after skips as external only because the change
 // removed the last object of a namespace or of a cluster-scoped kind: the input
 // did hold the target. Those are the skips that complete reports instead.
-func removedExternals(after, complete Report, removed []dependency.Ref) []Finding {
-	gone := make(map[string]bool, len(removed))
-	for _, r := range removed {
-		gone[r.ID()] = true
-	}
+func removedExternals(after, complete Report, gone map[string]bool) []Finding {
 	missing := make(map[Finding]bool, len(complete.Findings))
 	for _, f := range complete.Findings {
 		missing[f] = true
@@ -88,6 +98,19 @@ func removedExternals(after, complete Report, removed []dependency.Ref) []Findin
 // whole is f without the part that it names: the finding that To is missing.
 func (f Finding) whole() Finding {
 	f.Key, f.Port, f.Section = "", "", ""
+	return f
+}
+
+// bySelector reports whether f is about a port that a selector leads to.
+func (f Finding) bySelector() bool { return f.Reason == reasonSelector && f.Port != "" }
+
+// subject is what two findings are compared by. check reports a port that a
+// selector leads to only when nothing selected has it, so To is just the object
+// that the message names.
+func (f Finding) subject() Finding {
+	if f.bySelector() {
+		f.To = ""
+	}
 	return f
 }
 
