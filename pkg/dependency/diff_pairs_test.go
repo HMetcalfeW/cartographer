@@ -428,7 +428,7 @@ func TestDiff_HashedFormats(t *testing.T) {
 	doc := d.JSON()
 	assert.JSONEq(t, `{"schemaVersion":1,"resources":{"added":[],"removed":[],
 		"changed":[{"id":"`+newID+`","was":"`+oldID+`","neededBy":[]}]},
-		"links":{"added":[],"removed":[]}}`, doc)
+		"links":{"added":[],"removed":[]},"broken":[],"fixed":[]}`, doc)
 
 	markdown := d.Markdown()
 	assert.Contains(t, markdown, "### Resources: 0 added, 0 removed, 1 changed · Links: 0 added, 0 removed\n")

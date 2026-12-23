@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/HMetcalfeW/cartographer/pkg/check"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
@@ -27,8 +28,8 @@ func newDiffCmd(global *globalOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",
 		Short: "Show which resources and links a change adds, removes or changes",
-		Long: `Show which resources and links a change adds and removes, and which resources
-it changes.
+		Long: `Show which resources and links a change adds and removes, which resources it
+changes, and which references it breaks and fixes.
 
 OLD and NEW are each a manifest file or a directory of them. One of the two may
 be "-" for stdin.
@@ -38,6 +39,16 @@ by namespace, kind and name. A resource has changed when anything outside its
 metadata and status differs, or its annotations do; its own labels do not count.
 Each changed resource is listed with the resources of NEW that need it, but not
 with the fields that changed.
+
+ConfigMaps and Secrets whose names differ only in a Kustomize hash are matched
+too, and listed as one changed resource with its old name. They are not when NEW
+still refers to the old name, or when it is not clear which name replaced which.
+
+The default rules of check run on OLD and on NEW, without --images, --selectors
+or a baseline. A reference is listed as broken when check reports it for NEW,
+and for OLD neither reports it nor skips it as external. It is listed as fixed
+when check reports it for OLD, and for NEW neither reports nor skips it. The
+cartographer/ignore-missing annotation applies as it does in check.
 
 Compare rendered manifests on both sides: objects read from a cluster have
 fields that the server added, so they show as changed.
@@ -92,6 +103,12 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	// change the ID of every object of its kind.
 	inputs[0].scopeFrom, inputs[1].scopeFrom = inputs[1].objs, inputs[0].objs
 	d := dependency.Compare(inputs[0].graph(), inputs[1].graph())
+	old, report := checkInput(inputs[0]), checkInput(inputs[1])
+	// Of NEW only: what is wrong in OLD cannot be fixed there.
+	if !global.quiet {
+		printNotices(cmd.ErrOrStderr(), report.Warnings)
+	}
+	d.Broken, d.Fixed = check.Changes(old, report, d.Renamed())
 	if err := writeOutput(cmd.OutOrStdout(), opts.out, renderDiff(d, opts.format)); err != nil {
 		return err
 	}
@@ -99,6 +116,15 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 		return errFound
 	}
 	return nil
+}
+
+// checkInput is what check reports for in by its default rules.
+func checkInput(in *input) check.Report {
+	g := in.fullGraph()
+	return check.Run(g, check.Options{
+		Excluded: func(r dependency.Ref) bool { return in.excluded(g, r) },
+		Sources:  in.sources,
+	})
 }
 
 func (o *diffOptions) validate(cmd *cobra.Command) error {

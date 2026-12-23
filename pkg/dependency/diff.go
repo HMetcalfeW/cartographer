@@ -22,9 +22,13 @@ const (
 	// diffMaxDependents bounds the table rows of the dependents of one changed
 	// resource.
 	diffMaxDependents = 5
-	// diffMaxSectionBytes bounds the table and the diagram each, because
-	// GitHub rejects a comment over 65,536 characters and nothing bounds the
-	// length of a name.
+	// diffMaxBytes bounds Markdown, because GitHub rejects a comment over
+	// 65,536 characters and nothing bounds the length of a name.
+	diffMaxBytes = 60_000
+	// diffNotesBytes is kept back from diffMaxBytes for the headings, counts
+	// and notes that follow a table, which are all short.
+	diffNotesBytes = 1_000
+	// diffMaxSectionBytes bounds the table of changes and the diagram each.
 	diffMaxSectionBytes   = 30_000
 	diffTableHeader       = "| Change | Resource | Depends on | Reason |\n| --- | --- | --- | --- |\n"
 	diffAdded             = "+"
@@ -51,6 +55,9 @@ type Diff struct {
 	AddedNodes, RemovedNodes []Ref
 	ChangedNodes             []ChangedNode
 	AddedLinks, RemovedLinks []Link
+	// Broken and Fixed are the references that the change breaks and fixes.
+	// Compare leaves them empty: pkg/check finds them.
+	Broken, Fixed []ReferenceChange
 }
 
 // ChangedNode is a resource that both graphs declare, with different content.
@@ -179,6 +186,8 @@ type diffDocument struct {
 	SchemaVersion int                 `json:"schemaVersion"`
 	Resources     diffResources       `json:"resources"`
 	Links         diffSides[diffLink] `json:"links"`
+	Broken        []any               `json:"broken"`
+	Fixed         []any               `json:"fixed"`
 }
 
 // linkID is what makes a link the same in two graphs.
@@ -337,17 +346,19 @@ func compareLinks(a, b Link) int {
 	return cmp.Or(compareRefs(a.From, b.From), compareRefs(a.To, b.To), strings.Compare(a.Reason, b.Reason))
 }
 
-// Empty reports whether nothing changed.
+// Empty reports whether nothing changed. A broken or fixed reference is a
+// change, also when what made it is left out of the graphs.
 func (d Diff) Empty() bool {
-	return d.resourceCount()+len(d.AddedLinks)+len(d.RemovedLinks) == 0
+	return d.resourceCount()+len(d.AddedLinks)+len(d.RemovedLinks)+len(d.Broken)+len(d.Fixed) == 0
 }
 
 func (d Diff) resourceCount() int {
 	return len(d.AddedNodes) + len(d.RemovedNodes) + len(d.ChangedNodes)
 }
 
-// Text writes one line for each change, resources first, and then a summary.
-// It is empty when nothing changed.
+// Text writes one line for each change, resources first, then those about
+// broken and fixed references, and then a summary. It is empty when nothing
+// changed.
 func (d Diff) Text() string {
 	if d.Empty() {
 		return ""
@@ -359,6 +370,7 @@ func (d Diff) Text() string {
 			sb.WriteString(dep.line() + "\n")
 		}
 	}
+	sb.WriteString(d.referenceLines())
 	sb.WriteString(d.summary() + "\n")
 	return sb.String()
 }
@@ -371,7 +383,14 @@ func (d Diff) summary() string {
 	if n := len(d.AddedLinks) + len(d.RemovedLinks); n > 0 {
 		parts = append(parts, countOf(n, "link"))
 	}
-	return strings.Join(parts, " and ") + " changed"
+	var clauses []string
+	if len(parts) > 0 {
+		clauses = append(clauses, strings.Join(parts, " and ")+" changed")
+	}
+	if references := d.referenceSummary(); references != "" {
+		clauses = append(clauses, references)
+	}
+	return strings.Join(clauses, "; ")
 }
 
 func (d Diff) resourceChanges() []diffChange {
@@ -429,7 +448,9 @@ func (d Diff) JSON() string {
 			diffSides: diffSides[string]{Added: refIDs(d.AddedNodes), Removed: refIDs(d.RemovedNodes)},
 			Changed:   jsonChanged(d.ChangedNodes),
 		},
-		Links: diffSides[diffLink]{Added: jsonLinks(d.AddedLinks), Removed: jsonLinks(d.RemovedLinks)},
+		Links:  diffSides[diffLink]{Added: jsonLinks(d.AddedLinks), Removed: jsonLinks(d.RemovedLinks)},
+		Broken: referenceValues(d.Broken),
+		Fixed:  referenceValues(d.Fixed),
 	}, "", "  ")
 	return PrintableJSON(string(data))
 }
@@ -465,8 +486,9 @@ func jsonLinks(links []Link) []diffLink {
 	return out
 }
 
-// Markdown writes a pull request comment: the counts, a table of the first
-// changes and a collapsed Mermaid diagram of the changed links.
+// Markdown writes a pull request comment: the broken and fixed references, the
+// counts, a table of the first changes and a collapsed Mermaid diagram of the
+// changed links.
 func (d Diff) Markdown() string {
 	var sb strings.Builder
 	sb.WriteString(diffMarker + "\n")
@@ -474,6 +496,7 @@ func (d Diff) Markdown() string {
 		sb.WriteString("No dependency changes.\n")
 		return sb.String()
 	}
+	d.writeReferences(&sb)
 	fmt.Fprintf(&sb, "### Resources: %d added, %d removed, %d changed · Links: %d added, %d removed\n\n",
 		len(d.AddedNodes), len(d.RemovedNodes), len(d.ChangedNodes), len(d.AddedLinks), len(d.RemovedLinks))
 	writeDiffTable(&sb, append(d.resourceChanges(), d.linkChanges()...))
@@ -482,12 +505,17 @@ func (d Diff) Markdown() string {
 }
 
 func writeDiffTable(sb *strings.Builder, changes []diffChange) {
+	// Only references changed.
+	if len(changes) == 0 {
+		return
+	}
+	limit := min(diffMaxSectionBytes, diffMaxBytes-diffNotesBytes-sb.Len())
 	var table strings.Builder
 	table.WriteString(diffTableHeader)
 	shown := 0
 	for _, c := range changes[:min(len(changes), diffMaxTableRows)] {
 		rows := c.tableRows()
-		if table.Len()+len(rows) > diffMaxSectionBytes {
+		if table.Len()+len(rows) > limit {
 			break
 		}
 		table.WriteString(rows)
@@ -512,7 +540,8 @@ func writeDiffDiagram(sb *strings.Builder, added, removed []Link) {
 		return
 	}
 	diagram := diffDiagram(added, removed)
-	if len(diagram) > diffMaxSectionBytes {
+	// One more byte for the line break before it.
+	if len(diagram) > diffMaxSectionBytes || sb.Len()+1+len(diagram) >= diffMaxBytes {
 		diagram = "The diagram is too large to show.\n"
 	}
 	sb.WriteString("\n" + diagram)
