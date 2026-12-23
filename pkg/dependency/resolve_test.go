@@ -156,6 +156,12 @@ func TestBuild_Resolve_OmittedNamespace(t *testing.T) {
 func TestBuild_Resolve_Undeclared(t *testing.T) {
 	runResolveCases(t, []resolveCase{
 		{
+			name:     "a namespace written once stays written",
+			manifest: mounting("prod") + secret("default") + secret(""),
+			want:     secretEdge("prod", "prod"),
+			phantom:  []string{"prod/Secret/s"},
+		},
+		{
 			name:     "source namespace",
 			manifest: mounting("prod"),
 			want:     secretEdge("prod", "prod"),
@@ -326,11 +332,29 @@ func TestBuild_Resolve_LooseGroup(t *testing.T) {
 			want:     []string{"default/Widget.a.example.com/w -ownerRef-> default/ConfigMap/c"},
 		},
 		{
+			name: "an owner without apiVersion",
+			manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n" +
+				"  ownerReferences: [{kind: Widget, name: w}]\n---\n" + widget("a.example.com"),
+			want: []string{"default/Widget.a.example.com/w -ownerRef-> default/ConfigMap/c"},
+		},
+		{
 			name: "a roleRef without apiGroup",
 			manifest: object("rbac.authorization.k8s.io/v1", "RoleBinding", "rb", "",
 				"roleRef: {kind: Role, name: r}") +
 				object("rbac.authorization.k8s.io/v1", "Role", "r", "prod"),
 			want: []string{"default/RoleBinding/rb -roleRef-> prod/Role/r"},
+		},
+		{
+			name: "a roleRef finds a Role of another group",
+			manifest: object("rbac.authorization.k8s.io/v1", "RoleBinding", "rb", "",
+				"roleRef: {kind: Role, name: r}") +
+				object("authorization.openshift.io/v1", "Role", "r", ""),
+			want: []string{"default/RoleBinding/rb -roleRef-> default/Role.authorization.openshift.io/r"},
+		},
+		{
+			name: "a roleRef without a kind names nothing",
+			manifest: object("rbac.authorization.k8s.io/v1", "RoleBinding", "rb", "",
+				"roleRef: {name: r}"),
 		},
 	})
 }

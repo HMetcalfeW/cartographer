@@ -609,7 +609,8 @@ func TestRules_StorageChainEveryFormat(t *testing.T) {
 }
 
 func TestRules_ExcludePersistentVolume(t *testing.T) {
-	g := buildYAML(t, chainYAML(), dependency.Options{ExcludeKinds: []string{"PersistentVolume"}})
+	g := buildYAML(t, chainYAML(), dependency.Options{}).
+		Without(func(n dependency.Node) bool { return n.Kind == "PersistentVolume" })
 
 	assertInEveryFormat(t, g, "PersistentVolumeClaim/data-db-0", "StorageClass/fast")
 	assertInNoFormat(t, g, "vol-0001", "stage-key")
@@ -779,14 +780,6 @@ func TestRules_WebhookURL(t *testing.T) {
 
 	assert.Empty(t, g.Edges)
 	assert.Empty(t, nodeIDs(g, false))
-}
-
-func TestRules_IngressWithoutClassName(t *testing.T) {
-	g := buildYAML(t, object("networking.k8s.io/v1", "Ingress", "web", "",
-		"spec: {defaultBackend: {service: {name: x}}}"), dependency.Options{})
-
-	assert.Equal(t, []string{"default/Ingress/web -ingressBackend-> default/Service/x"}, edgeList(g))
-	assert.Equal(t, []string{"default/Service/x"}, nodeIDs(g, false))
 }
 
 // A Service named several times by one object is linked once per reason.

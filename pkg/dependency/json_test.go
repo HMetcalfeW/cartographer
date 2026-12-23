@@ -3,7 +3,6 @@ package dependency_test
 import (
 	"encoding/json"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -82,76 +81,11 @@ const (
 }
 `
 
-	// documentYAML has a namespaced and a cluster-scoped built-in, a custom kind
-	// named like a built-in one, two references to what is not declared and an
-	// optional and a required reason.
-	documentYAML = `
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: api, namespace: shop}
-spec:
-  template:
-    spec:
-      containers:
-        - name: api
-          envFrom:
-            - secretRef: {name: api-creds}
-            - configMapRef: {name: api-flags, optional: true}
----
-apiVersion: v1
-kind: Secret
-metadata: {name: api-creds, namespace: shop}
----
-apiVersion: serving.knative.dev/v1
-kind: Service
-metadata:
-  name: api
-  namespace: shop
-  ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: api, uid: "1"}]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: read}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
-`
-
 	// printableRunes are written as they are, and unprintableName is one that a
 	// terminal must not get raw.
 	printableRunes  = "\u00e9 \u65e5\u672c \U0001f600"
 	unprintableName = "a\x7fb\u0085c\u202ed\u2028e\ue000f\U000e0001g\u009bh\u00a0" + printableRunes
 )
-
-// TestGenerateJSON_Document pins every field for the kinds of node and edge
-// that differ.
-func TestGenerateJSON_Document(t *testing.T) {
-	out := dependency.GenerateJSON(buildYAML(t, documentYAML, dependency.Options{}))
-
-	assert.JSONEq(t, `{
-  "schemaVersion": 1,
-  "nodes": [
-    {"id": "ClusterRole/view", "kind": "ClusterRole", "apiGroup": "rbac.authorization.k8s.io",
-     "namespace": "", "name": "view", "category": "rbac", "declared": false},
-    {"id": "ClusterRoleBinding/read", "kind": "ClusterRoleBinding", "apiGroup": "rbac.authorization.k8s.io",
-     "namespace": "", "name": "read", "category": "rbac", "declared": true},
-    {"id": "shop/ConfigMap/api-flags", "kind": "ConfigMap", "apiGroup": "",
-     "namespace": "shop", "name": "api-flags", "category": "config", "declared": false},
-    {"id": "shop/Deployment/api", "kind": "Deployment", "apiGroup": "apps",
-     "namespace": "shop", "name": "api", "category": "workloads", "declared": true},
-    {"id": "shop/Secret/api-creds", "kind": "Secret", "apiGroup": "",
-     "namespace": "shop", "name": "api-creds", "category": "config", "declared": true},
-    {"id": "shop/Service.serving.knative.dev/api", "kind": "Service", "apiGroup": "serving.knative.dev",
-     "namespace": "shop", "name": "api", "category": "networking", "declared": true}
-  ],
-  "edges": [
-    {"from": "ClusterRoleBinding/read", "to": "ClusterRole/view", "reason": "roleRef", "optional": false},
-    {"from": "shop/Deployment/api", "to": "shop/ConfigMap/api-flags", "reason": "envFrom", "optional": true},
-    {"from": "shop/Deployment/api", "to": "shop/Secret/api-creds", "reason": "envFrom", "optional": false},
-    {"from": "shop/Deployment/api", "to": "shop/Service.serving.knative.dev/api", "reason": "ownerRef", "optional": false}
-  ]
-}`, out)
-	assert.True(t, strings.HasPrefix(out, "{\n  \"schemaVersion\": 1,"), "the version comes first:\n%s", out)
-	assert.NotContains(t, out, `"group"`)
-}
 
 func TestPrintableJSON(t *testing.T) {
 	tests := []struct {

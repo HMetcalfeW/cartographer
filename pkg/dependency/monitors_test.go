@@ -228,7 +228,8 @@ func TestBuild_MonitorExclusions(t *testing.T) {
 
 	for _, kind := range []string{"Service", "ServiceMonitor"} {
 		t.Run(kind, func(t *testing.T) {
-			g := buildYAML(t, manifest, dependency.Options{ExcludeKinds: []string{kind}})
+			g := buildYAML(t, manifest, dependency.Options{}).
+				Without(func(n dependency.Node) bool { return n.Kind == kind })
 
 			assert.Empty(t, g.Edges)
 			assert.Len(t, g.Nodes, 1)

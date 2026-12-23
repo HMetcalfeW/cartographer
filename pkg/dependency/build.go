@@ -16,9 +16,6 @@ type Options struct {
 	// DefaultNamespace is given to namespaced objects that omit
 	// metadata.namespace, as kubectl apply -n does. Empty means "default".
 	DefaultNamespace string
-	// ExcludeKinds drops the nodes of these kinds and every edge to or from
-	// them. Kinds match case-insensitively.
-	ExcludeKinds []string
 	// Rules are applied after the built-in ones. LoadRules returns them.
 	Rules []Rule
 	// ScopeFrom holds further objects whose CustomResourceDefinitions say which
@@ -35,7 +32,6 @@ type Options struct {
 
 type builder struct {
 	defaultNamespace string
-	excluded         map[string]bool
 	rules            []Rule
 	// customCluster holds the kinds that a CRD or Options.ClusterScoped says are
 	// cluster-scoped.
@@ -111,9 +107,8 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 }
 
 func newBuilder(opts Options) *builder {
-	b := &builder{
+	return &builder{
 		defaultNamespace: cmp.Or(opts.DefaultNamespace, defaultNamespace),
-		excluded:         make(map[string]bool, len(opts.ExcludeKinds)),
 		rules:            opts.Rules,
 		declared:         make(map[Ref]bool),
 		generated:        make(map[string]int),
@@ -123,10 +118,6 @@ func newBuilder(opts Options) *builder {
 		fromCluster:      opts.FromCluster,
 		grouped:          make(map[schema.GroupKind][]pathRules),
 	}
-	for _, kind := range opts.ExcludeKinds {
-		b.excluded[strings.ToLower(kind)] = true
-	}
-	return b
 }
 
 func (b *builder) declare(obj *unstructured.Unstructured) source {
@@ -171,12 +162,7 @@ func (b *builder) isDeclared(r Ref) bool {
 	return ok
 }
 
-func (b *builder) isExcluded(r Ref) bool { return b.excluded[strings.ToLower(r.Kind)] }
-
 func (b *builder) link(from, to Ref, reason Reason) {
-	if b.isExcluded(from) || b.isExcluded(to) {
-		return
-	}
 	k := edgeKey{from, to}
 	b.edges[k] = addReason(b.edges[k], reason)
 	if reason.Creates {
@@ -251,10 +237,8 @@ func (b *builder) graph() *Graph {
 func (b *builder) objectsByNode(one map[Ref]Ref) map[Ref][]*unstructured.Unstructured {
 	objects := make(map[Ref][]*unstructured.Unstructured, len(b.declared))
 	for _, d := range b.declarations {
-		// Excluded objects are not in one.
-		if node, ok := one[d.ref]; ok {
-			objects[node] = append(objects[node], d.obj)
-		}
+		node := one[d.ref]
+		objects[node] = append(objects[node], d.obj)
 	}
 	return objects
 }
@@ -263,9 +247,7 @@ func (b *builder) objectsByNode(one map[Ref]Ref) map[Ref][]*unstructured.Unstruc
 func (b *builder) nodes() map[Ref]bool {
 	nodes := make(map[Ref]bool, len(b.declared))
 	for r := range b.declared {
-		if !b.isExcluded(r) {
-			nodes[r] = true
-		}
+		nodes[r] = true
 	}
 	for k := range b.edges {
 		for _, r := range []Ref{k.from, k.to} {

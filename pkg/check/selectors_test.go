@@ -244,6 +244,15 @@ func TestRun_SelectorDeclarations(t *testing.T) {
 		assertSkips(t, report)
 	})
 
+	t.Run("an object that it owns is not a pod", func(t *testing.T) {
+		slice := ownedBy("v1", "Service", "api", "apiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\n"+
+			"metadata: {name: api-x, namespace: shop}\naddressType: IPv4\nendpoints: []")
+
+		report := check.Run(build(t, apiPod, typoService, slice), selectors)
+
+		assertFindings(t, report, typoFinding)
+	})
+
 	t.Run("each selector is reported once", func(t *testing.T) {
 		apl := service("{selector: {app: apl}}")
 
@@ -444,6 +453,11 @@ spec: {template: {metadata: {labels: {version: 1.2}}, spec: {containers: [{name:
 		return strings.NewReplacer(", namespace: shop", "", ", namespace: monitoring", "").Replace(manifest)
 	}
 	readable := strings.Replace(unwritten(bad), "1.2", `"1.2"`, 1)
+	// A kind without a namespace has none to write.
+	clusterScoped := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+		"metadata: {name: fleets.example.com}\n" +
+		"spec: {group: example.com, scope: Cluster, names: {kind: Fleet}}\n---\n" +
+		strings.Replace(unwritten(bad), "apps/v1\nkind: Deployment", "example.com/v1\nkind: Fleet", 1)
 	defaulted := emptySelector("default/Service/api", "app=api-v2")
 
 	tests := []struct {
@@ -454,6 +468,9 @@ spec: {template: {metadata: {labels: {version: 1.2}}, spec: {containers: [{name:
 		{"the source writes none", build(t, apiPod, unwritten(bad), typoService), nil},
 		{"the source gets the namespace of -n", buildIn(t, "monitoring", apiPod, unwritten(bad), typoService), nil},
 		{"the selecting object writes none", build(t, unwritten(apiPod), bad, unwritten(typoService)), nil},
+		// The one with a namespace sorts after the one without.
+		{"one of two writes none", build(t, apiPod, unwritten(bad), bad, typoService), nil},
+		{"a cluster-scoped source writes none", build(t, apiPod, clusterScoped, typoService), []check.Finding{typoFinding}},
 		{"readable labels and no namespace", build(t, apiPod, readable, typoService), []check.Finding{typoFinding}},
 		{"nothing unreadable", build(t, unwritten(apiPod), unwritten(typoService)), []check.Finding{defaulted}},
 	}

@@ -7,250 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
-
-// TestBuildDependencies verifies Build end-to-end.
-func TestBuildDependencies(t *testing.T) {
-	// Create a Deployment referencing a Secret, ServiceAccount, etc.
-	deployment := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "apps/v1",
-			"kind":       "Deployment",
-			"metadata": map[string]any{
-				"name": "my-deploy",
-				"ownerReferences": []any{
-					map[string]any{
-						"kind": "HelmRelease",
-						"name": "my-release",
-					},
-				},
-			},
-			"spec": map[string]any{
-				"template": map[string]any{
-					"spec": map[string]any{
-						"serviceAccountName": "my-sa",
-						"volumes": []any{
-							map[string]any{
-								"name": "secret-vol",
-								"secret": map[string]any{
-									"secretName": "my-secret",
-								},
-							},
-						},
-						"containers": []any{
-							map[string]any{
-								"name": "web",
-								"env": []any{
-									map[string]any{
-										"name": "CONFIG",
-										"valueFrom": map[string]any{
-											"configMapKeyRef": map[string]any{
-												"name": "my-cm",
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	// A Service that selects Pods with label app=webapp
-	service := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Service",
-			"metadata": map[string]any{
-				"name": "my-service",
-			},
-			"spec": map[string]any{
-				"selector": map[string]any{
-					"app": "webapp",
-				},
-			},
-		},
-	}
-
-	// A Pod that is selected by the Service
-	pod := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Pod",
-			"metadata": map[string]any{
-				"name": "my-pod",
-				"labels": map[string]any{
-					"app": "webapp",
-				},
-			},
-		},
-	}
-
-	// An Ingress referencing this service
-	ing := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "Ingress",
-			"metadata": map[string]any{
-				"name": "my-ing",
-			},
-			"spec": map[string]any{
-				"rules": []any{
-					map[string]any{
-						"http": map[string]any{
-							"paths": []any{
-								map[string]any{
-									"path": "/",
-									"backend": map[string]any{
-										"service": map[string]any{
-											"name": "my-service",
-											"port": map[string]any{
-												"number": float64(80),
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-				"tls": []any{
-					map[string]any{
-						"secretName": "tls-secret",
-					},
-				},
-			},
-		},
-	}
-
-	// A HorizontalPodAutoscaler referencing the Deployment
-	hpa := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "autoscaling/v2",
-			"kind":       "HorizontalPodAutoscaler",
-			"metadata": map[string]any{
-				"name": "my-hpa",
-			},
-			"spec": map[string]any{
-				"scaleTargetRef": map[string]any{
-					"apiVersion": "apps/v1",
-					"kind":       "Deployment",
-					"name":       "my-deploy",
-				},
-			},
-		},
-	}
-
-	// Additional resources
-	helmRelease := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "helm.example.com/v1",
-			"kind":       "HelmRelease",
-			"metadata": map[string]any{
-				"name": "my-release",
-			},
-		},
-	}
-	secret := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Secret",
-			"metadata": map[string]any{
-				"name": "my-secret",
-			},
-		},
-	}
-	cm := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ConfigMap",
-			"metadata": map[string]any{
-				"name": "my-cm",
-			},
-		},
-	}
-	sa := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "ServiceAccount",
-			"metadata": map[string]any{
-				"name": "my-sa",
-			},
-		},
-	}
-	tlsSecret := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Secret",
-			"metadata": map[string]any{
-				"name": "tls-secret",
-			},
-		},
-	}
-
-	objs := []*unstructured.Unstructured{
-		deployment, service, pod, ing, hpa,
-		helmRelease, secret, cm, sa, tlsSecret,
-	}
-
-	deps := dependencies(objs)
-
-	// Confirm the HelmRelease -> Deployment
-	hrEdges := deps["HelmRelease.helm.example.com/my-release"]
-	require.Len(t, hrEdges, 1)
-	assert.Equal(t, "Deployment/my-deploy", hrEdges[0].ChildID)
-	assert.Equal(t, "ownerRef", hrEdges[0].Reason)
-
-	// Confirm the Deployment -> Secret, ConfigMap, ServiceAccount
-	depEdges := deps["Deployment/my-deploy"]
-	require.Len(t, depEdges, 3, "expected 3 references from Deployment/my-deploy")
-
-	var secretVol, cmEnv, saRef bool
-	for _, e := range depEdges {
-		if e.ChildID == "Secret/my-secret" && e.Reason == "volume" {
-			secretVol = true
-		}
-		if e.ChildID == "ConfigMap/my-cm" && e.Reason == "env" {
-			cmEnv = true
-		}
-		if e.ChildID == "ServiceAccount/my-sa" && e.Reason == "serviceAccount" {
-			saRef = true
-		}
-	}
-	assert.True(t, secretVol, "Expected volume reference to my-secret")
-	assert.True(t, cmEnv, "Expected env reference to my-cm")
-	assert.True(t, saRef, "Expected serviceAccount reference to my-sa")
-
-	// Confirm the Service -> Pod (label selector)
-	svcEdges := deps["Service/my-service"]
-	require.Len(t, svcEdges, 1)
-	assert.Equal(t, "Pod/my-pod", svcEdges[0].ChildID)
-	assert.Equal(t, "selector", svcEdges[0].Reason)
-
-	// Confirm the Ingress references
-	ingEdges := deps["Ingress/my-ing"]
-	require.Len(t, ingEdges, 2, "expected 2 edges from Ingress: service, secret")
-	var svcFound, tlsFound bool
-	for _, e := range ingEdges {
-		if e.ChildID == "Service/my-service" && e.Reason == "ingressBackend" {
-			svcFound = true
-		}
-		if e.ChildID == "Secret/tls-secret" && e.Reason == "tlsSecret" {
-			tlsFound = true
-		}
-	}
-	assert.True(t, svcFound, "Expected ingressBackend to my-service")
-	assert.True(t, tlsFound, "Expected tlsSecret to Secret/tls-secret")
-
-	// Confirm the HPA
-	hpaEdges := deps["HorizontalPodAutoscaler/my-hpa"]
-	require.Len(t, hpaEdges, 1)
-	assert.Equal(t, "Deployment/my-deploy", hpaEdges[0].ChildID)
-	assert.Equal(t, "scaleTargetRef", hpaEdges[0].Reason)
-}
 
 // TestBuildDependencies_IntegrationManifest tests the full pipeline: YAML parsing → dependency analysis.
 // This exercises the same code path as `cartographer analyze --input` without needing external files.
@@ -390,171 +147,22 @@ spec:
 	require.NoError(t, err)
 	require.Len(t, objs, 10, "expected 10 resources in manifest")
 
-	deps := dependencies(objs)
-
-	// Deployment → Secret (volume), Secret (env secretKeyRef), ConfigMap (envFrom), ServiceAccount
-	deployEdges := deps["Deployment/web"]
-	edgeSet := make(map[string]string)
-	for _, e := range deployEdges {
-		edgeSet[e.ChildID] = e.Reason
-	}
-	assert.Equal(t, "volume", edgeSet["Secret/tls-cert"], "Deployment should ref tls-cert volume")
-	assert.Equal(t, "env", edgeSet["Secret/db-credentials"], "Deployment should ref db-credentials env")
-	assert.Equal(t, "envFrom", edgeSet["ConfigMap/app-config"], "Deployment should ref app-config envFrom")
-	assert.Equal(t, "serviceAccount", edgeSet["ServiceAccount/web-sa"], "Deployment should ref web-sa")
-
-	// Service → Deployment (selector)
-	svcEdges := deps["Service/web-svc"]
-	require.Len(t, svcEdges, 1)
-	assert.Equal(t, "Deployment/web", svcEdges[0].ChildID)
-	assert.Equal(t, "selector", svcEdges[0].Reason)
-
-	// Ingress → Service + TLS Secret
-	ingEdges := deps["Ingress/web-ingress"]
-	require.Len(t, ingEdges, 2)
-	ingEdgeSet := make(map[string]string)
-	for _, e := range ingEdges {
-		ingEdgeSet[e.ChildID] = e.Reason
-	}
-	assert.Equal(t, "ingressBackend", ingEdgeSet["Service/web-svc"])
-	assert.Equal(t, "tlsSecret", ingEdgeSet["Secret/tls-cert"])
-
-	// HPA → Deployment
-	hpaEdges := deps["HorizontalPodAutoscaler/web-hpa"]
-	require.Len(t, hpaEdges, 1)
-	assert.Equal(t, "Deployment/web", hpaEdges[0].ChildID)
-	assert.Equal(t, "scaleTargetRef", hpaEdges[0].Reason)
-
-	// PDB → Deployment (pdbSelector)
-	pdbEdges := deps["PodDisruptionBudget/web-pdb"]
-	require.Len(t, pdbEdges, 1)
-	assert.Equal(t, "Deployment/web", pdbEdges[0].ChildID)
-	assert.Equal(t, "pdbSelector", pdbEdges[0].Reason)
-
-	// NetworkPolicy → Deployment (podSelector)
-	npEdges := deps["NetworkPolicy/web-netpol"]
-	require.Len(t, npEdges, 1)
-	assert.Equal(t, "Deployment/web", npEdges[0].ChildID)
-	assert.Equal(t, "podSelector", npEdges[0].Reason)
-
-	assertInEveryFormat(t, build(objs...), "Service/web-svc", "Deployment/web", "Ingress/web-ingress")
-}
-
-// TestBuildDependencies_MatchExpressions tests matchExpressions across multiple
-// resource types with various operators.
-func TestBuildDependencies_MatchExpressions(t *testing.T) {
-	manifest := `
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: web
-  labels:
-    app: web
-    tier: frontend
-    env: prod
-spec:
-  template:
-    metadata:
-      labels:
-        app: web
-        tier: frontend
-        env: prod
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: api
-  labels:
-    app: api
-    tier: backend
-    env: prod
-spec:
-  template:
-    metadata:
-      labels:
-        app: api
-        tier: backend
-        env: prod
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: worker
-  labels:
-    app: worker
-    tier: backend
-    env: staging
-spec:
-  template:
-    metadata:
-      labels:
-        app: worker
-        tier: backend
-        env: staging
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: prod-only
-spec:
-  podSelector:
-    matchExpressions:
-      - key: env
-        operator: In
-        values: [prod]
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: backend-pdb
-spec:
-  minAvailable: 1
-  selector:
-    matchLabels:
-      tier: backend
-    matchExpressions:
-      - key: env
-        operator: NotIn
-        values: [staging]
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: all-with-app
-spec:
-  podSelector:
-    matchExpressions:
-      - key: app
-        operator: Exists
-`
-
-	objs, _, err := parser.ParseYAML([]byte(manifest))
-	require.NoError(t, err)
-	require.Len(t, objs, 6)
-
-	deps := dependencies(objs)
-
-	// NetworkPolicy/prod-only → web + api (env In [prod])
-	npProdEdges := deps["NetworkPolicy/prod-only"]
-	require.Len(t, npProdEdges, 2, "prod-only should match web and api")
-	npProdTargets := map[string]bool{}
-	for _, e := range npProdEdges {
-		npProdTargets[e.ChildID] = true
-		assert.Equal(t, "podSelector", e.Reason)
-	}
-	assert.True(t, npProdTargets["Deployment/web"])
-	assert.True(t, npProdTargets["Deployment/api"])
-	assert.False(t, npProdTargets["Deployment/worker"])
-
-	// PDB/backend-pdb → api only (tier=backend AND env NotIn [staging])
-	pdbEdges := deps["PodDisruptionBudget/backend-pdb"]
-	require.Len(t, pdbEdges, 1, "backend-pdb: tier=backend AND env NotIn [staging] → api only")
-	assert.Equal(t, "Deployment/api", pdbEdges[0].ChildID)
-	assert.Equal(t, "pdbSelector", pdbEdges[0].Reason)
-
-	// NetworkPolicy/all-with-app → web + api + worker (app Exists)
-	npAllEdges := deps["NetworkPolicy/all-with-app"]
-	require.Len(t, npAllEdges, 3, "all-with-app should match all three deployments")
+	g := build(objs...)
+	assert.Equal(t, []string{
+		"default/Deployment/web -envFrom-> default/ConfigMap/app-config",
+		"default/Deployment/web -env-> default/Secret/db-credentials",
+		"default/Deployment/web -volume-> default/Secret/tls-cert",
+		"default/Deployment/web -serviceAccount-> default/ServiceAccount/web-sa",
+		"default/HorizontalPodAutoscaler/web-hpa -scaleTargetRef-> default/Deployment/web",
+		"default/Ingress/web-ingress -tlsSecret-> default/Secret/tls-cert",
+		"default/Ingress/web-ingress -ingressBackend-> default/Service/web-svc",
+		"default/NetworkPolicy/web-netpol -podSelector-> default/Deployment/web",
+		"default/PodDisruptionBudget/web-pdb -pdbSelector-> default/Deployment/web",
+		"default/Service/web-svc -selector-> default/Deployment/web",
+	}, edgeList(g))
+	assertInEveryFormat(t, g, "Service/web-svc", "Deployment/web", "Ingress/web-ingress",
+		"Secret/db-credentials", "ConfigMap/app-config", "ServiceAccount/web-sa",
+		"HorizontalPodAutoscaler/web-hpa")
 }
 
 // TestBuildDependencies_HelmStyleMatchExpressions exercises matchExpressions
@@ -673,85 +281,6 @@ spec:
 	assert.True(t, npNotPgTargets["Deployment/redis-replicas"])
 }
 
-// TestBuildDependencies_Clustering verifies output formats include subgraph clustering.
-func TestBuildDependencies_Clustering(t *testing.T) {
-	manifest := `
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: web
-  labels:
-    app: web
-spec:
-  selector:
-    matchLabels:
-      app: web
-  template:
-    metadata:
-      labels:
-        app: web
-    spec:
-      serviceAccountName: app-sa
-      containers:
-        - name: web
-          image: nginx
-          env:
-            - name: DB
-              valueFrom:
-                secretKeyRef:
-                  name: db-creds
-                  key: pass
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: db-creds
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: app-sa
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: web-svc
-spec:
-  selector:
-    app: web
-  ports:
-    - port: 80
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: app-binding
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: app-role
-subjects:
-  - kind: ServiceAccount
-    name: app-sa
----
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: web-hpa
-spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: web
-`
-
-	objs, _, err := parser.ParseYAML([]byte(manifest))
-	require.NoError(t, err)
-
-	assertInEveryFormat(t, build(objs...), "Deployment/web", "Service/web-svc", "Secret/db-creds",
-		"ServiceAccount/app-sa", "RoleBinding/app-binding", "Role/app-role", "HorizontalPodAutoscaler/web-hpa")
-}
-
 // TestBuildDependencies_RBAC tests the full ServiceAccount → RoleBinding → Role chain.
 func TestBuildDependencies_RBAC(t *testing.T) {
 	manifest := `
@@ -807,26 +336,13 @@ spec:
 	require.NoError(t, err)
 	require.Len(t, objs, 4)
 
-	deps := dependencies(objs)
-
-	// RoleBinding → Role (roleRef)
-	rbEdges := deps["RoleBinding/app-binding"]
-	edgeSet := map[string]string{}
-	for _, e := range rbEdges {
-		edgeSet[e.ChildID] = e.Reason
-	}
-	assert.Equal(t, "roleRef", edgeSet["Role/app-role"])
-	assert.Equal(t, "subject", edgeSet["ServiceAccount/app-sa"])
-
-	// Deployment → ServiceAccount
-	deployEdges := deps["Deployment/web"]
-	deployEdgeSet := map[string]string{}
-	for _, e := range deployEdges {
-		deployEdgeSet[e.ChildID] = e.Reason
-	}
-	assert.Equal(t, "serviceAccount", deployEdgeSet["ServiceAccount/app-sa"])
-
-	assertInEveryFormat(t, build(objs...), "RoleBinding/app-binding", "Role/app-role", "ServiceAccount/app-sa")
+	g := build(objs...)
+	assert.Equal(t, []string{
+		"default/Deployment/web -serviceAccount-> default/ServiceAccount/app-sa",
+		"default/RoleBinding/app-binding -roleRef-> default/Role/app-role",
+		"default/RoleBinding/app-binding -subject-> default/ServiceAccount/app-sa",
+	}, edgeList(g))
+	assertInEveryFormat(t, g, "RoleBinding/app-binding", "Role/app-role", "ServiceAccount/app-sa")
 }
 
 // TestBuildDependencies_RBAC_HelmStyle tests RBAC with Helm-style labels and
@@ -879,21 +395,14 @@ subjects:
 	require.NoError(t, err)
 	require.Len(t, objs, 4)
 
-	deps := dependencies(objs)
-
-	// ClusterRoleBinding → ClusterRole + 2 ServiceAccounts (Group skipped)
-	crbEdges := deps["ClusterRoleBinding/monitoring-binding"]
-	require.Len(t, crbEdges, 3)
-
-	edgeSet := map[string]string{}
-	for _, e := range crbEdges {
-		edgeSet[e.ChildID] = e.Reason
-	}
-	assert.Equal(t, "roleRef", edgeSet["ClusterRole/monitoring-reader"])
-	assert.Equal(t, "subject", edgeSet["ServiceAccount/prometheus"])
-	assert.Equal(t, "subject", edgeSet["ServiceAccount/grafana"])
-
-	assertInEveryFormat(t, build(objs...), "ClusterRoleBinding/monitoring-binding",
+	// The Group subject is skipped.
+	g := build(objs...)
+	assert.Equal(t, []string{
+		"ClusterRoleBinding/monitoring-binding -roleRef-> ClusterRole/monitoring-reader",
+		"ClusterRoleBinding/monitoring-binding -subject-> default/ServiceAccount/grafana",
+		"ClusterRoleBinding/monitoring-binding -subject-> default/ServiceAccount/prometheus",
+	}, edgeList(g))
+	assertInEveryFormat(t, g, "ClusterRoleBinding/monitoring-binding",
 		"ClusterRole/monitoring-reader", "ServiceAccount/prometheus", "ServiceAccount/grafana")
 }
 

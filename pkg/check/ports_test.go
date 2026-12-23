@@ -126,6 +126,8 @@ func TestRun_BackendPorts(t *testing.T) {
 		{"UDPRoute", route("UDPRoute", "{name: web, port: 80}"), "shop/UDPRoute/in", "backendRef", "80"},
 		{"route that writes the core group", route("HTTPRoute", `{name: web, group: "", kind: Service, port: 80}`),
 			"shop/HTTPRoute/in", "backendRef", "80"},
+		{"route that writes an empty kind", route("HTTPRoute", `{name: web, kind: "", port: 80}`),
+			"shop/HTTPRoute/in", "backendRef", "80"},
 		{"ValidatingWebhookConfiguration", webhooks("ValidatingWebhookConfiguration", ref+", port: 80}"),
 			"ValidatingWebhookConfiguration/in", "webhookService", "80"},
 		{"MutatingWebhookConfiguration", webhooks("MutatingWebhookConfiguration", ref+", port: 80}"),
@@ -153,6 +155,8 @@ func TestRun_BackendPortsOfAServiceWithoutAny(t *testing.T) {
 		"no spec":  "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}",
 		"no ports": portService("{type: ClusterIP}"),
 		"headless": portService("{clusterIP: None, ports: []}"),
+		// It cannot be asked for by a number, and does not spoil the others.
+		"a port without a number": portService("{ports: [{name: http}]}"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			report := check.Run(build(t, ingress("{service: {name: web, port: {number: 80}}}"), service), check.Options{})
@@ -181,6 +185,7 @@ func TestRun_BackendPortsNotReported(t *testing.T) {
 		{"port in the second declaration", []string{byNumber, other, portService("{ports: [{port: 80}]}")}},
 		{"ExternalName", toService("{type: ExternalName, externalName: a.example.com}")},
 		{"one of two declarations is ExternalName", []string{byNumber, other, portService("{type: ExternalName}")}},
+		{"the first of two declarations is ExternalName", []string{byNumber, portService("{type: ExternalName}"), other}},
 		{"spec is a list", toService("[a]")},
 		{"type is not a string", toService("{type: 7}")},
 		{"ports is a mapping", toService("{ports: {port: 81}}")},
@@ -240,6 +245,8 @@ func TestRun_BackendPortsWithoutACoreService(t *testing.T) {
 			"{name: web, port: 81}, {group: serving.knative.dev, kind: Service, name: web, port: 80}"), other, knative}},
 		{"route to another kind of the name", []string{route("HTTPRoute",
 			"{name: web, port: 80}, {group: multicluster.x-k8s.io, kind: ServiceImport, name: web, port: 9}"), core}},
+		{"route to another core kind of the name", []string{route("HTTPRoute",
+			"{name: web, port: 80}, {kind: ServiceImport, name: web, port: 9}"), core}},
 		{"route with an apiGroup", []string{route("HTTPRoute",
 			"{name: web, port: 81}, {apiGroup: acme.io, name: web, port: 80}"), other}},
 		{"route with an apiVersion", []string{route("HTTPRoute",
@@ -339,6 +346,10 @@ func TestRun_TargetPorts(t *testing.T) {
 		{"ports is a mapping", []string{portPod("one", "{containers: [{ports: {name: http}}]}")}, nil},
 		{"a port is a value", []string{portPod("one", "{containers: [{ports: [80]}]}")}, nil},
 		{"a port name is a number", []string{portPod("one", "{containers: [{ports: [{name: 7}]}]}")}, nil},
+		{"a container beside a value", []string{portPod("one", "{containers: [{ports: [{name: web}]}, x]}")}, nil},
+		{"initContainers is a value beside ports",
+			[]string{portPod("one", "{containers: [{ports: [{name: web}]}], initContainers: x}")}, nil},
+		{"init containers alone", []string{portPod("one", "{initContainers: [{ports: [{name: web}]}]}")}, nil},
 		// It may be the one that has the name.
 		{"one of two cannot be read", []string{portPod("one", listening("web")), portPod("two", "{containers: x}")}, nil},
 	}
@@ -356,6 +367,10 @@ func TestRun_TargetPortsOfTheService(t *testing.T) {
 	pod := portPod("one", listening("web"))
 	service := func(rest string) string { return portService("{selector: {app: web}, " + rest + "}") }
 	named := service("ports: [{port: 80, targetPort: http}]")
+	slice := ownedBy("v1", "Service", "web", "apiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\n"+
+		"metadata: {name: web-x, namespace: shop}\naddressType: IPv4\nendpoints: []")
+	monitor := inShop("monitoring.coreos.com/v1", "PodMonitor",
+		"{selector: {matchLabels: {app: web}}, ports: [{targetPort: http}]}")
 
 	tests := []struct {
 		name      string
@@ -369,6 +384,10 @@ func TestRun_TargetPortsOfTheService(t *testing.T) {
 		{"none", []string{service("ports: [{port: 80, name: http}]")}, nil},
 		{"headless", []string{service("clusterIP: None, ports: [{port: 80, targetPort: http}]")}, nil},
 		{"one of two declarations is headless", []string{named, service("clusterIP: None")}, nil},
+		{"the first of two declarations is headless", []string{service("clusterIP: None"), named}, nil},
+		// What it owns is not among the pods that it selects.
+		{"Service that owns an object", []string{named, slice}, []check.Finding{targetFinding("one", "http")}},
+		{"another object that selects the pod", []string{monitor}, nil},
 		{"cluster IP", []string{service("clusterIP: 10.0.0.1, ports: [{port: 80, targetPort: http}]")},
 			[]check.Finding{targetFinding("one", "http")}},
 		{"ExternalName", []string{service("type: ExternalName, ports: [{port: 80, targetPort: http}]")}, nil},
@@ -490,7 +509,8 @@ func ownedBy(apiVersion, kind, name, manifest string) string {
 	return strings.Replace(manifest, "namespace: shop", owner, 1)
 }
 
-// A source that another source owns is not blamed, but its names count.
+// A source that another source owns is not blamed when the owner can be, but its
+// names count.
 func TestRun_TargetPortsOfOwnedSources(t *testing.T) {
 	const none = "{containers: [{name: c}]}"
 	ports := listening("web")
@@ -519,7 +539,19 @@ func TestRun_TargetPortsOfOwnedSources(t *testing.T) {
 			ownedBy("apps/v1", "Deployment", "api", replicaSet(listening("http")))}, nil},
 		{"custom owner without ports", []string{rollout(none), rolled}, nil},
 		{"custom owner with ports", []string{rollout(ports), rolled}, []string{"Rollout.argoproj.io/api"}},
-		{"Job of a CronJob without ports", []string{cronJob, run}, nil},
+		// A CronJob without ports is never blamed, so it cannot stand for its Job.
+		{"Job of a CronJob without ports", []string{cronJob, run}, []string{"Job/nightly-1"}},
+		{"Job of a CronJob with ports", []string{workload("batch/v1", "CronJob", "nightly", ports), run},
+			[]string{"CronJob/nightly"}},
+		{"Pod of a Job without ports",
+			[]string{workload("batch/v1", "Job", "load", none), ownedBy("batch/v1", "Job", "load", portPod("load-x", ports))},
+			[]string{"Pod/load-x"}},
+		{"Pod of a Pod without ports",
+			[]string{portPod("one", none), ownedBy("v1", "Pod", "one", portPod("two", ports))}, []string{"Pod/two"}},
+		{"owned Job without ports of a CronJob without", []string{cronJob,
+			ownedBy("batch/v1", "CronJob", "nightly", workload("batch/v1", "Job", "nightly-1", none))}, nil},
+		{"Job with the name of a CronJob without ports", []string{cronJob,
+			ownedBy("batch/v1", "CronJob", "nightly", workload("batch/v1", "Job", "nightly-1", listening("http")))}, nil},
 	}
 	service := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
 	finding := func(to string) check.Finding {
@@ -775,6 +807,7 @@ func TestRun_PortsAsIntegers(t *testing.T) {
 	}{
 		{"number there", map[string]any{"number": int64(80)}, ""},
 		{"number missing", map[string]any{"number": int64(8080)}, "8080"},
+		{"number zero without a name", map[string]any{"number": int64(0)}, ""},
 		{"name beside the number zero", map[string]any{"name": "web", "number": int64(0)}, "web"},
 	}
 	for _, tt := range tests {
