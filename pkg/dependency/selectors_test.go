@@ -166,6 +166,7 @@ func TestBuild_StatefulSetPodLabels(t *testing.T) {
 		{"an empty ordinal", equal(name, "kafka-"), false},
 		{"an index with a leading zero", equal(index, "01"), false},
 		{"an index that is a word", equal(index, "first"), false},
+		{"an empty index", equal(index, ""), false},
 		{"a pod of another StatefulSet", equal(name, "zookeeper-0"), false},
 		{"a pod of the StatefulSet kafka-0", equal(name, "kafka-0-1"), false},
 		{"another label differs", equal("app", "zookeeper") + "," + equal(name, "kafka-0"), false},
