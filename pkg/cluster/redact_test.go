@@ -422,6 +422,48 @@ func TestConnect_LoadErrorsOfSeveralFiles(t *testing.T) {
 	}
 }
 
+func TestConnect_LoadErrorShowsThePathOnOneLine(t *testing.T) {
+	const (
+		name  = "gone\n::error::x"
+		shown = `gone\n::error::x`
+	)
+
+	tests := []struct {
+		name    string
+		content string
+		want    func(path string) string
+	}{
+		{
+			name: "no such file",
+			want: func(path string) string { return "stat " + path + ": no such file or directory" },
+		},
+		{
+			name:    "a file that does not load",
+			content: "users:\n- {name: admin, user: {token: " + fakePass + "}}\n- {name: admin, user: {}}\n",
+			want: func(path string) string {
+				return `error loading config file "` + path + `": error converting *[]NamedAuthInfo into *map[string]*api.AuthInfo: duplicate name "admin"`
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			if tc.content != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			}
+
+			_, err := Connect(path, "")
+
+			require.EqualError(t, err, "failed to build kubeconfig: "+tc.want(filepath.Join(dir, shown)))
+			for _, message := range messages(err) {
+				assert.NotContains(t, message, "\n")
+				assert.NotContains(t, message, fakePass)
+			}
+		})
+	}
+}
+
 func TestConnect_OtherErrorsAreUnchanged(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent-ca.crt")
 	tests := []struct {

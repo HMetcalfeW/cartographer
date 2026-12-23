@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	yamlv2 "go.yaml.in/yaml/v2"
 	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
@@ -68,56 +69,37 @@ func skipSpaceToNewline(data []byte) []byte {
 	return trimmed
 }
 
-// holdsLostObject drops the trailing markers, comments and directives first,
-// because yaml/v3 fails on a %YAML 1.2 directive that the decoder never reads.
+// holdsLostObject drops the trailing markers, comments and directives before it
+// looks for a second document, because yaml/v3 fails on a %YAML 1.2 directive
+// that the decoder never reads.
 func holdsLostObject(piece []byte) bool {
+	if repeatsObjectKey(piece) {
+		return true
+	}
 	lines := strings.Split(string(piece), "\n")
 	for len(lines) > 0 && !holdsContent(lines[len(lines)-1]) {
 		lines = lines[:len(lines)-1]
 	}
 	decoder := yamlv3.NewDecoder(strings.NewReader(strings.Join(lines, "\n")))
-	var first yamlv3.Node
-	if err := decoder.Decode(&first); err != nil {
-		return repeatsKeyBeforeEnd(lines)
+	if decoder.Decode(&yamlv3.Node{}) != nil {
+		return false
 	}
-	return repeatsObjectKey(&first) || !errors.Is(decoder.Decode(&yamlv3.Node{}), io.EOF)
+	return !errors.Is(decoder.Decode(&yamlv3.Node{}), io.EOF)
 }
 
-// repeatsKeyBeforeEnd is repeatsObjectKey for a document that yaml/v3 cannot
-// read in place: it reads on past a `...` or `%` line, so what follows one hides
-// the keys before it. The document is read again without that.
-func repeatsKeyBeforeEnd(lines []string) bool {
-	for i, line := range lines {
-		if !endsDocument(line) {
-			continue
-		}
-		var doc yamlv3.Node
-		if yamlv3.NewDecoder(strings.NewReader(strings.Join(lines[:i], "\n"))).Decode(&doc) == nil {
-			return repeatsObjectKey(&doc)
-		}
-	}
-	return false
-}
-
-// endsDocument reports whether line is a `...` marker or a directive. A `%` can
-// also start a line of a quoted scalar, where the text before it does not parse.
-func endsDocument(line string) bool {
-	rest, marker := strings.CutPrefix(line, documentEnd)
-	return strings.HasPrefix(line, "%") || marker && (rest == "" || strings.ContainsRune(jsonSpace, rune(rest[0])))
-}
-
-// repeatsObjectKey looks only at a mapping: ParseDir reads past a list or a
-// scalar, whose entries are not keys.
-func repeatsObjectKey(doc *yamlv3.Node) bool {
-	if doc.Content[0].Kind != yamlv3.MappingNode {
+// repeatsObjectKey reads the first document of piece with the parser of the
+// decoder, which stops where that document ends and keeps every pair of a
+// MapSlice; yaml/v3 reads on and can fail on what follows. A list or a scalar
+// does not fit a MapSlice, and ParseDir reads past one: it has no keys.
+func repeatsObjectKey(piece []byte) bool {
+	var doc yamlv2.MapSlice
+	if yamlv2.Unmarshal(piece, &doc) != nil {
 		return false
 	}
 	seen := map[string]bool{}
-	pairs := doc.Content[0].Content
-	for i := 0; i < len(pairs); i += 2 {
-		// An alias node's Value is its anchor's name, not the key.
-		key := pairs[i].Value
-		if pairs[i].Kind != yamlv3.ScalarNode || key != "kind" && key != "metadata" {
+	for _, item := range doc {
+		key, ok := item.Key.(string)
+		if !ok || key != "kind" && key != "metadata" {
 			continue
 		}
 		if seen[key] {
