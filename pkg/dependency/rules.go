@@ -228,6 +228,7 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 	case "RoleBinding", "ClusterRoleBinding":
 		b.addBinding(src, obj)
 	}
+	b.addCreated(src, obj)
 
 	spec, err := PodSpec(obj)
 	if err != nil {

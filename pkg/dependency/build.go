@@ -199,10 +199,12 @@ func (b *builder) graph() *Graph {
 	one := onePerID(nodes)
 
 	edges := make(map[edgeKey][]Reason, len(b.edges))
+	made := make(map[Ref]bool)
 	for k, reasons := range b.edges {
 		merged := edgeKey{one[k.from], one[k.to]}
 		for _, r := range reasons {
 			edges[merged] = addReason(edges[merged], r)
+			made[merged.to] = made[merged.to] || r.Creates
 		}
 	}
 
@@ -213,7 +215,7 @@ func (b *builder) graph() *Graph {
 
 	g := &Graph{Nodes: make([]Node, 0, len(declared)), Edges: make([]Edge, 0, len(edges))}
 	for r, isDeclared := range declared {
-		g.Nodes = append(g.Nodes, Node{Ref: r, Declared: isDeclared})
+		g.Nodes = append(g.Nodes, Node{Ref: r, Declared: isDeclared, Created: !isDeclared && made[r]})
 	}
 	for k, reasons := range edges {
 		g.Edges = append(g.Edges, Edge{From: k.from, To: k.to, Reasons: reasons})

@@ -46,6 +46,7 @@ type treeWalk struct {
 	names    map[Ref]string
 	// declared has a key for every node of the graph.
 	declared map[Ref]bool
+	created  map[Ref]bool
 	printed  map[Ref]bool
 	lines    []treeLine
 	repeated bool
@@ -96,10 +97,12 @@ func newTreeWalk(g *Graph, invert bool) *treeWalk {
 		// namespace exactly when the header counts more than one.
 		names:    displayNames(g.Nodes),
 		declared: make(map[Ref]bool, len(g.Nodes)),
+		created:  make(map[Ref]bool),
 		printed:  make(map[Ref]bool, len(g.Nodes)),
 	}
 	for _, n := range g.Nodes {
 		w.declared[n.Ref] = n.Declared
+		w.created[n.Ref] = n.Created
 		w.names[n.Ref] = PrintableText(w.names[n.Ref])
 	}
 	for _, e := range g.Edges {
@@ -204,7 +207,10 @@ func (w *treeWalk) walk(root Ref) {
 		stack = stack[:len(stack)-1]
 
 		line := treeLine{depth: s.depth, last: s.last, label: w.names[s.to], reasons: treeReasons(s.reasons)}
-		if !w.declared[s.to] {
+		switch {
+		case w.created[s.to]:
+			line.label += " (created)"
+		case !w.declared[s.to]:
 			line.label += " (not in input)"
 		}
 		if w.printed[s.to] {

@@ -56,6 +56,9 @@ type Diff struct {
 // ChangedNode is a resource that both graphs declare, with different content.
 type ChangedNode struct {
 	Ref
+	// Was is the Ref of the old graph when the resource was renamed, which the
+	// hashed name of a ConfigMap or Secret does, and zero otherwise.
+	Was Ref
 	// NeededBy holds the links of the new graph that end at the resource.
 	NeededBy []Dependent
 }
@@ -88,6 +91,8 @@ type diffChange struct {
 	to, reason string
 	// mark says that a dependent is itself changed or added.
 	mark string
+	// was is the old name of a renamed resource.
+	was string
 	// neededBy holds the dependents of a changed resource.
 	neededBy []diffChange
 }
@@ -108,14 +113,22 @@ func (c diffChange) line() string {
 	case c.sign == "":
 		return fmt.Sprintf("    needed by %s (%s)%s", c.from, c.reason, c.mark)
 	case c.to == "":
-		return c.label() + " " + c.from
+		return c.label() + " " + c.from + renamedFrom(c.was)
 	}
 	return fmt.Sprintf("%s %s -> %s (%s)", c.label(), c.from, c.to, c.reason)
 }
 
 func (c diffChange) tableRow() string {
 	return fmt.Sprintf("| %s | %s | %s | %s |\n",
-		c.label(), diffCell(c.from), diffCell(c.to), diffCell(c.reason))
+		c.label(), diffCell(c.from)+renamedFrom(diffCell(c.was)), diffCell(c.to), diffCell(c.reason))
+}
+
+// renamedFrom follows the name of a resource that had another one.
+func renamedFrom(was string) string {
+	if was == "" {
+		return ""
+	}
+	return " (was " + was + ")"
 }
 
 // tableRows is the row of a change, followed by those of its first dependents
@@ -152,6 +165,7 @@ type diffResources struct {
 
 type diffChangedResource struct {
 	ID       string          `json:"id"`
+	Was      string          `json:"was,omitempty"`
 	NeededBy []diffDependent `json:"neededBy"`
 }
 
@@ -175,6 +189,9 @@ type linkID struct{ from, to, reason string }
 // content. Either may be nil, which is the same as empty. They are matched by ID
 // and not by Ref: an ID is what is printed, and it leaves out built-in API
 // groups, so an object that moves between them is neither added nor removed.
+// A ConfigMap or Secret that only its hashed name tells apart from a removed one
+// is one changed resource, and its links are compared under the new ID, unless
+// after still refers to the old name or both declare another hash of the base.
 func Compare(before, after *Graph) Diff {
 	oldNodes, newNodes := declaredRefs(before), declaredRefs(after)
 	oldLinks, newLinks := linkSet(before), linkSet(after)
@@ -184,8 +201,15 @@ func Compare(before, after *Graph) Diff {
 		AddedLinks:   onlyIn(newLinks, oldLinks, compareLinks),
 		RemovedLinks: onlyIn(oldLinks, newLinks, compareLinks),
 	}
+	was := d.pairHashed(oldNodes, newNodes, newLinks)
 	changed := changedRefs(before, after, oldNodes, newNodes)
+	for ref := range was {
+		changed[ref.ID()] = ref
+	}
 	d.ChangedNodes = withDependents(changed, oldNodes, newNodes, newLinks)
+	for i, n := range d.ChangedNodes {
+		d.ChangedNodes[i].Was = was[n.Ref]
+	}
 
 	slog.Debug("Compared graphs",
 		"resources", len(d.AddedNodes)+len(d.RemovedNodes)+len(d.ChangedNodes),
@@ -279,7 +303,8 @@ func withDependents(changed, oldNodes, newNodes map[string]Ref, newLinks map[lin
 		_, declared := newNodes[id.from]
 		_, existed := oldNodes[id.from]
 		_, isChanged := changed[id.from]
-		added := declared && !existed
+		// A renamed resource has no old node of its new ID, but is changed.
+		added := declared && !existed && !isChanged
 		neededBy[id.to] = append(neededBy[id.to],
 			Dependent{From: l.From, Reason: l.Reason, Changed: isChanged || added, Added: added})
 	}
@@ -364,7 +389,7 @@ func (d Diff) resourceChanges() []diffChange {
 func (d Diff) changedResources() []diffChange {
 	changes := make([]diffChange, len(d.ChangedNodes))
 	for i, n := range d.ChangedNodes {
-		c := diffChange{sign: diffChanged, from: PrintableText(n.ID())}
+		c := diffChange{sign: diffChanged, from: PrintableText(n.ID()), was: PrintableText(n.Was.Name)}
 		for _, dep := range n.NeededBy {
 			c.neededBy = append(c.neededBy, diffChange{
 				from:   PrintableText(dep.From.ID()),
@@ -425,6 +450,9 @@ func jsonChanged(nodes []ChangedNode) []diffChangedResource {
 			neededBy[j] = diffDependent{From: d.From.ID(), Reason: d.Reason, Changed: d.Changed}
 		}
 		out[i] = diffChangedResource{ID: n.ID(), NeededBy: neededBy}
+		if n.Was != (Ref{}) {
+			out[i].Was = n.Was.ID()
+		}
 	}
 	return out
 }
