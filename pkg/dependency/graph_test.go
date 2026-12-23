@@ -88,37 +88,6 @@ func TestBuild_GenerateName(t *testing.T) {
 	assert.Len(t, g.Nodes, 4, "objects with one real name stay one node")
 }
 
-func TestBuild_ExcludeKinds(t *testing.T) {
-	manifest := mounting("") + secret("") +
-		object("v1", "Service", "web", "", "spec: {selector: {app: web}}") +
-		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n" +
-		"  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: rs}]\n"
-
-	tests := []struct {
-		name    string
-		exclude []string
-		want    []string
-		nodes   int
-	}{
-		{"nothing", nil, []string{
-			"default/Deployment/web -volume-> default/Secret/s",
-			"default/ReplicaSet/rs -ownerRef-> default/ConfigMap/c",
-			"default/Service/web -selector-> default/Deployment/web",
-		}, 5},
-		{"a referenced kind, in any case", []string{"secret", "REPLICASET"}, []string{
-			"default/Service/web -selector-> default/Deployment/web",
-		}, 3},
-		{"a referring kind", []string{"Deployment", "ReplicaSet"}, nil, 3},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := buildYAML(t, manifest, dependency.Options{ExcludeKinds: tt.exclude})
-			assert.Equal(t, tt.want, edgeList(g))
-			assert.Len(t, g.Nodes, tt.nodes)
-		})
-	}
-}
-
 // An ID leaves out a built-in group, so refs that differ only in one are a
 // single node.
 func TestBuild_UniqueIDs(t *testing.T) {
@@ -232,13 +201,10 @@ func TestGraph_Object(t *testing.T) {
 	})
 
 	t.Run("nodes without an object", func(t *testing.T) {
-		_, g := build(mounting("")+object("v1", "ConfigMap", "c", ""),
-			dependency.Options{ExcludeKinds: []string{"ConfigMap"}})
+		_, g := build(mounting(""), dependency.Options{})
 		assert.Nil(t, g.Object(ref(g, "default/Secret/s")), "undeclared")
 		assert.Empty(t, g.Objects(ref(g, "default/Secret/s")), "undeclared")
-		excluded := dependency.RefOf(parseOne(t, object("v1", "ConfigMap", "c", "")), "")
-		assert.Nil(t, g.Object(excluded), "excluded kind")
-		assert.Nil(t, g.Object(dependency.Ref{}), "the empty Ref does not stand for what is excluded")
+		assert.Nil(t, g.Object(dependency.Ref{}), "the empty Ref")
 		assert.Nil(t, g.Object(dependency.Ref{Name: "nothing"}), "not in the graph")
 		assert.Nil(t, (&dependency.Graph{}).Object(dependency.Ref{}), "a graph that Build did not make")
 	})
