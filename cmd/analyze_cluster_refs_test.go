@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/cartographer/pkg/cluster"
 )
 
 const (
@@ -956,6 +959,29 @@ func TestAnalyzeCommand_Cluster_FailedAnswers(t *testing.T) {
 			require.Equal(t, 0, code, stderr)
 			assert.Equal(t, "warning: discovery: "+tt.want+", so --cluster read only the built-in kinds\n"+
 				customUnread+"warning: no links found among 2 resources\n", stderr)
+		})
+	}
+}
+
+func TestSkipNotice(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+		err    error
+		want   string
+	}{
+		{name: "no error", reason: "forbidden", want: "secrets: forbidden"},
+		{name: "an error", reason: "500", err: errors.New("etcd down"), want: "secrets: 500: etcd down"},
+		{name: "a code without a text", reason: "599", err: errors.New("599"), want: "secrets: 599"},
+		{name: "a code with its text", reason: "502", err: errors.New("502 Bad Gateway"), want: "secrets: 502 Bad Gateway"},
+		{
+			name: "a longer number is not the reason", reason: "503", err: errors.New("5030 requests queued"),
+			want: "secrets: 503: 5030 requests queued",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, skipNotice("secrets", cluster.Skipped{Reason: tt.reason, Err: tt.err}))
 		})
 	}
 }

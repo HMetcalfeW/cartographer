@@ -657,7 +657,7 @@ func fetchResourceType(
 	}
 	list, _, err := pager.New(page).List(ctx, metav1.ListOptions{Limit: listPageSize})
 	if err != nil {
-		return nil, withoutAnswer(err)
+		return nil, withoutAnswer(err, 0)
 	}
 
 	var result []*unstructured.Unstructured

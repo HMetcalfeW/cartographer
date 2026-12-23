@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -589,8 +590,14 @@ func TestFetch_Kinds_DiscoveryFails(t *testing.T) {
 	answer := func(body string) func(*testing.T) http.HandlerFunc {
 		return func(*testing.T) http.HandlerFunc { return writeRaw(body) }
 	}
-	refuse := func(code int) func(*testing.T) http.HandlerFunc {
-		return func(*testing.T) http.HandlerFunc { return status(code, "Refused") }
+	refuse := func(code int, message string) func(*testing.T) http.HandlerFunc {
+		return func(*testing.T) http.HandlerFunc { return status(code, message) }
+	}
+	unavailable := func(fields string) func(*testing.T) http.HandlerFunc {
+		return func(*testing.T) http.HandlerFunc {
+			return reply(http.StatusServiceUnavailable, "application/json",
+				`{"kind":"Status","apiVersion":"v1","status":"Failure",`+fields+`}`)
+		}
 	}
 	tests := []struct {
 		name   string
@@ -598,14 +605,26 @@ func TestFetch_Kinds_DiscoveryFails(t *testing.T) {
 		reason string
 		err    string // empty for a nil Err
 	}{
-		{name: "forbidden", reply: refuse(http.StatusForbidden), reason: "forbidden"},
+		{name: "forbidden", reply: refuse(http.StatusForbidden, "Refused"), reason: "forbidden"},
 		{
-			name: "unavailable", reply: refuse(http.StatusServiceUnavailable), reason: "503",
+			name: "unavailable", reply: refuse(http.StatusServiceUnavailable, "Refused"), reason: "503",
 			err: "Refused",
 		},
 		{
-			name: "not found", reply: refuse(http.StatusNotFound), reason: "404",
+			name: "not found", reply: refuse(http.StatusNotFound, "Refused"), reason: "404",
 			err: "Refused",
+		},
+		{
+			name: "a Status without a code", reply: unavailable(`"message":"etcd down"`),
+			reason: "503", err: "etcd down",
+		},
+		{
+			name: "a Status without a code or a message", reply: unavailable(`"message":""`),
+			reason: "503", err: "503 Service Unavailable",
+		},
+		{
+			name: "a Status with an empty message", reply: refuse(http.StatusBadGateway, ""),
+			reason: "502", err: "502 Bad Gateway",
 		},
 		{name: "dropped connection", reply: dropped, reason: "unreachable", err: "malformed HTTP"},
 		{
@@ -675,6 +694,11 @@ func TestFetch_Kinds_NoMessageNamesTheUser(t *testing.T) {
 	}{
 		{name: "discovery forbidden", path: "/apis", reply: status(http.StatusForbidden, refusal)},
 		{name: "discovery forbidden in plain text", path: "/api", reply: text(http.StatusForbidden)},
+		{
+			name: "discovery forbidden without a code", path: "/apis",
+			reply: reply(http.StatusForbidden, "application/json",
+				`{"kind":"Status","apiVersion":"v1","status":"Failure","message":`+strconv.Quote(refusal)+`}`),
+		},
 		{name: "discovery unauthorized in plain text", path: "/api", reply: text(http.StatusUnauthorized)},
 		{name: "discovery unavailable in plain text", path: "/apis", reply: text(http.StatusServiceUnavailable)},
 		{name: "discovery dropped", path: "/api", reply: dropped(t)},

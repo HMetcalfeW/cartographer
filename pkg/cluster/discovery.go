@@ -101,12 +101,14 @@ func discover(ctx context.Context, client rest.Interface) ([]discoveryGroup, err
 		answer := client.Get().AbsPath(path).SetHeader("Accept", discoveryAccept).Do(ctx)
 		body, err := answer.Raw()
 		if err != nil {
+			var code int
+			answer.StatusCode(&code)
 			// Raw leaves unread the Status that a failed answer may hold.
-			return nil, withoutAnswer(answer.Error())
+			return nil, withoutAnswer(answer.Error(), code)
 		}
 		var list discoveryList
 		if err := json.Unmarshal(body, &list); err != nil {
-			return nil, withoutAnswer(err)
+			return nil, withoutAnswer(err, 0)
 		}
 		if list.Kind != discoveryListKind {
 			return nil, errNoAggregatedDiscovery

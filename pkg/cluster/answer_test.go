@@ -87,6 +87,10 @@ func TestFetch_FailedAnswers(t *testing.T) {
 			reason: "503", message: `down\nforged`, total: `down\nforged`,
 		},
 		{
+			name: "a Status with an empty message", reply: status(http.StatusServiceUnavailable, ""),
+			reason: "503", message: "503 Service Unavailable", total: "503 Service Unavailable",
+		},
+		{
 			name: "a Status that refuses", reply: status(http.StatusForbidden, "secrets is forbidden"),
 			reason: "forbidden", total: "secrets is forbidden",
 		},
@@ -148,6 +152,20 @@ func TestFetch_FailedAnswers(t *testing.T) {
 			})
 		})
 	}
+
+	// The HTTP code of the answer to a list is not at hand.
+	t.Run("a list with a Status without a code or a message", func(t *testing.T) {
+		_, conn := newAPIServer(t, map[string]http.HandlerFunc{
+			"/api/v1/namespaces/default/secrets": reply(http.StatusServiceUnavailable, "application/json",
+				`{"kind":"Status","apiVersion":"v1","status":"Failure"}`),
+		})
+
+		result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+		require.NoError(t, err)
+
+		require.Len(t, result.Skipped, 1)
+		check(t, "the server gave no message", result.Skipped[0], "0")
+	})
 
 	t.Run("an error page where a type is not served", func(t *testing.T) {
 		_, conn := newAPIServer(t, map[string]http.HandlerFunc{
@@ -259,7 +277,7 @@ func TestWithoutAnswer(t *testing.T) {
 	}
 	for _, tt := range unchanged {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Same(t, tt.err, withoutAnswer(tt.err))
+			assert.Same(t, tt.err, withoutAnswer(tt.err, 0))
 		})
 	}
 
@@ -268,7 +286,7 @@ func TestWithoutAnswer(t *testing.T) {
 			schema.GroupResource{Resource: "secrets"}, "", errorPage, 0, true)
 
 		var got *apierrors.StatusError
-		require.ErrorAs(t, withoutAnswer(from), &got)
+		require.ErrorAs(t, withoutAnswer(from, 0), &got)
 
 		assert.Nil(t, got.ErrStatus.Details)
 		assert.Equal(t, int32(http.StatusBadGateway), got.ErrStatus.Code)
@@ -276,8 +294,14 @@ func TestWithoutAnswer(t *testing.T) {
 		assert.True(t, apierrors.IsInternalError(got), "the reason stays")
 	})
 
+	t.Run("a code that the Status has stays", func(t *testing.T) {
+		from := apierrors.NewServiceUnavailable("backend down")
+
+		assert.Same(t, from, withoutAnswer(from, http.StatusBadGateway))
+	})
+
 	t.Run("a missing kind", func(t *testing.T) {
-		assert.Same(t, errUndecodable, withoutAnswer(runtime.NewMissingKindErr(errorPage)))
+		assert.Same(t, errUndecodable, withoutAnswer(runtime.NewMissingKindErr(errorPage), 0))
 	})
 }
 

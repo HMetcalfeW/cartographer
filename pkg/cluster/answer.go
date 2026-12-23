@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,10 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+)
+
+const (
+	noMessage = "the server gave no message"
 )
 
 var (
@@ -38,8 +43,9 @@ func (w *warningLog) HandleWarningHeaderWithContext(ctx context.Context, _ int, 
 // that is not a Status, such as the error page of a proxy, is dropped for the
 // status code. What the decoders say of a document quotes it or names Go types,
 // so they get one text. A Status keeps its message, on one line because an error is
-// printed with its line breaks.
-func withoutAnswer(err error) error {
+// printed with its line breaks. httpCode stands in for a code that the Status
+// does not have, and is 0 where the answer is not at hand.
+func withoutAnswer(err error, httpCode int) error {
 	// A Status is read first: its message may say anything.
 	var statusErr *apierrors.StatusError
 	if !errors.As(err, &statusErr) {
@@ -49,12 +55,16 @@ func withoutAnswer(err error) error {
 		return err
 	}
 	status := statusErr.ErrStatus
-	if apierrors.IsUnexpectedServerError(statusErr) {
-		status.Message = strings.TrimSpace(fmt.Sprintf("%d %s", status.Code, http.StatusText(int(status.Code))))
+	status.Code = cmp.Or(status.Code, int32(httpCode))
+	if status.Message == "" || apierrors.IsUnexpectedServerError(statusErr) {
+		status.Message = noMessage
+		if status.Code != 0 {
+			status.Message = strings.TrimSpace(fmt.Sprintf("%d %s", status.Code, http.StatusText(int(status.Code))))
+		}
 		status.Details = nil
 	}
 	status.Message = strings.ReplaceAll(status.Message, "\n", `\n`)
-	if status.Message == statusErr.ErrStatus.Message {
+	if status.Message == statusErr.ErrStatus.Message && status.Code == statusErr.ErrStatus.Code {
 		return err
 	}
 	return &apierrors.StatusError{ErrStatus: status}
