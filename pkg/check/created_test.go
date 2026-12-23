@@ -1,6 +1,7 @@
 package check_test
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 
@@ -346,5 +347,61 @@ nameReference:
 	assertSkips(t, report)
 	for _, n := range g.Nodes {
 		assert.False(t, n.Created, n.ID())
+	}
+}
+
+// A maker that wrote no namespace makes nothing in another one.
+func TestRun_CreatedNotInAnotherNamespaceOfAMakerWithoutOne(t *testing.T) {
+	const (
+		maker  = "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: web}\nspec: {secretName: cfg}\n"
+		secret = "apiVersion: v1\nkind: Secret\nmetadata: {name: cfg, namespace: a}\ndata: {other: eA==}\n"
+		pod    = "apiVersion: v1\nkind: Pod\nmetadata: {name: p, namespace: a}\n" +
+			"spec: {containers: [{name: c, env: [{name: V, valueFrom: {secretKeyRef: {name: cfg, key: wanted}}}]}]}\n"
+	)
+
+	report := check.Run(build(t, maker, secret, pod), check.Options{})
+
+	assertOutcome(t, report,
+		check.Finding{From: "a/Pod/p", To: "a/Secret/cfg", Reason: "env", Key: "wanted"}, "")
+}
+
+func TestRun_CreatedWithoutANamespace(t *testing.T) {
+	maker := strings.Replace(tlsCertificate, ", namespace: shop", "", 1)
+	reader := strings.Replace(tlsIngress, ", namespace: shop", "", 1)
+
+	for _, namespace := range []string{"", "shop"} {
+		t.Run("namespace "+namespace, func(t *testing.T) {
+			g := buildWith(t, dependency.Options{DefaultNamespace: namespace}, maker, reader)
+
+			report := check.Run(g, check.Options{})
+
+			in := cmp.Or(namespace, "default")
+			assertOutcome(t, report,
+				check.Finding{From: in + "/Ingress/web", To: in + "/Secret/web-tls", Reason: "tlsSecret"}, "created")
+		})
+	}
+}
+
+// A rule that says the maker needs what it makes is a reference of its own: the
+// maker explains it in files, and not in a cluster.
+func TestRun_CreatedByTheMakerThatARefsRuleSaysNeedsIt(t *testing.T) {
+	tests := []struct {
+		reason, manifest string
+	}{
+		{"secretName", tlsCertificate},
+		// The name of the link that the maker gives.
+		{"creates", strings.Replace(tlsCertificate, "secretName: web-tls", "secretName: web-tls, creates: web-tls", 1)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.reason, func(t *testing.T) {
+			rules, err := dependency.LoadRules(strings.NewReader("nameReference:\n  - kind: Secret\n" +
+				"    fieldSpecs:\n      - {kind: Certificate, path: spec/" + tt.reason + "}\n"))
+			require.NoError(t, err)
+			g := buildWith(t, dependency.Options{Rules: rules}, tt.manifest)
+			needed := check.Finding{From: "shop/Certificate.cert-manager.io/web", To: "shop/Secret/web-tls", Reason: tt.reason}
+
+			assertOutcome(t, check.Run(g, check.Options{}), needed, "created")
+			assertOutcome(t, check.Run(g, check.Options{Read: unreadKind("ConfigMap")}), needed, "")
+		})
 	}
 }
