@@ -65,7 +65,7 @@ func TestRenderImage_CancelledContext(t *testing.T) {
 
 	for _, format := range []string{"png", "svg"} {
 		data, err := dependency.RenderImage(ctx, &dependency.Graph{}, format)
-		assert.ErrorIs(t, err, context.Canceled, format)
+		require.ErrorIs(t, err, context.Canceled, format)
 		assert.Empty(t, data, format)
 	}
 }

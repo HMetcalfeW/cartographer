@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
@@ -25,7 +24,7 @@ func TestRef_ID(t *testing.T) {
 	}
 	for _, tt := range tests {
 		ref := dependency.Ref{
-			GroupKind: schema.GroupKind{Group: tt.group, Kind: tt.kind},
+			Group: tt.group, Kind: tt.kind,
 			Namespace: tt.namespace,
 			Name:      tt.name,
 		}
@@ -117,7 +116,7 @@ func TestBuild_UniqueIDs(t *testing.T) {
 
 func TestRef_String(t *testing.T) {
 	ref := dependency.Ref{
-		GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"},
+		Group: "apps", Kind: "Deployment",
 		Namespace: "prod",
 		Name:      "web",
 	}

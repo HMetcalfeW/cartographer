@@ -3,6 +3,7 @@ package dependency
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -136,10 +137,10 @@ func (w *treeWalk) sourceRoots(linked []Node) map[Ref]bool {
 	order := w.finishOrder(linked)
 	roots := make(map[Ref]bool)
 	reached := make(map[Ref]bool, len(linked))
-	for i := len(order) - 1; i >= 0; i-- {
-		if !reached[order[i]] {
-			roots[order[i]] = true
-			w.reach(order[i], reached)
+	for _, ref := range slices.Backward(order) {
+		if !reached[ref] {
+			roots[ref] = true
+			w.reach(ref, reached)
 		}
 	}
 	return roots
@@ -201,7 +202,7 @@ func (w *treeWalk) walk(root Ref) {
 		depth int
 		last  bool
 	}
-	stack := []step{{treeLink: treeLink{to: root}}}
+	stack := []step{{to: root}}
 	for len(stack) > 0 {
 		s := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -223,8 +224,8 @@ func (w *treeWalk) walk(root Ref) {
 		w.lines = append(w.lines, line)
 
 		children := w.children[s.to]
-		for i := len(children) - 1; i >= 0; i-- {
-			stack = append(stack, step{children[i], s.depth + 1, i == len(children)-1})
+		for i, c := range slices.Backward(children) {
+			stack = append(stack, step{c, s.depth + 1, i == len(children)-1})
 		}
 	}
 }

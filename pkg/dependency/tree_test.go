@@ -78,8 +78,7 @@ metadata: {name: unused}
 // ref returns the Ref that graphOf gives to "Kind/name".
 func ref(id string) dependency.Ref {
 	kind, name, _ := strings.Cut(id, "/")
-	r := dependency.Ref{Namespace: "default", Name: name}
-	r.Kind = kind
+	r := dependency.Ref{Namespace: "default", Name: name, Kind: kind}
 	return r
 }
 
@@ -135,8 +134,7 @@ func TestGenerateTree_Header(t *testing.T) {
 	namespaced := graphOf(map[string][]dep{"A/a": to("B/b")})
 	// The only node outside "default" has no links.
 	unlinkedElsewhere := graphOf(map[string][]dep{"A/a": to("B/b")})
-	other := dependency.Ref{Namespace: "zoo", Name: "z"}
-	other.Kind = "C"
+	other := dependency.Ref{Namespace: "zoo", Name: "z", Kind: "C"}
 	unlinkedElsewhere.Nodes = append(unlinkedElsewhere.Nodes, dependency.Node{Ref: other, Declared: true})
 
 	tests := []struct {
@@ -640,7 +638,7 @@ func reachable(from string, next map[string][]string) map[string]bool {
 // treeNames reads a Bare tree back: every name printed, and the roots.
 func treeNames(out string) (printed map[string]bool, roots []string) {
 	printed = map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		name := strings.TrimLeft(line, "│├└─ ")
 		if name == "" || strings.HasPrefix(name, "(*)") {
 			continue
@@ -721,8 +719,7 @@ func TestGenerateTree_LargeCycle(t *testing.T) {
 
 func TestGenerateTree_ControlCharacters(t *testing.T) {
 	node := func(namespace, name string) dependency.Ref {
-		r := dependency.Ref{Namespace: namespace, Name: name}
-		r.Kind = "K"
+		r := dependency.Ref{Namespace: namespace, Name: name, Kind: "K"}
 		return r
 	}
 	graph := func(refs ...dependency.Ref) *dependency.Graph {

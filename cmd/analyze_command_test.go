@@ -61,7 +61,7 @@ spec:
 // must defer removal.
 func writeTestInput(t *testing.T, content string) string {
 	t.Helper()
-	f, err := os.CreateTemp("", "analyze-test-*.yaml")
+	f, err := os.CreateTemp(t.TempDir(), "analyze-test-*.yaml")
 	require.NoError(t, err)
 	_, err = f.Write([]byte(content))
 	require.NoError(t, err)
@@ -74,7 +74,7 @@ func writeTestInput(t *testing.T, content string) string {
 // defer removal.
 func tempOutputPath(t *testing.T, pattern string) string {
 	t.Helper()
-	f, err := os.CreateTemp("", pattern)
+	f, err := os.CreateTemp(t.TempDir(), pattern)
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 	t.Cleanup(func() { _ = os.Remove(f.Name()) })

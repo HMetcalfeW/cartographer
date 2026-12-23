@@ -150,8 +150,7 @@ func TestGenerateJSON_UnprintableRunes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			from := dependency.Ref{Namespace: "shop", Name: tt.text}
-			from.Kind = "ConfigMap"
+			from := dependency.Ref{Namespace: "shop", Name: tt.text, Kind: "ConfigMap"}
 			to := from
 			to.Kind = "Secret"
 			g := &dependency.Graph{
