@@ -2,6 +2,7 @@ package check
 
 import (
 	"cmp"
+	"slices"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
@@ -10,33 +11,58 @@ import (
 // those broken in before that after no longer has. complete is after run with
 // Options.Complete, and d is what Compare found between the two.
 func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed []dependency.ReferenceChange) {
-	renamed := d.Renamed()
+	old, external := underNewNames(before, d.Renamed())
+	gone := make(map[string]bool, len(d.RemovedNodes))
+	for _, r := range d.RemovedNodes {
+		gone[r.ID()] = true
+	}
+	now := slices.Concat(after.Findings, removedExternals(after, complete, gone))
+	return newlyBroken(old, external, now, after), noLongerBroken(old, after, d.RemovedLinks, gone)
+}
+
+// underNewNames returns the findings of r, and those that it skips as external,
+// under the names that renamed gives.
+func underNewNames(r Report, renamed map[string]string) (findings []Finding, external map[Finding]bool) {
 	moved := func(f Finding) Finding {
 		f.From = cmp.Or(renamed[f.From], f.From)
 		f.To = cmp.Or(renamed[f.To], f.To)
 		return f
 	}
-	old := make([]Finding, len(before.Findings))
-	reported := make(map[Finding]bool, len(before.Findings))
-	for i, f := range before.Findings {
-		old[i] = moved(f)
-		reported[old[i].subject()] = true
+	findings = make([]Finding, len(r.Findings))
+	for i, f := range r.Findings {
+		findings[i] = moved(f)
 	}
-	// external may exist outside the input. Without it, an unrelated new object
-	// would break an untouched reference.
-	external := make(map[Finding]bool)
-	for _, s := range before.Skipped {
+	external = make(map[Finding]bool)
+	for _, s := range r.Skipped {
 		if s.Why == whyExternal {
 			external[moved(s.Finding)] = true
 		}
 	}
-	add := func(f Finding) {
-		// A part of what before lacked altogether never worked.
+	return findings, external
+}
+
+// newlyBroken returns what of now was neither broken before, as old, nor
+// external then. after says where each is.
+func newlyBroken(old []Finding, external map[Finding]bool, now []Finding, after Report) []dependency.ReferenceChange {
+	reported := make(map[Finding]bool, len(old))
+	for _, f := range old {
+		reported[f.subject()] = true
+	}
+	var broken []dependency.ReferenceChange
+	for _, f := range now {
+		// A part of what before lacked altogether never worked. external may
+		// exist outside the input, and without this an unrelated new object would
+		// break an untouched reference.
 		if !reported[f.subject()] && !reported[f.whole()] && !external[f] {
 			broken = append(broken, referenceChange(f, after.location(f.From)))
 		}
 	}
+	return broken
+}
 
+// noLongerBroken returns those of old that are fixed in after. unlinked holds the
+// links that the change removed, and gone the objects.
+func noLongerBroken(old []Finding, after Report, unlinked []dependency.Link, gone map[string]bool) []dependency.ReferenceChange {
 	// A reference that after skips, for any reason, was not fixed.
 	remaining := make(map[Finding]bool, len(after.Findings)+len(after.Skipped))
 	// partly holds the references whose object after has, without a part.
@@ -52,30 +78,23 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 	}
 	for _, f := range after.Findings {
 		remains(f)
-		add(f)
-	}
-	gone := make(map[string]bool, len(d.RemovedNodes))
-	for _, r := range d.RemovedNodes {
-		gone[r.ID()] = true
-	}
-	for _, f := range removedExternals(after, complete, gone) {
-		add(f)
 	}
 	// A link has the form of a finding about a whole object.
-	unlinked := make(map[Finding]bool, len(d.RemovedLinks))
-	for _, l := range d.RemovedLinks {
-		unlinked[Finding{From: l.From.ID(), To: l.To.ID(), Reason: l.Reason}] = true
+	removed := make(map[Finding]bool, len(unlinked))
+	for _, l := range unlinked {
+		removed[Finding{From: l.From.ID(), To: l.To.ID(), Reason: l.Reason}] = true
 	}
+	var fixed []dependency.ReferenceChange
 	for _, f := range old {
 		// Nothing says that what a selector no longer leads to has the port now.
-		unselected := f.bySelector() && unlinked[f.whole()] && !gone[f.From]
+		unselected := f.bySelector() && removed[f.whole()] && !gone[f.From]
 		// A part is not fixed while its whole object is missing.
 		if !unselected && !remaining[f.subject()] && !remaining[f.whole()] && !partly[f] {
 			// Where before declared it may hold something else by now.
 			fixed = append(fixed, referenceChange(f, location{}))
 		}
 	}
-	return broken, fixed
+	return fixed
 }
 
 // removedExternals returns what after skips as external only because the change

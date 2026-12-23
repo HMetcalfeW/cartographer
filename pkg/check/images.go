@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
@@ -24,6 +25,9 @@ var (
 		"ReplicaSet": {"Deployment"},
 		"Pod":        {"DaemonSet", "Job", "ReplicaSet", "StatefulSet"},
 	}
+	// customMade holds the kinds that the operator of a custom workload, such as
+	// an Argo Rollout, makes from its pod template.
+	customMade = []schema.GroupKind{{Group: "apps", Kind: "ReplicaSet"}, {Kind: "Pod"}}
 )
 
 // checkImages adds to report the images that have no fixed tag or digest, one
@@ -54,7 +58,7 @@ func (c *checker) copiedImages(g *dependency.Graph, images map[dependency.Ref][]
 	copied := make(map[Finding]bool)
 	for _, e := range g.Edges {
 		owns := slices.ContainsFunc(e.Reasons, func(r dependency.Reason) bool { return r.Name == reasonOwner })
-		if !owns || !slices.Contains(makers[e.To.Kind], e.From.Kind) || c.excluded(e.From) {
+		if !owns || !makes(e.From, e.To) || c.excluded(e.From) {
 			continue
 		}
 		for _, image := range images[e.From] {
@@ -62,6 +66,12 @@ func (c *checker) copiedImages(g *dependency.Graph, images map[dependency.Ref][]
 		}
 	}
 	return copied
+}
+
+// makes reports whether from is of a kind that makes to from its pod template.
+func makes(from, to dependency.Ref) bool {
+	custom := !slices.Contains(workloadGroups, from.Group)
+	return slices.Contains(makers[to.Kind], from.Kind) || custom && slices.Contains(customMade, to.GroupKind)
 }
 
 func imageFinding(from dependency.Ref, image string) Finding {
