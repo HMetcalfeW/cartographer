@@ -280,7 +280,7 @@ It always lists the references that the change breaks and fixes, by the rules of
 
 - `! broken reference`: `check` reports it for the new input, and for the old one neither reports it nor skips it as `external`. A reference to something that the change removes is listed too when nothing else is left in that namespace, or of that cluster-scoped kind, although `check` skips it then.
 - `* fixed reference`: `check` reports it for the old input, and for the new one neither reports nor skips it.
-- When that is not certain, neither is listed. A missing key is not fixed, for example, when the whole Secret is gone. One exception can be listed as fixed although it is not: the new input puts a custom workload without declared ports under a Service whose named `targetPort` was missing.
+- When that is not certain, neither is listed. A missing key is not fixed, for example, when the whole Secret is gone. One exception: a missing port or listener can be listed as fixed although it is not, when the new input has something whose ports or listeners `check` cannot tell, such as a custom workload without declared ports or a name with `${...}`.
 
 In Markdown the broken ones come first, in a table of at most 20 rows, and the fixed ones are only counted.
 
