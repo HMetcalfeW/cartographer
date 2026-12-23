@@ -25,6 +25,19 @@ var (
 	// whyOrder is the order in which the escapes apply.
 	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyAssumed, whyAnnotated, whyBaselined}
 
+	// podKinds are the built-in kinds with pods that a cluster read asks for.
+	// ReplicationController is not one of them: it is never listed, and its
+	// pods are read as Pods.
+	podKinds = []schema.GroupKind{
+		{Kind: "Pod"},
+		{Group: "apps", Kind: "Deployment"},
+		{Group: "apps", Kind: "StatefulSet"},
+		{Group: "apps", Kind: "DaemonSet"},
+		{Group: "apps", Kind: "ReplicaSet"},
+		{Group: "batch", Kind: "Job"},
+		{Group: "batch", Kind: "CronJob"},
+	}
+
 	// builtIn matches what a cluster has without any input declaring it.
 	builtIn = mustParsePatterns(
 		"ServiceAccount/default",
@@ -116,11 +129,13 @@ func (c candidate) finding() Finding {
 }
 
 // partCandidate is something that from reads of to, which is declared without
-// it. assumed says that something else fills it in.
+// it. assumed says that something else fills it in, and unread that it may be in
+// a kind that was not read.
 type partCandidate struct {
 	from, to dependency.Ref
 	finding  Finding
 	assumed  bool
+	unread   bool
 }
 
 type checker struct {
@@ -146,7 +161,7 @@ func Run(g *dependency.Graph, opts Options) Report {
 		report.add(f, c.escape(x))
 	}
 	c.addParts(&report, matched, c.missingKeys(g))
-	c.addParts(&report, matched, missingPorts(g))
+	c.addParts(&report, matched, c.missingPorts(g))
 	if opts.Images {
 		c.checkImages(g, &report, matched)
 	}
@@ -259,6 +274,8 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
+	case x.unread:
+		return whyUnread
 	case x.assumed:
 		return whyAssumed
 	case matchesAny(c.ignores[x.from], x.to):
@@ -271,6 +288,13 @@ func (c *checker) partEscape(x partCandidate) string {
 
 func (c *checker) excluded(r dependency.Ref) bool {
 	return c.opts.Excluded != nil && c.opts.Excluded(r)
+}
+
+// readsPodSources reports whether the run read every kind of podKinds. One that
+// was not read may hold what no object that was read has.
+func (c *checker) readsPodSources() bool {
+	unread := func(gk schema.GroupKind) bool { return !c.opts.Read(gk) }
+	return c.opts.Read == nil || !slices.ContainsFunc(podKinds, unread)
 }
 
 // external reports whether the input has nothing that would suggest it is meant

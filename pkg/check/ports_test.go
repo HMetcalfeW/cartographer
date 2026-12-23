@@ -1,6 +1,7 @@
 package check_test
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 
@@ -278,6 +279,9 @@ func TestRun_BackendPortsNamespaces(t *testing.T) {
 			[]check.Finding{{From: "default/Ingress/in", To: "default/Service/web", Reason: "ingressBackend", Port: "80"}}},
 		{"route without a namespace",
 			build(t, unwritten(route("HTTPRoute", "{name: web, port: 80}")), portService(port81)), nil},
+		{"route that writes an empty namespace",
+			build(t, route("HTTPRoute", `{name: web, namespace: "", port: 80}`), portService(port81)),
+			[]check.Finding{portFinding("shop/HTTPRoute/in", "backendRef", "80")}},
 		{"route that writes a namespace", build(t, toOther, service("other", port81), portService(port80)),
 			[]check.Finding{inOther}},
 		{"route that writes the namespace of another Service", build(t, toOther, service("other", port80), portService(port81)), nil},
@@ -313,14 +317,15 @@ func TestRun_TargetPorts(t *testing.T) {
 		want []check.Finding
 	}{
 		{"the only source lacks it", []string{portPod("one", listening("web"))}, []check.Finding{one}},
-		{"the only source declares no port", []string{portPod("one", none)}, []check.Finding{one}},
+		{"the only Pod declares no port", []string{portPod("one", none)}, nil},
 		{"the port has no name", []string{portPod("one", "{containers: [{ports: [{containerPort: 80}]}]}")}, []check.Finding{one}},
 		{"neither of two has it", []string{portPod("two", listening("web")), portPod("one", listening("web"))}, []check.Finding{one, two}},
-		{"neither of two declares a port", []string{portPod("one", none), portPod("two", none)}, []check.Finding{one, two}},
+		{"neither of two Pods declares a port", []string{portPod("one", none), portPod("two", none)}, nil},
 		// A test Pod with the labels of the app.
 		{"one without ports is not blamed", []string{portPod("one", listening("web")), portPod("two", none)}, []check.Finding{one}},
 		{"one of two has it", []string{portPod("one", listening("web")), portPod("two", listening("http"))}, nil},
 		{"one of two has it and the other declares none", []string{portPod("one", none), portPod("two", listening("http"))}, nil},
+		{"first of two ports of a container", []string{portPod("one", listening("http", "web"))}, nil},
 		{"second container", []string{portPod("one", "{containers: [{name: a}, {ports: [{name: http}]}]}")}, nil},
 		{"init container", []string{portPod("one", "{containers: [{name: a}], initContainers: [{ports: [{name: http}]}]}")}, nil},
 		{"second declaration of the source", []string{portPod("one", listening("web")), portPod("one", listening("http"))}, nil},
@@ -405,13 +410,125 @@ func TestRun_TargetPortsOfWorkloads(t *testing.T) {
 	}
 }
 
+// workload is the object shop/name, whose pods the selector app=web selects.
+func workload(apiVersion, kind, name, pod string) string {
+	spec := "{template: {metadata: {labels: {app: web}}, spec: " + pod + "}}"
+	if kind == "CronJob" {
+		spec = "{jobTemplate: {spec: " + spec + "}}"
+	}
+	return "apiVersion: " + apiVersion + "\nkind: " + kind +
+		"\nmetadata: {name: " + name + ", namespace: shop}\nspec: " + spec
+}
+
+// Each source lacks the name that the targetPort gives.
+func TestRun_TargetPortsBlame(t *testing.T) {
+	const none = "{containers: [{name: c}]}"
+	ports, metrics := listening("web"), listening("metrics")
+	deployment := func(name, pod string) string { return workload("apps/v1", "Deployment", name, pod) }
+	job := func(name, pod string) string { return workload("batch/v1", "Job", name, pod) }
+	cronJob := func(pod string) string { return workload("batch/v1", "CronJob", "nightly", pod) }
+	cloneSet := func(pod string) string { return workload("apps.kruise.io/v1alpha1", "CloneSet", "set", pod) }
+
+	tests := []struct {
+		name    string
+		sources []string
+		want    []string
+	}{
+		{"custom workload without ports", []string{cloneSet(none)}, nil},
+		{"custom workload without ports beside others", []string{cloneSet(none), deployment("api", ports)}, nil},
+		{"custom workload with ports", []string{cloneSet(ports)}, []string{"CloneSet.apps.kruise.io/set"}},
+		{"custom workload with ports before a Deployment without", []string{cloneSet(ports), deployment("api", none)},
+			[]string{"CloneSet.apps.kruise.io/set"}},
+
+		{"Deployment without ports", []string{deployment("api", none)}, []string{"Deployment/api"}},
+		{"ReplicationController without ports", []string{workload("v1", "ReplicationController", "old", none)},
+			[]string{"ReplicationController/old"}},
+		{"Deployment with ports before one without", []string{deployment("api", ports), deployment("web", none)},
+			[]string{"Deployment/api"}},
+		{"Deployment with ports after one without", []string{deployment("api", none), deployment("web", ports)},
+			[]string{"Deployment/web"}},
+		{"Job without ports beside a Deployment", []string{deployment("api", ports), job("load", none)},
+			[]string{"Deployment/api"}},
+		{"Deployment without ports before a Job with", []string{deployment("api", none), job("load", metrics)},
+			[]string{"Deployment/api"}},
+		{"Deployment without ports before a Pod with", []string{deployment("api", none), portPod("one", ports)},
+			[]string{"Deployment/api"}},
+		{"Deployment with ports before a Job with", []string{deployment("api", ports), job("load", metrics)},
+			[]string{"Deployment/api"}},
+
+		{"Job and Pod with ports", []string{job("load", metrics), portPod("one", ports)},
+			[]string{"Job/load", "Pod/one"}},
+		{"CronJob with ports", []string{cronJob(metrics)}, []string{"CronJob/nightly"}},
+		{"Job with ports beside a Pod without", []string{job("load", metrics), portPod("one", none)},
+			[]string{"Job/load"}},
+		{"Pod without ports", []string{portPod("one", none)}, nil},
+		{"Job without ports", []string{job("load", none)}, nil},
+		{"CronJob without ports", []string{cronJob(none)}, nil},
+
+		{"a Job has the name", []string{deployment("api", none), job("load", listening("http"))}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
+			var want []check.Finding
+			for _, to := range tt.want {
+				want = append(want, check.Finding{From: "shop/Service/web", To: "shop/" + to, Reason: "selector", Port: "http"})
+			}
+
+			report := check.Run(build(t, append([]string{service}, tt.sources...)...), check.Options{})
+
+			assertFindings(t, report, want...)
+			assertSkips(t, report)
+		})
+	}
+}
+
+// A workload of a kind that was not read may have the name.
+func TestRun_TargetPortsUnreadKinds(t *testing.T) {
+	g := build(t, portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}"),
+		portPod("one", listening("web")), ingress("{service: {name: web, port: {number: 81}}}"))
+	backend := portFinding("shop/Ingress/in", "ingressBackend", "81")
+	target := targetFinding("one", "http")
+
+	tests := []struct {
+		unread string
+		why    string
+	}{
+		{"Pod", "unread"},
+		{"Deployment", "unread"},
+		{"StatefulSet", "unread"},
+		{"DaemonSet", "unread"},
+		{"ReplicaSet", "unread"},
+		{"Job", "unread"},
+		{"CronJob", "unread"},
+		// A cluster read never lists it.
+		{"ReplicationController", ""},
+		{"ConfigMap", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.unread, func(t *testing.T) {
+			report := check.Run(g, check.Options{Read: unreadKind(tt.unread), Baseline: []check.Finding{backend, target}})
+
+			why := cmp.Or(tt.why, "baselined")
+			assertFindings(t, report)
+			assertSkips(t, report, check.Skip{Finding: backend, Why: "baselined"}, check.Skip{Finding: target, Why: why})
+			assert.Zero(t, report.Stale)
+		})
+	}
+}
+
 // A Service selects pods of its own namespace only. The graph also guesses those
-// elsewhere when one side writes none.
+// elsewhere when one side writes none, and then nothing is said of the Service.
 func TestRun_TargetPortsNamespaces(t *testing.T) {
 	unwritten := func(manifest string) string { return strings.Replace(manifest, ", namespace: shop", "", 1) }
 	service := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
 	lacks := portPod("one", listening("web"))
 	finding := []check.Finding{targetFinding("one", "http")}
+	deployment := func(name string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n" +
+			"spec: {template: {metadata: {labels: {app: web}}, spec: " + listening(name) + "}}"
+	}
+	testPod := portPod("test", "{containers: [{name: t}]}")
 
 	tests := []struct {
 		name string
@@ -423,9 +540,13 @@ func TestRun_TargetPortsNamespaces(t *testing.T) {
 		{"pod without a namespace", build(t, service, unwritten(lacks)), nil},
 		{"neither writes one", build(t, unwritten(service), unwritten(lacks)),
 			[]check.Finding{{From: "default/Service/web", To: "default/Pod/one", Reason: "selector", Port: "http"}}},
-		{"a guessed pod is not blamed", build(t, service, lacks, unwritten(portPod("two", listening("web")))), finding},
-		{"a guessed pod supplies no name", build(t, service, lacks, unwritten(portPod("two", listening("http")))), finding},
-		{"a guessed pod that cannot be read", build(t, service, lacks, unwritten(portPod("two", "[a]"))), finding},
+		{"a guessed pod is not blamed", build(t, service, lacks, unwritten(portPod("two", listening("web")))), nil},
+		{"a guessed pod may have the name", build(t, service, lacks, unwritten(portPod("two", listening("http")))), nil},
+		{"a guessed Deployment has the name", build(t, service, deployment("http"), testPod), nil},
+		{"the Deployment with the name is in the namespace", buildIn(t, "shop", service, deployment("http"), testPod), nil},
+		{"a guessed Deployment lacks the name", build(t, service, deployment("web"), testPod), nil},
+		{"the Deployment without the name is in the namespace", buildIn(t, "shop", service, deployment("web"), testPod),
+			[]check.Finding{{From: "shop/Service/web", To: "shop/Deployment/web", Reason: "selector", Port: "http"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -451,7 +572,7 @@ func TestRun_PortsOnceEachAndSorted(t *testing.T) {
 	in := inShop("networking.k8s.io/v1", "Ingress", "{rules: [{http: {paths: ["+
 		strings.Join([]string{path("{number: 9}"), path("{name: b}"), path("{number: 10}"), path("{number: 9}")}, ", ")+"]}}]}")
 	service := portService("{selector: {app: web}, ports: [{port: 81, targetPort: http}]}")
-	pod := portPod("one", "{serviceAccountName: gone, containers: [{name: c, image: a, "+
+	pod := portPod("one", "{serviceAccountName: gone, containers: [{name: c, image: a, ports: [{containerPort: 80}], "+
 		"env: [{name: E, valueFrom: {secretKeyRef: {name: cfg, key: K}}}]}]}")
 
 	report := check.Run(build(t, service, in, in, pod, object("Secret", "data: {a: eA==}")), check.Options{Images: true})
@@ -490,11 +611,15 @@ func TestRun_PortEscapes(t *testing.T) {
 		{"excluded pod", in, service, check.Options{Excluded: only("shop/Pod/one")}, "", "excluded"},
 		{"annotated", annotate(in, "Service/web"), annotate(service, "Pod/one"), check.Options{}, "annotated", "annotated"},
 		{"baselined", in, service, check.Options{Baseline: baseline}, "baselined", "baselined"},
+		{"unread", in, service, check.Options{Read: unreadKind("Job")}, "", "unread"},
 		{"baseline has other ports", in, service, check.Options{Baseline: []check.Finding{
 			portFinding("shop/Ingress/in", "ingressBackend", "81"), targetFinding("one", "web")}}, "", ""},
 		{"excluded before annotated", annotate(in, "Service/web"), service,
 			check.Options{Excluded: only("shop/Ingress/in"), Baseline: baseline}, "excluded", "baselined"},
 		{"annotated before baselined", annotate(in, "Service/web"), service, check.Options{Baseline: baseline}, "annotated", "baselined"},
+		{"excluded before unread", in, service,
+			check.Options{Excluded: only("shop/Pod/one"), Read: unreadKind("Job")}, "", "excluded"},
+		{"unread before annotated", in, annotate(service, "Pod/one"), check.Options{Read: unreadKind("Job")}, "", "unread"},
 		{"assume-exists says nothing of a port", in, service,
 			check.Options{AssumeExists: patterns(t, "*", "Service/web", "Pod/one")}, "", ""},
 	}

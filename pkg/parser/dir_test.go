@@ -195,7 +195,7 @@ func TestParseDir(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, tt.files)
 
-			objs, skipped, err := parser.ParseDir(dir)
+			objs, skipped, _, err := parser.ParseDir(dir)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, objectNames(objs))
@@ -219,7 +219,7 @@ func TestParseDir_RelativeRoot(t *testing.T) {
 			writeFiles(t, dir, map[string]string{"sub/a.yaml": configMap("a"), "values.yaml": valuesYAML})
 			t.Chdir(filepath.Join(dir, tt.workdir))
 
-			objs, skipped, err := parser.ParseDir(tt.dir)
+			objs, skipped, _, err := parser.ParseDir(tt.dir)
 
 			require.NoError(t, err)
 			assert.Equal(t, []string{"a"}, objectNames(objs))
@@ -235,7 +235,7 @@ func TestParseDir_Symlinks(t *testing.T) {
 		link := filepath.Join(parent, "link")
 		symlink(t, target, link)
 
-		objs, skipped, err := parser.ParseDir(link)
+		objs, skipped, _, err := parser.ParseDir(link)
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{"a"}, objectNames(objs))
@@ -252,7 +252,7 @@ func TestParseDir_Symlinks(t *testing.T) {
 		symlink(t, filepath.Join(outside, "gone"), filepath.Join(dir, "gone.txt"))
 		symlink(t, filepath.Join(outside, "gone"), filepath.Join(dir, ".#z.yaml"))
 
-		objs, skipped, err := parser.ParseDir(dir)
+		objs, skipped, _, err := parser.ParseDir(dir)
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{"linked", "z"}, objectNames(objs))
@@ -264,7 +264,7 @@ func TestParseDir_Symlinks(t *testing.T) {
 		writeFiles(t, dir, map[string]string{"a.yaml": configMap("a")})
 		symlink(t, filepath.Join(dir, "gone"), filepath.Join(dir, "b.yaml"))
 
-		objs, skipped, err := parser.ParseDir(dir)
+		objs, skipped, _, err := parser.ParseDir(dir)
 
 		require.ErrorIs(t, err, os.ErrNotExist)
 		assert.Contains(t, err.Error(), filepath.Join(dir, "b.yaml")+": broken symlink")
@@ -297,7 +297,7 @@ func TestParseDir_FileErrors(t *testing.T) {
 			// values.yaml is skipped before the error, which must still drop the entry.
 			writeFiles(t, dir, map[string]string{"a.yaml": configMap("fine"), "b/values.yaml": valuesYAML, "sub/bad.yaml": tt.content})
 
-			objs, skipped, err := parser.ParseDir(dir)
+			objs, skipped, _, err := parser.ParseDir(dir)
 
 			require.Error(t, err)
 			assert.Nil(t, objs)
@@ -317,9 +317,9 @@ func TestParseDir_ListItemErrorMatchesParseYAML(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"a.yaml": content})
 
-	_, want := parser.ParseYAML([]byte(content))
+	_, _, want := parser.ParseYAML([]byte(content))
 	require.EqualError(t, want, "document 2: List item 1: Pod is missing metadata.name")
-	_, _, err := parser.ParseDir(dir)
+	_, _, _, err := parser.ParseDir(dir)
 
 	assert.EqualError(t, err, filepath.Join(dir, "a.yaml")+": "+want.Error())
 }
@@ -345,7 +345,7 @@ func TestParseDir_NoObjects(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, tt.files)
 
-			objs, skipped, err := parser.ParseDir(dir)
+			objs, skipped, _, err := parser.ParseDir(dir)
 
 			require.EqualError(t, err, "no Kubernetes objects found under "+dir)
 			assert.Nil(t, objs)
@@ -379,7 +379,7 @@ func TestParseFile(t *testing.T) {
 			writeFiles(t, dir, map[string]string{tt.file: tt.content})
 			path := filepath.Join(dir, tt.file)
 
-			objs, skipped, err := parser.ParseFile(path)
+			objs, skipped, _, err := parser.ParseFile(path)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, objectNames(objs))
@@ -409,7 +409,7 @@ func TestParseFile_Errors(t *testing.T) {
 			writeFiles(t, dir, map[string]string{"a.yaml": tt.content})
 			path := filepath.Join(dir, "a.yaml")
 
-			objs, skipped, err := parser.ParseFile(path)
+			objs, skipped, _, err := parser.ParseFile(path)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), path+": document ")
@@ -420,7 +420,7 @@ func TestParseFile_Errors(t *testing.T) {
 	}
 
 	t.Run("absent", func(t *testing.T) {
-		_, _, err := parser.ParseFile(filepath.Join(t.TempDir(), "absent.yaml"))
+		_, _, _, err := parser.ParseFile(filepath.Join(t.TempDir(), "absent.yaml"))
 
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
@@ -437,7 +437,7 @@ func TestParseDir_HelmChart(t *testing.T) {
 	symlink(t, dir, link)
 
 	for _, path := range []string{dir, link} {
-		_, _, err := parser.ParseDir(path)
+		_, _, _, err := parser.ParseDir(path)
 
 		assert.EqualError(t, err, path+" is a Helm chart; render it first: helm template "+path+" | cartographer analyze -")
 	}
@@ -455,7 +455,7 @@ func TestParseDir_NotADirectory(t *testing.T) {
 		"empty path":      "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			objs, skipped, err := parser.ParseDir(path)
+			objs, skipped, _, err := parser.ParseDir(path)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), path)
@@ -477,7 +477,7 @@ func TestParseDir_Unreadable(t *testing.T) {
 			require.NoError(t, os.Chmod(locked, 0))
 			t.Cleanup(func() { assert.NoError(t, os.Chmod(locked, 0o700)) })
 
-			_, _, err := parser.ParseDir(dir)
+			_, _, _, err := parser.ParseDir(dir)
 
 			require.ErrorIs(t, err, os.ErrPermission)
 			assert.Contains(t, err.Error(), path)

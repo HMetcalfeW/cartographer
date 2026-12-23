@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,7 +85,7 @@ func (o *inputOptions) validate(paths ...string) error {
 	case o.cluster && named:
 		return usagef("--cluster and PATH are mutually exclusive")
 	case stdin >= 0 && slices.Contains(paths[stdin+1:], stdinPath):
-		return usagef("only one PATH can be stdin")
+		return usagef("only one input can be stdin")
 	case o.allNamespaces && !o.cluster:
 		return usagef("--all-namespaces can only be used with --cluster")
 	case o.context != "" && !o.cluster:
@@ -180,10 +181,11 @@ func merge(inputs []*input) (*input, error) {
 	}
 	for _, next := range inputs[1:] {
 		in.objs = append(in.objs, next.objs...)
+		maps.Copy(in.sources, next.sources)
 		in.notices = append(in.notices, next.notices...)
 	}
 	if len(in.objs) == 0 {
-		return nil, errors.New("no Kubernetes objects in any PATH")
+		return nil, errors.New("no Kubernetes objects in any input")
 	}
 	in.title = fmt.Sprintf("%s and %d more", in.title, len(inputs)-1)
 	return in, nil
@@ -332,6 +334,8 @@ func skipNotice(what string, s cluster.Skipped) string {
 // input is what was read, and how to draw it.
 type input struct {
 	objs []*unstructured.Unstructured // not filtered
+	// sources says where each of objs is declared. A cluster read has none.
+	sources parser.Sources
 	// title is the file or directory base name, "stdin", or the context name,
 	// and counts the other paths when there are several.
 	title   string
@@ -444,19 +448,31 @@ func (in *input) readPath(path string, asFound bool) error {
 	if err != nil {
 		return fmt.Errorf("failed to read input file: %w", err)
 	}
-	return in.parse(data, path)
+	if err := in.parse(data, path); err != nil {
+		return err
+	}
+	nameFile(in.sources, path)
+	return nil
+}
+
+// nameFile gives the sources the file that parser.ParseYAML is not told.
+func nameFile(sources parser.Sources, file string) {
+	for obj, source := range sources {
+		source.File = file
+		sources[obj] = source
+	}
 }
 
 func (in *input) readDir(dir string) error {
-	objs, skipped, err := parser.ParseDir(dir)
+	objs, skipped, sources, err := parser.ParseDir(dir)
 	in.noteSkipped(skipped)
-	in.objs = objs
+	in.objs, in.sources = objs, sources
 	return err
 }
 
 // readAsFound reads one of several files, which may hold no object.
 func (in *input) readAsFound(path string) error {
-	objs, skipped, err := parser.ParseFile(path)
+	objs, skipped, sources, err := parser.ParseFile(path)
 	if err != nil {
 		return err
 	}
@@ -464,7 +480,7 @@ func (in *input) readAsFound(path string) error {
 	if len(objs) == 0 && len(skipped) == 0 {
 		in.notices = append(in.notices, path+": no Kubernetes objects")
 	}
-	in.objs = objs
+	in.objs, in.sources = objs, sources
 	return nil
 }
 
@@ -475,14 +491,14 @@ func (in *input) noteSkipped(skipped []parser.Skipped) {
 }
 
 func (in *input) parse(data []byte, source string) error {
-	objs, err := parser.ParseYAML(data)
+	objs, sources, err := parser.ParseYAML(data)
 	if err != nil {
 		return fmt.Errorf("failed to parse YAML content: %s: %w", source, err)
 	}
 	if len(objs) == 0 {
 		return fmt.Errorf("no Kubernetes objects in %s", source)
 	}
-	in.objs = objs
+	in.objs, in.sources = objs, sources
 	return nil
 }
 

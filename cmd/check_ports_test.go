@@ -133,6 +133,125 @@ func TestCheckCommand_Ports_Namespace(t *testing.T) {
 		"1 broken reference\n", stdout)
 }
 
+// Without -n the Deployment is only a guess, so the test Pod is not blamed.
+func TestCheckCommand_Ports_GuessedSource(t *testing.T) {
+	const input = `apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: web}, ports: [{port: 80, targetPort: http}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec: {template: {metadata: {labels: {app: web}}, spec: {containers: [{name: c, ports: [{name: web, containerPort: 80}]}]}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: test, namespace: shop, labels: {app: web}}
+spec: {containers: [{name: t}]}
+`
+
+	code, stdout, stderr := run(t, input, "check")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Empty(t, stdout)
+
+	code, stdout, stderr = run(t, input, "check", "-n", "shop")
+
+	assert.Equal(t, exitFound, code, stderr)
+	assert.Equal(t, "ERROR shop/Service/web -> shop/Deployment/web (selector): port http not in input\n"+
+		"1 broken reference\n", stdout)
+}
+
+// The chart of "helm create" whose Deployment an operator replaces: only the
+// test Pod has the labels of the Service, and it declares no port.
+func TestCheckCommand_Ports_HelmTestPod(t *testing.T) {
+	const chart = `apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  labels: {app.kubernetes.io/name: app, app.kubernetes.io/instance: app}
+spec:
+  type: ClusterIP
+  ports: [{port: 80, targetPort: http, protocol: TCP, name: http}]
+  selector: {app.kubernetes.io/name: app, app.kubernetes.io/instance: app}
+---
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata: {name: app}
+spec: {mode: deployment, config: {}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: app}
+spec:
+  rules:
+    - http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: app, port: {number: 80}}}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: app-test-connection
+  labels: {app.kubernetes.io/name: app, app.kubernetes.io/instance: app}
+  annotations: {helm.sh/hook: test}
+spec:
+  containers: [{name: wget, image: busybox, command: [wget], args: ["app:80"]}]
+  restartPolicy: Never
+`
+
+	code, stdout, stderr := run(t, chart, "check")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Empty(t, stdout)
+	assert.Empty(t, stderr)
+}
+
+// A StatefulSet that could not be listed may have the port.
+func TestCheckCommand_Ports_ClusterUnread(t *testing.T) {
+	cluster := map[string]string{
+		"services": `{"apiVersion":"v1","kind":"Service","metadata":{"name":"web","namespace":"default"},` +
+			`"spec":{"selector":{"app":"web"},"ports":[{"port":80,"targetPort":"http"}]}}`,
+		"deployments": `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"default"},` +
+			`"spec":{"template":{"metadata":{"labels":{"app":"web"}},` +
+			`"spec":{"containers":[{"name":"c","ports":[{"name":"web","containerPort":80}]}]}}}}`,
+	}
+	tests := []struct {
+		name    string
+		refused []string
+		code    int
+		stdout  string
+		stderr  string
+	}{
+		{
+			name: "all kinds read",
+			code: exitFound,
+			stdout: "ERROR default/Service/web -> default/Deployment/web (selector): port http not in input\n" +
+				"1 broken reference\n",
+		},
+		{
+			name:    "StatefulSets refused",
+			refused: []string{"statefulsets"},
+			code:    exitOK,
+			stdout:  "0 broken references; 1 skipped (1 unread)\n",
+			stderr:  "warning: statefulsets.apps: forbidden\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			serveLists(t, cluster, tt.refused...)
+
+			code, stdout, stderr := call("", "check", "--cluster")
+
+			assert.Equal(t, tt.code, code, stderr)
+			assert.Equal(t, tt.stdout, stdout)
+			assert.Equal(t, tt.stderr, stderr)
+		})
+	}
+}
+
 func TestCheckCommand_Ports_Exclude(t *testing.T) {
 	code, stdout, stderr := run(t, portShop, "check", "--exclude", "Ingress")
 
