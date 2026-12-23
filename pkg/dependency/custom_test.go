@@ -307,6 +307,14 @@ nameReference:
 			want: []string{from("a") + "-envFrom-> shop/Secret/s", from("a") + "-volume?-> shop/Secret/s"},
 		},
 		{
+			name: "a required env before an optional envFrom",
+			manifest: "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata: {name: a, namespace: shop}\n" +
+				"spec: {secretName: s, template: {spec: {containers: [{name: c, " +
+				"env: [{name: P, valueFrom: {secretKeyRef: {name: s, key: k}}}], " +
+				"envFrom: [{secretRef: {name: s, optional: true}}]}]}}}\n",
+			want: []string{from("a") + "-env-> shop/Secret/s", from("a") + "-envFrom?-> shop/Secret/s"},
+		},
+		{
 			name: "one kind declared under two built-in groups",
 			manifest: "apiVersion: extensions/v1beta1\nkind: Deployment\nmetadata: {name: d, namespace: shop}\n" +
 				"spec: {secretName: s}\n---\n" + deployment("", "{secretRef: {name: s}}"),
