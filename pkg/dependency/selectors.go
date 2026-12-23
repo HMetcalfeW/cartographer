@@ -31,13 +31,13 @@ func isBuiltIn(obj *unstructured.Unstructured) bool {
 	return BuiltInGroup(obj.GroupVersionKind().Group)
 }
 
-// addTarget records obj if selectors can select its pods. Pod sources with no
-// labels are targets too, because empty selectors and DoesNotExist/NotIn
-// requirements select them.
-func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
+// PodLabels returns the labels that the pods of obj will carry. ok is false when
+// selectors cannot select obj, which then runs no pods. An error says that obj
+// runs pods whose labels cannot be read, and quotes no value.
+func PodLabels(obj *unstructured.Unstructured) (podLabels labels.Set, ok bool, err error) {
 	specPath, ok := podSpecPath(obj)
 	if !ok {
-		return
+		return nil, false, nil
 	}
 	// The pod's metadata sits next to its spec.
 	templatePath := specPath[:len(specPath)-1]
@@ -46,37 +46,46 @@ func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
 	if !isBuiltIn(obj) {
 		raw, _, _ := unstructured.NestedFieldNoCopy(obj.Object, templatePath...)
 		if _, ok := raw.(map[string]any); !ok {
-			return
+			return nil, false, nil
 		}
 	}
 
 	labelPath := append(slices.Clone(templatePath), "metadata", "labels")
 	// An empty "labels:" key is null, which means no labels.
-	podLabels, _, err := unstructured.NestedNullCoercingStringMap(obj.Object, labelPath...)
+	set, _, err := unstructured.NestedNullCoercingStringMap(obj.Object, labelPath...)
 	if err != nil {
-		slog.Warn("Ignoring pod labels that are not a string map",
-			"id", ref.ID(), "error", shapeError(obj.Object, labelPath...))
+		return nil, true, shapeError(obj.Object, labelPath...)
+	}
+	return labels.Set(set), true, nil
+}
+
+// addTarget records obj if selectors can select its pods. Pod sources with no
+// labels are targets too, because empty selectors and DoesNotExist/NotIn
+// requirements select them.
+func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
+	podLabels, ok, err := PodLabels(obj)
+	if err != nil {
+		slog.Warn("Ignoring pod labels that are not a string map", "id", ref.ID(), "error", err)
+		return
+	}
+	if !ok {
 		return
 	}
 	b.targets = append(b.targets, selectorTarget{
 		ref:       ref,
 		unwritten: ref.Namespace != "" && obj.GetNamespace() == "",
-		labels:    labels.Set(podLabels),
+		labels:    podLabels,
 	})
 }
 
-// addSelectorEdges links a Service, NetworkPolicy or PodDisruptionBudget to the
-// pod sources it selects. A custom resource of the same kind has its own
-// selector semantics, so it gets no selector edges.
-func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
+// PodSelector returns the selector by which a Service, NetworkPolicy or
+// PodDisruptionBudget chooses pods, and the reason of the links it makes. Both
+// are empty for any other object: a custom resource of one of these kinds has
+// its own selector semantics.
+func PodSelector(obj *unstructured.Unstructured) (selector labels.Selector, reason string, err error) {
 	if !isBuiltIn(obj) {
-		return
+		return nil, "", nil
 	}
-	var (
-		selector labels.Selector
-		reason   string
-		err      error
-	)
 	switch obj.GetKind() {
 	case "Service":
 		selector, err = serviceSelector(obj)
@@ -88,11 +97,18 @@ func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
 	case "PodDisruptionBudget":
 		selector, err = pdbSelector(obj)
 		reason = "pdbSelector"
-	default:
-		return
 	}
+	return selector, reason, err
+}
+
+// addSelectorEdges links obj to the pod sources it selects.
+func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
+	selector, reason, err := PodSelector(obj)
 	if err != nil {
 		slog.Warn("Ignoring invalid selector", "id", src.ref.ID(), "error", err)
+		return
+	}
+	if reason == "" {
 		return
 	}
 	b.linkSelected(src, selector, reason)

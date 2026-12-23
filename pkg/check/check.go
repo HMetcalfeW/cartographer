@@ -62,7 +62,8 @@ var (
 // Finding is one way in which From depends on To, which is not in the input.
 // From and To are IDs, as dependency.Ref.ID writes them. When Key or Port is
 // set, To is in the input and lacks that key or port. For the reason
-// "unpinnedImage", To is instead an image of From, as written.
+// "unpinnedImage", To is instead an image of From, as written, and for
+// "emptySelector" the selector of From.
 type Finding struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
@@ -81,7 +82,8 @@ type Skip struct {
 // Report is the result of Run. Findings and Skipped have the order of the
 // graph's edges, which Build sorts by From, To and Reason. Those about keys
 // follow, by From, To, Reason and Key, then those about ports, by From, To,
-// Reason and Port, and then those about images, by From and To.
+// Reason and Port, then those about images, by From and To, and then those
+// about selectors, by From and To.
 type Report struct {
 	Findings []Finding
 	Skipped  []Skip
@@ -110,6 +112,10 @@ type Options struct {
 	// tag or the tag "latest". Without it, Baseline entries about images are
 	// neither used nor counted as stale.
 	Images bool
+	// Selectors also reports a Service, PodDisruptionBudget or NetworkPolicy
+	// whose selector matches no pods in the input. Without it, Baseline entries
+	// about selectors are neither used nor counted as stale.
+	Selectors bool
 }
 
 // candidate is one reason of an edge whose To is not declared.
@@ -159,11 +165,16 @@ func Run(g *dependency.Graph, opts Options) Report {
 	if opts.Images {
 		c.checkImages(g, &report, matched)
 	}
+	if opts.Selectors {
+		c.checkSelectors(g, &report, matched)
+	}
 	// Against every candidate, so that an entry which an earlier escape took
 	// over is not reported as out of date.
 	for _, f := range opts.Baseline {
-		// An image entry can only be judged when the images were read.
-		if !matched[f] && (opts.Images || f.Reason != reasonUnpinnedImage) {
+		// An entry of an opt-in rule can only be judged when the rule ran.
+		ran := (opts.Images || f.Reason != reasonUnpinnedImage) &&
+			(opts.Selectors || f.Reason != reasonEmptySelector)
+		if !matched[f] && ran {
 			report.Stale++
 		}
 	}

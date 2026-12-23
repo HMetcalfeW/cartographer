@@ -351,3 +351,58 @@ func TestReport_HostileBackendPort(t *testing.T) {
 	assert.Equal(t, `ERROR shop/Ingress/in -> shop/Service/web (ingressBackend): port a\tb\r\n::error not in input`+
 		"\n1 broken reference\n", report.Text())
 }
+
+func TestReport_Selectors(t *testing.T) {
+	report := check.Run(build(t,
+		apiPod,
+		typoService,
+		networkPolicy("{podSelector: {matchLabels: {app: apl}}}"),
+		budget("{selector: {matchLabels: {app: old}}}"),
+	), check.Options{Selectors: true, Baseline: []check.Finding{emptySelector("shop/PodDisruptionBudget/api", "app=old")}})
+
+	assert.Equal(t, `WARN shop/NetworkPolicy/api -> app=apl: selects no pods in the input
+WARN shop/Service/api -> app=api-v2: selects no pods in the input
+0 broken references; 2 empty selectors; 1 skipped (1 baselined)
+`, report.Text())
+	assert.Equal(t, `{
+  "schemaVersion": 1,
+  "findings": [
+    {
+      "from": "shop/NetworkPolicy/api",
+      "to": "app=apl",
+      "reason": "emptySelector"
+    },
+    {
+      "from": "shop/Service/api",
+      "to": "app=api-v2",
+      "reason": "emptySelector"
+    }
+  ],
+  "skipped": [
+    {
+      "from": "shop/PodDisruptionBudget/api",
+      "to": "app=old",
+      "reason": "emptySelector",
+      "why": "baselined"
+    }
+  ]
+}
+`, report.JSON())
+	baseline, err := check.ReadBaseline(strings.NewReader(report.JSON()))
+	require.NoError(t, err)
+	assert.Contains(t, baseline, typoFinding)
+}
+
+func TestReport_SelectorSummary(t *testing.T) {
+	report := check.Report{Findings: []check.Finding{
+		{From: "a", To: "b", Reason: "r"},
+		unpinnedImage("c", "d"),
+		emptySelector("e\x1b[2K", "f\nERROR"),
+	}}
+
+	assert.Equal(t, `ERROR a -> b (r): not in input
+WARN c -> d: image has no fixed tag or digest
+WARN e\x1b[2K -> f\nERROR: selects no pods in the input
+1 broken reference; 1 unpinned image; 1 empty selector
+`, report.Text())
+}

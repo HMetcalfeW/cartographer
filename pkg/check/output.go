@@ -22,13 +22,16 @@ type document struct {
 func (r Report) Text() string {
 	var b strings.Builder
 	for _, f := range r.Findings {
-		if f.Reason == reasonUnpinnedImage {
-			fmt.Fprintf(&b, "WARN %s -> %s: image has no fixed tag or digest\n",
-				dependency.PrintableText(f.From), dependency.PrintableText(f.To))
-			continue
+		from, to := dependency.PrintableText(f.From), dependency.PrintableText(f.To)
+		switch f.Reason {
+		case reasonUnpinnedImage:
+			fmt.Fprintf(&b, "WARN %s -> %s: image has no fixed tag or digest\n", from, to)
+		case reasonEmptySelector:
+			fmt.Fprintf(&b, "WARN %s -> %s: selects no pods in the input\n", from, to)
+		default:
+			fmt.Fprintf(&b, "ERROR %s -> %s (%s): %snot in input\n",
+				from, to, dependency.PrintableText(f.Reason), f.part())
 		}
-		fmt.Fprintf(&b, "ERROR %s -> %s (%s): %snot in input\n",
-			dependency.PrintableText(f.From), dependency.PrintableText(f.To), dependency.PrintableText(f.Reason), f.part())
 	}
 	if summary := r.summary(); summary != "" {
 		b.WriteString(summary + "\n")
@@ -49,13 +52,17 @@ func (f Finding) part() string {
 
 func (r Report) summary() string {
 	var parts []string
-	images := r.imageFindings()
+	images, selectors := r.count(reasonUnpinnedImage), r.count(reasonEmptySelector)
 	// With skips, "0 broken references" says that the run passed.
 	if len(r.Findings) > 0 || len(r.Skipped) > 0 {
-		parts = append(parts, counted(len(r.Findings)-images, "broken reference", "broken references"))
+		broken := len(r.Findings) - images - selectors
+		parts = append(parts, counted(broken, "broken reference", "broken references"))
 	}
 	if images > 0 {
 		parts = append(parts, counted(images, "unpinned image", "unpinned images"))
+	}
+	if selectors > 0 {
+		parts = append(parts, counted(selectors, "empty selector", "empty selectors"))
 	}
 	if len(r.Skipped) > 0 {
 		parts = append(parts, fmt.Sprintf("%d skipped (%s)", len(r.Skipped), r.skipCounts()))
@@ -66,10 +73,11 @@ func (r Report) summary() string {
 	return strings.Join(parts, "; ")
 }
 
-func (r Report) imageFindings() int {
+// count returns how many findings have reason.
+func (r Report) count(reason string) int {
 	n := 0
 	for _, f := range r.Findings {
-		if f.Reason == reasonUnpinnedImage {
+		if f.Reason == reason {
 			n++
 		}
 	}
