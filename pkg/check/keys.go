@@ -3,6 +3,7 @@ package check
 import (
 	"path"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -80,7 +81,9 @@ func (c *checker) missingKeys(g *dependency.Graph) []partCandidate {
 func keyTargets(g *dependency.Graph) map[keyLink][]dependency.Ref {
 	targets := make(map[keyLink][]dependency.Ref)
 	for _, e := range g.Edges {
-		if keyFields[e.To.GroupKind] == nil {
+		// A pod reads from its own namespace only, but the graph may guess that
+		// a name is meant in another.
+		if keyFields[e.To.GroupKind] == nil || e.To.Namespace != e.From.Namespace {
 			continue
 		}
 		for _, r := range e.Reasons {
@@ -214,8 +217,9 @@ func subPathKeys(spec map[string]any, volumes []map[string]any) []keyRead {
 				v, ok := whole[name]
 				expr, _ := mount["subPathExpr"].(string)
 				subPath, _ := mount["subPath"].(string)
-				// Clean makes "." of an absent one.
-				if key := path.Clean(subPath); ok && expr == "" && key != "." {
+				// Clean makes "." of an absent one. No key starts with "..": such a
+				// path goes through the kubelet's own links.
+				if key := path.Clean(subPath); ok && expr == "" && key != "." && !strings.HasPrefix(key, "..") {
 					reads = append(reads, keyRead{kind: v.kind, name: v.name, key: key, reason: reasonVolume})
 				}
 			}

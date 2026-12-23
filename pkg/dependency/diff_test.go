@@ -3,6 +3,7 @@ package dependency_test
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/HMetcalfeW/cartographer/internal/logtest"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
@@ -117,7 +119,8 @@ func countContaining(lines []string, part string) int {
 func tableRows(markdown string) []string {
 	var rows []string
 	for _, l := range strings.Split(markdown, "\n") {
-		if strings.HasPrefix(l, "| + ") || strings.HasPrefix(l, "| - ") {
+		if strings.HasPrefix(l, "| + ") || strings.HasPrefix(l, "| - ") ||
+			strings.HasPrefix(l, "| ~ ") || strings.HasPrefix(l, "| needs it ") {
 			rows = append(rows, l)
 		}
 	}
@@ -256,9 +259,10 @@ func TestDiff_Text(t *testing.T) {
 		assert.Equal(t, lines(
 			"+ resource shop/ConfigMap/api-flags",
 			"- resource shop/Secret/api-legacy",
+			"~ resource shop/Deployment/api",
 			"+ link shop/Deployment/api -> shop/ConfigMap/api-flags (envFrom)",
 			"- link shop/Deployment/api -> shop/Secret/api-legacy (env)",
-			"2 resources and 2 links changed",
+			"3 resources and 2 links changed",
 		), sampleDiff(t).Text())
 	})
 
@@ -295,7 +299,8 @@ func TestDiff_JSON(t *testing.T) {
 	t.Run("added and removed", func(t *testing.T) {
 		assert.JSONEq(t, `{
 			"schemaVersion": 1,
-			"resources": {"added": ["shop/ConfigMap/api-flags"], "removed": ["shop/Secret/api-legacy"]},
+			"resources": {"added": ["shop/ConfigMap/api-flags"], "removed": ["shop/Secret/api-legacy"],
+				"changed": [{"id": "shop/Deployment/api", "neededBy": []}]},
 			"links": {
 				"added": [{"from": "shop/Deployment/api", "to": "shop/ConfigMap/api-flags", "reason": "envFrom"}],
 				"removed": [{"from": "shop/Deployment/api", "to": "shop/Secret/api-legacy", "reason": "env"}]
@@ -308,7 +313,7 @@ func TestDiff_JSON(t *testing.T) {
 
 		assert.JSONEq(t, `{
 			"schemaVersion": 1,
-			"resources": {"added": [], "removed": []},
+			"resources": {"added": [], "removed": [], "changed": []},
 			"links": {"added": [], "removed": []}
 		}`, dependency.Compare(g, g).JSON())
 	})
@@ -318,12 +323,13 @@ func TestDiff_Markdown(t *testing.T) {
 	t.Run("added and removed", func(t *testing.T) {
 		assert.Equal(t, lines(
 			"<!-- cartographer-diff -->",
-			"### Resources: 1 added, 1 removed · Links: 1 added, 1 removed",
+			"### Resources: 1 added, 1 removed, 1 changed · Links: 1 added, 1 removed",
 			"",
 			"| Change | Resource | Depends on | Reason |",
 			"| --- | --- | --- | --- |",
 			"| + resource | `shop/ConfigMap/api-flags` |  |  |",
 			"| - resource | `shop/Secret/api-legacy` |  |  |",
+			"| ~ resource | `shop/Deployment/api` |  |  |",
 			"| + link | `shop/Deployment/api` | `shop/ConfigMap/api-flags` | `envFrom` |",
 			"| - link | `shop/Deployment/api` | `shop/Secret/api-legacy` | `env` |",
 			"",
@@ -346,7 +352,7 @@ func TestDiff_Markdown(t *testing.T) {
 	t.Run("resources only have no diagram", func(t *testing.T) {
 		out := dependency.Diff{AddedNodes: []dependency.Ref{shopRef("ConfigMap", "c")}}.Markdown()
 
-		assert.Contains(t, out, "### Resources: 1 added, 0 removed · Links: 0 added, 0 removed\n")
+		assert.Contains(t, out, "### Resources: 1 added, 0 removed, 0 changed · Links: 0 added, 0 removed\n")
 		assert.NotContains(t, out, "<details>")
 		assert.NotContains(t, out, "mermaid")
 	})
@@ -673,7 +679,7 @@ func TestDiff_MarkdownVeryLongNames(t *testing.T) {
 
 	assert.Less(t, len(out), 65_536)
 	assert.True(t, strings.HasPrefix(out, "<!-- cartographer-diff -->\n"+
-		"### Resources: 2 added, 0 removed · Links: 0 added, 50 removed\n"), "marker or counts missing")
+		"### Resources: 2 added, 0 removed, 0 changed · Links: 0 added, 50 removed\n"), "marker or counts missing")
 	assert.Len(t, tableRows(out), 2)
 	assert.Contains(t, out, "\nand 50 more\n")
 	assert.Contains(t, out, "\nThe diagram is too large to show.\n")
@@ -735,7 +741,9 @@ spec:
 	}
 
 	t.Run("an Ingress moves between built-in groups", func(t *testing.T) {
-		assert.Equal(t, dependency.Diff{}, compare(t, ingress, movedIngress))
+		d := compare(t, ingress, movedIngress)
+
+		assert.Equal(t, lines("~ resource default/Ingress/web", "1 resource changed"), d.Text())
 	})
 
 	t.Run("a target without apiVersion becomes declared", func(t *testing.T) {
@@ -747,7 +755,7 @@ spec:
 	t.Run("a corrected apiVersion", func(t *testing.T) {
 		d := compare(t, hpa("apiVersion: extensions/v1beta1, "), hpa("apiVersion: apps/v1, "))
 
-		assert.Equal(t, dependency.Diff{}, d)
+		assert.Equal(t, lines("~ resource default/HorizontalPodAutoscaler/web", "1 resource changed"), d.Text())
 	})
 
 	t.Run("groups outside Kubernetes are different resources", func(t *testing.T) {
@@ -782,4 +790,529 @@ spec:
 			require.Equal(t, want, dependency.Compare(nil, g))
 		}
 	})
+}
+
+// changedObject is a manifest of the object shop/kind/name, with rest after its
+// metadata.
+func changedObject(apiVersion, kind, name, rest string) string {
+	return "apiVersion: " + apiVersion + "\nkind: " + kind +
+		"\nmetadata: {name: " + name + ", namespace: shop}\n" + rest + "\n"
+}
+
+// manifests joins documents into one input.
+func manifests(docs ...string) string { return strings.Join(docs, "---\n") }
+
+func compareYAML(t *testing.T, before, after string) dependency.Diff {
+	t.Helper()
+	return dependency.Compare(
+		buildYAML(t, before, dependency.Options{}),
+		buildYAML(t, after, dependency.Options{}),
+	)
+}
+
+func TestCompare_Changed(t *testing.T) {
+	config := func(rest string) string { return changedObject("v1", "ConfigMap", "cfg", rest) }
+	annotated := func(annotations string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop" + annotations + "}\n"
+	}
+	deployment := func(templateMeta string) string {
+		return changedObject("apps/v1", "Deployment", "api",
+			"spec: {template: {metadata: {"+templateMeta+"}, spec: {containers: [{name: api}]}}}")
+	}
+
+	tests := []struct {
+		name          string
+		before, after string
+		changed       bool
+	}{
+		{name: "ConfigMap data", before: config("data: {a: one}"), after: config("data: {a: two}"), changed: true},
+		{
+			name:    "Secret stringData",
+			before:  changedObject("v1", "Secret", "s", "stringData: {a: one}"),
+			after:   changedObject("v1", "Secret", "s", "stringData: {a: two}"),
+			changed: true,
+		},
+		{name: "a top-level field appears", before: config(""), after: config("immutable: true"), changed: true},
+		{name: "a top-level field goes", before: config("immutable: true"), after: config(""), changed: true},
+		{name: "a top-level null appears", before: config(""), after: config("data: null"), changed: true},
+		{
+			name:    "pod template annotation",
+			before:  deployment("annotations: {checksum/config: one}"),
+			after:   deployment("annotations: {checksum/config: two}"),
+			changed: true,
+		},
+		{
+			name:    "pod template label",
+			before:  deployment("labels: {version: one}"),
+			after:   deployment("labels: {version: two}"),
+			changed: true,
+		},
+		{
+			name:    "annotation of the object",
+			before:  annotated(", annotations: {role: one}"),
+			after:   annotated(", annotations: {role: two}"),
+			changed: true,
+		},
+		{name: "first annotation", before: annotated(""), after: annotated(", annotations: {role: one}"), changed: true},
+		{
+			name:    "annotation beside one that is not a string",
+			before:  annotated(", annotations: {on: true, role: one}"),
+			after:   annotated(", annotations: {on: true, role: two}"),
+			changed: true,
+		},
+		{
+			name:    "apiVersion alone",
+			before:  changedObject("autoscaling/v1", "HorizontalPodAutoscaler", "web", ""),
+			after:   changedObject("autoscaling/v2", "HorizontalPodAutoscaler", "web", ""),
+			changed: true,
+		},
+		{
+			name:    "the second of two declarations",
+			before:  manifests(config("data: {a: one}"), config("data: {a: two}")),
+			after:   manifests(config("data: {a: one}"), config("data: {a: three}")),
+			changed: true,
+		},
+		{
+			name:    "one declaration more",
+			before:  config("data: {a: one}"),
+			after:   manifests(config("data: {a: one}"), config("data: {a: one}")),
+			changed: true,
+		},
+		{
+			name:    "two declarations in another order",
+			before:  manifests(config("data: {a: one}"), config("data: {a: two}")),
+			after:   manifests(config("data: {a: two}"), config("data: {a: one}")),
+			changed: true,
+		},
+		{name: "label only", before: annotated(", labels: {chart: one}"), after: annotated(", labels: {chart: two}")},
+		{
+			name:   "other metadata only",
+			before: annotated(""),
+			after:  annotated(", uid: abc, resourceVersion: '7', generation: 2, finalizers: [x]"),
+		},
+		{name: "status only", before: config("status: {phase: one}"), after: config("status: {phase: two}")},
+		{name: "status appears", before: config(""), after: config("status: {}")},
+		{name: "status goes", before: config("status: {}"), after: config("")},
+		{name: "no annotations and empty ones", before: annotated(""), after: annotated(", annotations: {}")},
+		{name: "no annotations and null", before: annotated(""), after: annotated(", annotations: null")},
+		{name: "empty annotations and null", before: annotated(", annotations: {}"), after: annotated(", annotations: null")},
+		{
+			name:   "keys in another order",
+			before: config("data: {a: one, b: two}\nimmutable: true"),
+			after:  config("immutable: true\ndata: {b: two, a: one}"),
+		},
+		{
+			name:   "YAML and JSON with numbers",
+			before: config("spec: {a: 3, b: 3.5, c: [1000]}"),
+			after: `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "cfg", "namespace": "shop"},
+				"spec": {"a": 3.0, "b": 3.5, "c": [1e3]}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := compareYAML(t, tt.before, tt.after)
+
+			if !tt.changed {
+				assert.Equal(t, dependency.Diff{}, d)
+				assert.True(t, d.Empty())
+				return
+			}
+			require.Len(t, d.ChangedNodes, 1)
+			assert.Empty(t, d.ChangedNodes[0].NeededBy)
+			assert.Empty(t, d.AddedNodes)
+			assert.Empty(t, d.RemovedNodes)
+			assert.False(t, d.Empty())
+		})
+	}
+
+	t.Run("an object on one side only is added or removed, not changed", func(t *testing.T) {
+		d := compareYAML(t, config("data: {a: one}"), changedObject("v1", "ConfigMap", "other", ""))
+
+		assert.Len(t, d.AddedNodes, 1)
+		assert.Len(t, d.RemovedNodes, 1)
+		assert.Empty(t, d.ChangedNodes)
+	})
+
+	t.Run("sorted by ID", func(t *testing.T) {
+		var before, after []string
+		for i := 9; i >= 0; i-- {
+			name := fmt.Sprintf("c%d", i)
+			before = append(before, changedObject("v1", "ConfigMap", name, "data: {a: one}"))
+			after = append(after, changedObject("v1", "ConfigMap", name, "data: {a: two}"))
+		}
+		d := compareYAML(t, manifests(before...), manifests(after...))
+
+		require.Len(t, d.ChangedNodes, 10)
+		for i, n := range d.ChangedNodes {
+			assert.Equal(t, fmt.Sprintf("shop/ConfigMap/c%d", i), n.ID())
+		}
+	})
+}
+
+// changedPair changes a ConfigMap that four Deployments read: one that stays the
+// same, one that changes, one that NEW adds and one that OLD alone has.
+func changedPair() (before, after string) {
+	config := func(level string) string {
+		return changedObject("v1", "ConfigMap", "cfg", "data: {level: "+level+"}")
+	}
+	reader := func(name, image, env string) string {
+		return changedObject("apps/v1", "Deployment", name,
+			"spec: {template: {spec: {containers: [{name: app, image: '"+image+"', "+env+"}]}}}")
+	}
+	const (
+		envFrom = "envFrom: [{configMapRef: {name: cfg}}]"
+		both    = envFrom + ", env: [{name: L, valueFrom: {configMapKeyRef: {name: cfg, key: level}}}]"
+	)
+	before = manifests(config("info"), reader("same", "a:1", both), reader("edited", "a:1", envFrom),
+		reader("gone", "a:1", envFrom))
+	after = manifests(config("debug"), reader("same", "a:1", both), reader("edited", "a:2", envFrom),
+		reader("new", "a:1", envFrom))
+	return before, after
+}
+
+func TestCompare_ChangedNeededBy(t *testing.T) {
+	before, after := changedPair()
+
+	d := compareYAML(t, before, after)
+
+	require.Len(t, d.ChangedNodes, 2)
+	cfg := d.ChangedNodes[0]
+	assert.Equal(t, "shop/ConfigMap/cfg", cfg.ID())
+	ref := func(name string) dependency.Ref {
+		r := shopRef("Deployment", name)
+		r.Group = "apps"
+		return r
+	}
+	assert.Equal(t, []dependency.Dependent{
+		{From: ref("edited"), Reason: "envFrom", Changed: true},
+		{From: ref("new"), Reason: "envFrom", Changed: true, Added: true},
+		{From: ref("same"), Reason: "env"},
+		{From: ref("same"), Reason: "envFrom"},
+	}, cfg.NeededBy)
+	assert.Equal(t, "shop/Deployment/edited", d.ChangedNodes[1].ID())
+	assert.Empty(t, d.ChangedNodes[1].NeededBy)
+}
+
+// Enough dependents that the order of a map cannot pass for sorted.
+func TestCompare_ChangedNeededBySorted(t *testing.T) {
+	manifest := func(level string) string {
+		docs := []string{changedObject("v1", "ConfigMap", "cfg", "data: {level: "+level+"}")}
+		for i := 29; i >= 0; i-- {
+			docs = append(docs, changedObject("v1", "Pod", fmt.Sprintf("p%02d", i),
+				"spec: {containers: [{name: a, envFrom: [{configMapRef: {name: cfg}}]}]}"))
+		}
+		return manifests(docs...)
+	}
+
+	d := compareYAML(t, manifest("info"), manifest("debug"))
+
+	require.Len(t, d.ChangedNodes, 1)
+	require.Len(t, d.ChangedNodes[0].NeededBy, 30)
+	for i, dep := range d.ChangedNodes[0].NeededBy {
+		assert.Equal(t, fmt.Sprintf("shop/Pod/p%02d", i), dep.From.ID())
+	}
+}
+
+func TestDiff_ChangedFormats(t *testing.T) {
+	before, after := changedPair()
+	d := compareYAML(t, before, after)
+
+	t.Run("text", func(t *testing.T) {
+		assert.Equal(t, lines(
+			"+ resource shop/Deployment/new",
+			"- resource shop/Deployment/gone",
+			"~ resource shop/ConfigMap/cfg",
+			"    needed by shop/Deployment/edited (envFrom), also changed",
+			"    needed by shop/Deployment/new (envFrom), added",
+			"    needed by shop/Deployment/same (env)",
+			"    needed by shop/Deployment/same (envFrom)",
+			"~ resource shop/Deployment/edited",
+			"+ link shop/Deployment/new -> shop/ConfigMap/cfg (envFrom)",
+			"- link shop/Deployment/gone -> shop/ConfigMap/cfg (envFrom)",
+			"4 resources and 2 links changed",
+		), d.Text())
+	})
+
+	t.Run("JSON", func(t *testing.T) {
+		assert.JSONEq(t, `{
+			"schemaVersion": 1,
+			"resources": {
+				"added": ["shop/Deployment/new"],
+				"removed": ["shop/Deployment/gone"],
+				"changed": [
+					{"id": "shop/ConfigMap/cfg", "neededBy": [
+						{"from": "shop/Deployment/edited", "reason": "envFrom", "changed": true},
+						{"from": "shop/Deployment/new", "reason": "envFrom", "changed": true},
+						{"from": "shop/Deployment/same", "reason": "env", "changed": false},
+						{"from": "shop/Deployment/same", "reason": "envFrom", "changed": false}
+					]},
+					{"id": "shop/Deployment/edited", "neededBy": []}
+				]
+			},
+			"links": {
+				"added": [{"from": "shop/Deployment/new", "to": "shop/ConfigMap/cfg", "reason": "envFrom"}],
+				"removed": [{"from": "shop/Deployment/gone", "to": "shop/ConfigMap/cfg", "reason": "envFrom"}]
+			}
+		}`, d.JSON())
+	})
+
+	t.Run("Markdown", func(t *testing.T) {
+		out := d.Markdown()
+
+		assert.Contains(t, out, "\n### Resources: 1 added, 1 removed, 2 changed · Links: 1 added, 1 removed\n")
+		assert.Equal(t, []string{
+			"| + resource | `shop/Deployment/new` |  |  |",
+			"| - resource | `shop/Deployment/gone` |  |  |",
+			"| ~ resource | `shop/ConfigMap/cfg` |  |  |",
+			"| needs it | `shop/Deployment/edited` | `shop/ConfigMap/cfg` | `envFrom` |",
+			"| needs it | `shop/Deployment/new` | `shop/ConfigMap/cfg` | `envFrom` |",
+			"| needs it | `shop/Deployment/same` | `shop/ConfigMap/cfg` | `env` |",
+			"| needs it | `shop/Deployment/same` | `shop/ConfigMap/cfg` | `envFrom` |",
+			"| ~ resource | `shop/Deployment/edited` |  |  |",
+			"| + link | `shop/Deployment/new` | `shop/ConfigMap/cfg` | `envFrom` |",
+			"| - link | `shop/Deployment/gone` | `shop/ConfigMap/cfg` | `envFrom` |",
+		}, tableRows(out))
+		assert.Len(t, mermaidLines(t, out), 6, "the diagram draws the two changed links only")
+	})
+
+	t.Run("Markdown of changed resources alone", func(t *testing.T) {
+		config := func(level string) string {
+			return changedObject("v1", "ConfigMap", "cfg", "data: {level: "+level+"}")
+		}
+
+		assert.Equal(t, lines(
+			"<!-- cartographer-diff -->",
+			"### Resources: 0 added, 0 removed, 1 changed · Links: 0 added, 0 removed",
+			"",
+			"| Change | Resource | Depends on | Reason |",
+			"| --- | --- | --- | --- |",
+			"| ~ resource | `shop/ConfigMap/cfg` |  |  |",
+		), compareYAML(t, config("info"), config("debug")).Markdown())
+	})
+}
+
+// changedNode is a changed ConfigMap that n Deployments d00, d01, ... need.
+func changedNode(name string, n int) dependency.ChangedNode {
+	node := dependency.ChangedNode{Ref: shopRef("ConfigMap", name)}
+	for i := range n {
+		node.NeededBy = append(node.NeededBy,
+			dependency.Dependent{From: shopRef("Deployment", fmt.Sprintf("d%02d", i)), Reason: "envFrom"})
+	}
+	return node
+}
+
+// neededByRows are the table rows of the first n dependents of changedNode(name, ...).
+func neededByRows(name string, n int) []string {
+	rows := make([]string, n)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("| needs it | `shop/Deployment/d%02d` | `shop/ConfigMap/%s` | `envFrom` |", i, name)
+	}
+	return rows
+}
+
+func TestDiff_MarkdownManyDependents(t *testing.T) {
+	d := dependency.Diff{
+		ChangedNodes: []dependency.ChangedNode{changedNode("cfg", 25), changedNode("e", 0), changedNode("f", 0)},
+		AddedLinks:   numberedLinks(1),
+	}
+
+	t.Run("Markdown keeps every change", func(t *testing.T) {
+		out := d.Markdown()
+
+		want := append([]string{"| ~ resource | `shop/ConfigMap/cfg` |  |  |"}, neededByRows("cfg", 5)...)
+		want = append(want,
+			"| needs it | and 20 more | `shop/ConfigMap/cfg` |  |",
+			"| ~ resource | `shop/ConfigMap/e` |  |  |",
+			"| ~ resource | `shop/ConfigMap/f` |  |  |",
+			"| + link | `shop/Deployment/api` | `shop/ConfigMap/c00` | `envFrom` |",
+		)
+		assert.Equal(t, want, tableRows(out))
+		assert.NotContains(t, out, " more\n")
+	})
+
+	t.Run("text and JSON are complete", func(t *testing.T) {
+		text, doc := d.Text(), d.JSON()
+
+		assert.Equal(t, 25, strings.Count(text, "    needed by "))
+		assert.Equal(t, 25, strings.Count(doc, `"from": "shop/Deployment/d`))
+		assert.NotContains(t, text+doc, " more")
+	})
+
+	for dependents, last := range map[int]string{5: "", 6: "| needs it | and 1 more | `shop/ConfigMap/cfg` |  |"} {
+		t.Run(fmt.Sprintf("%d dependents", dependents), func(t *testing.T) {
+			out := dependency.Diff{ChangedNodes: []dependency.ChangedNode{changedNode("cfg", dependents)}}.Markdown()
+
+			want := append([]string{"| ~ resource | `shop/ConfigMap/cfg` |  |  |"}, neededByRows("cfg", 5)...)
+			if last != "" {
+				want = append(want, last)
+			}
+			assert.Equal(t, want, tableRows(out))
+		})
+	}
+
+	t.Run("21 changes", func(t *testing.T) {
+		out := dependency.Diff{
+			ChangedNodes: []dependency.ChangedNode{changedNode("cfg", 6)},
+			AddedLinks:   numberedLinks(20),
+		}.Markdown()
+
+		rows := tableRows(out)
+		assert.Len(t, rows, 1+6+19)
+		assert.Equal(t, 19, countContaining(rows, "| + link |"))
+		assert.Contains(t, out, "|\n\nand 1 more\n")
+	})
+}
+
+// The byte limit falls inside the rows of a changed resource: they are written
+// whole or not at all.
+func TestDiff_MarkdownDependentBytes(t *testing.T) {
+	withLastDependent := func(length int) dependency.Diff {
+		node := changedNode("cfg", 2)
+		node.NeededBy[1].From.Name = strings.Repeat("x", length)
+		return dependency.Diff{
+			AddedNodes:   []dependency.Ref{shopRef("ConfigMap", "a")},
+			ChangedNodes: []dependency.ChangedNode{node},
+		}
+	}
+	short := withLastDependent(1).Markdown()
+	fits := 30_000 - len(short[strings.Index(short, "| Change |"):]) + 1
+
+	t.Run("at the limit", func(t *testing.T) {
+		out := withLastDependent(fits).Markdown()
+
+		assert.Len(t, out[strings.Index(out, "| Change |"):], 30_000)
+		assert.Len(t, tableRows(out), 4)
+		assert.NotContains(t, out, " more\n")
+	})
+
+	t.Run("one byte over", func(t *testing.T) {
+		out := withLastDependent(fits + 1).Markdown()
+
+		assert.Equal(t, []string{"| + resource | `shop/ConfigMap/a` |  |  |"}, tableRows(out))
+		assert.Contains(t, out, "|\n\nand 1 more\n")
+	})
+
+	t.Run("very long hostile names", func(t *testing.T) {
+		long := strings.Repeat("<|`\n", 5_000)
+		node := changedNode(long, 25)
+		for i := range node.NeededBy {
+			node.NeededBy[i].From.Name = long
+		}
+
+		out := dependency.Diff{ChangedNodes: []dependency.ChangedNode{node, changedNode("b", 0)}}.Markdown()
+
+		assert.Less(t, len(out), 65_536)
+		assert.Empty(t, tableRows(out))
+		assert.Contains(t, out, "| --- |\n\nand 2 more\n")
+	})
+}
+
+// TestDiff_ChangedSecretValues changes every part of a Secret, and no field name
+// or value of it may appear in any output or log.
+func TestDiff_ChangedSecretValues(t *testing.T) {
+	secret := func(n string) string {
+		return "apiVersion: v1\nkind: Secret\n" +
+			"metadata: {name: creds, namespace: shop, annotations: {marker-note: marker-note-" + n + "}}\n" +
+			"data: {marker-key: marker-data-" + n + "}\n" +
+			"stringData: {marker-plain: marker-string-" + n + "}\n" +
+			"marker-field-" + n + ": marker-top\n" +
+			"---\n" + changedObject("v1", "Pod", "web", "spec: {containers: [{name: a, envFrom: [{secretRef: {name: creds}}]}]}")
+	}
+	logs := logtest.Capture(t, slog.LevelDebug)
+
+	d := compareYAML(t, secret("one"), secret("two"))
+
+	require.Contains(t, d.Text(), "~ resource shop/Secret/creds\n    needed by shop/Pod/web (envFrom)\n")
+	require.Contains(t, logs.Messages(slog.LevelDebug), "Compared graphs")
+	logged := fmt.Sprint(logs.Records())
+	for name, out := range map[string]string{
+		"text": d.Text(), "JSON": d.JSON(), "Markdown": d.Markdown(), "logs": logged,
+	} {
+		assert.NotContains(t, out, "marker-", name)
+		assert.NotContains(t, out, "stringData", name)
+	}
+}
+
+func TestDiff_ChangedHostileNames(t *testing.T) {
+	changed := shopRef("Secret", "b|c`d<img>\r\n")
+	d := dependency.Diff{ChangedNodes: []dependency.ChangedNode{{
+		Ref: changed,
+		NeededBy: []dependency.Dependent{
+			{From: shopRef("ConfigMap", "a\n~ resource x\x1b[2J\u202e"), Reason: "r\n\x1b|`"},
+		},
+	}}}
+	const from = `shop/ConfigMap/a\n~ resource x\x1b[2J\u202e`
+
+	assert.Equal(t, lines(
+		"~ resource shop/Secret/b|c`d<img>\\r\\n",
+		"    needed by "+from+" (r\\n\\x1b|`)",
+		"1 resource changed",
+	), d.Text())
+	assert.Equal(t, []string{
+		"| ~ resource | `shop/Secret/b\\x7cc\\x60d<img>\\r\\n` |  |  |",
+		"| needs it | `" + from + "` | `shop/Secret/b\\x7cc\\x60d<img>\\r\\n` | `r\\n\\x1b\\x7c\\x60` |",
+	}, tableRows(d.Markdown()))
+
+	// The row that counts the further dependents names the resource too.
+	many := dependency.ChangedNode{Ref: changed, NeededBy: changedNode("cfg", 6).NeededBy}
+	assert.Contains(t, dependency.Diff{ChangedNodes: []dependency.ChangedNode{many}}.Markdown(),
+		"\n| needs it | and 1 more | `shop/Secret/b\\x7cc\\x60d<img>\\r\\n` |  |\n")
+
+	out := d.JSON()
+	assert.True(t, json.Valid([]byte(out)), out)
+	assert.NotContains(t, out, "\x1b")
+	assert.NotContains(t, out, "\u202e")
+	assert.Contains(t, out, `\u202e`)
+}
+
+// An owner reference draws a link from the owner, which need not be declared.
+func TestCompare_ChangedOwner(t *testing.T) {
+	secret := func(value string) string {
+		return "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: s, ownerReferences: " +
+			"[{apiVersion: external-secrets.io/v1, kind: ExternalSecret, name: db, uid: u}]}\n" +
+			"data: {k: " + value + "}\n"
+	}
+	const (
+		owner = "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: s}\n"
+		id    = "s/ExternalSecret.external-secrets.io/db"
+	)
+	before, after := secret("b25l"), secret("dHdv")
+
+	tests := []struct {
+		name          string
+		before, after string
+		resource      string
+		mark          string
+		changed       bool
+	}{
+		{name: "declared by neither", before: before, after: after},
+		{name: "declared by OLD only", before: manifests(before, owner), after: after, resource: "- resource " + id},
+		{
+			name: "declared by NEW only", before: before, after: manifests(after, owner),
+			resource: "+ resource " + id, mark: ", added", changed: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := compareYAML(t, tt.before, tt.after)
+
+			want := []string{"~ resource s/Secret/db", "    needed by " + id + " (ownerRef)" + tt.mark, "1 resource changed"}
+			if tt.resource != "" {
+				want = []string{tt.resource, want[0], want[1], "2 resources changed"}
+			}
+			assert.Equal(t, lines(want...), d.Text())
+
+			var doc struct {
+				Resources struct {
+					Changed []struct {
+						NeededBy []struct{ Changed bool }
+					}
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(d.JSON()), &doc))
+			require.Len(t, doc.Resources.Changed, 1)
+			require.Len(t, doc.Resources.Changed[0].NeededBy, 1)
+			assert.Equal(t, tt.changed, doc.Resources.Changed[0].NeededBy[0].Changed)
+		})
+	}
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
@@ -164,6 +165,8 @@ func TestRun_KeysNotReported(t *testing.T) {
 		{"subPath of a projected volume", []string{mount("projected: {sources: [{secret: {name: cfg}}]}", subPath("subPath: K")), secret}},
 		{"subPath that cleans to the key", []string{mount(whole, subPath("subPath: ./app.yaml")), secret}},
 		{"subPath that is the whole volume", []string{mount(whole, subPath("subPath: .")), secret}},
+		{"subPath through the kubelet's link", []string{mount(whole, subPath("subPath: ..data/app.yaml")), secret}},
+		{"subPath through the kubelet's link, once cleaned", []string{mount(whole, subPath("subPath: ./..data/app.yaml")), secret}},
 		{"mount without subPath", []string{mount(whole, "{name: v, mountPath: /m}"), secret}},
 		{"subPath of another volume", []string{mount(whole, "{name: w, mountPath: /m, subPath: K}"), secret}},
 		{"subPath of an emptyDir beside the volume", []string{keyPod(
@@ -245,14 +248,90 @@ spec: {serviceAccountName: gone}`
 	)
 }
 
-// The link of the graph says which object is meant: a Pod that writes no
-// namespace gets the only Secret of the name.
-func TestRun_KeysTargetIsThatOfTheGraph(t *testing.T) {
-	pod := strings.Replace(envPod("key: K"), ", namespace: shop", "", 1)
+// buildWith is build with options, such as those of -n and --refs.
+func buildWith(t *testing.T, opts dependency.Options, manifests ...string) *dependency.Graph {
+	t.Helper()
+	g := build(t, manifests...)
+	var objs []*unstructured.Unstructured
+	for _, n := range g.Nodes {
+		objs = append(objs, g.Objects(n.Ref)...)
+	}
+	return dependency.Build(objs, opts)
+}
 
-	report := check.Run(build(t, pod, object("Secret", "data: {a: eA==}")), check.Options{})
+// A pod reads from its own namespace only, while the graph links one without a
+// namespace to the only Secret of the name, wherever that is.
+func TestRun_KeysOfTheOwnNamespaceOnly(t *testing.T) {
+	const (
+		deployment = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  template:
+    spec:
+      containers:
+        - env: [{name: P, valueFrom: {secretKeyRef: {name: db-creds, key: password}}}]`
+		secret = `
+apiVersion: v1
+kind: Secret
+metadata: {name: db-creds, namespace: monitoring}
+data: {token: eA==}`
+	)
 
-	assertOutcome(t, report, check.Finding{From: "default/Pod/api", To: "shop/Secret/cfg", Reason: "env", Key: "K"}, "")
+	for name, namespace := range map[string]string{"no default namespace": "", "another default namespace": "shop"} {
+		t.Run(name, func(t *testing.T) {
+			g := buildWith(t, dependency.Options{DefaultNamespace: namespace}, deployment, secret)
+			require.Len(t, g.Edges, 1)
+			require.Equal(t, "monitoring/Secret/db-creds", g.Edges[0].To.ID())
+
+			report := check.Run(g, check.Options{})
+
+			assertFindings(t, report)
+			assertSkips(t, report)
+		})
+	}
+
+	t.Run("the default namespace is that of the Secret", func(t *testing.T) {
+		g := buildWith(t, dependency.Options{DefaultNamespace: "monitoring"}, deployment, secret)
+
+		report := check.Run(g, check.Options{})
+
+		assertOutcome(t, report, check.Finding{From: "monitoring/Deployment/api",
+			To: "monitoring/Secret/db-creds", Reason: "env", Key: "password"}, "")
+	})
+}
+
+// A --refs path that ends in "env/name" has the reason of an env entry, and may
+// name a Secret of another namespace, which the pod does not read.
+func TestRun_KeysNotOfAReferenceToAnotherNamespace(t *testing.T) {
+	rules, err := dependency.LoadRules(strings.NewReader(
+		`nameReference: [{kind: Secret, fieldSpecs: [{kind: Runner, path: spec/env/name}]}]`))
+	require.NoError(t, err)
+	g := buildWith(t, dependency.Options{Rules: rules}, `
+apiVersion: acme.io/v1
+kind: Runner
+metadata: {name: r, namespace: a}
+spec:
+  env: {name: cfg, namespace: b}
+  template:
+    spec:
+      containers:
+        - env: [{name: E, valueFrom: {secretKeyRef: {name: cfg, key: K}}}]`, `
+apiVersion: v1
+kind: Secret
+metadata: {name: cfg, namespace: a}
+data: {K: eA==}`, `
+apiVersion: v1
+kind: Secret
+metadata: {name: cfg, namespace: b}
+data: {other: eA==}`)
+	require.Len(t, g.Edges, 2)
+
+	report := check.Run(g, check.Options{})
+
+	assertFindings(t, report)
+	assertSkips(t, report)
 }
 
 func TestRun_KeysWithoutTheObjects(t *testing.T) {
@@ -278,6 +357,8 @@ func TestRun_KeysFilledBySomethingElse(t *testing.T) {
 		{"empty data", "K", []string{"data: {}\nstringData: {}"}, "assumed"},
 		{"two empty declarations", "K", []string{"data: {}", ""}, "assumed"},
 		{"one of two declarations has a key", "K", []string{"", "data: {a: eA==}"}, ""},
+		{"a key, then an empty declaration", "K", []string{"data: {a: eA==}", "data: {}"}, ""},
+		{"data with a key and empty stringData", "K", []string{"data: {a: eA==}\nstringData: {}"}, ""},
 		{"token of a token Secret", "token", []string{tokenType}, "assumed"},
 		{"CA of a token Secret", "ca.crt", []string{tokenType}, "assumed"},
 		{"namespace of a token Secret", "namespace", []string{tokenType}, "assumed"},
