@@ -40,8 +40,9 @@ type builder struct {
 	byName       map[nameKey][]Ref // declared, whatever the API group and namespace
 	targets      []selectorTarget
 	edges        map[edgeKey][]Reason
-	// builtIn holds the links of the built-in references, which the rules of
-	// refs files do not repeat.
+	// builtIn holds the links of the built-in references, each with whether one
+	// of its reasons is required. The rules of refs files mostly do not repeat
+	// them.
 	builtIn map[idPair]bool
 	// grouped holds what rulesByPath has worked out, by the kind of the source.
 	grouped map[schema.GroupKind][]pathRules
@@ -163,11 +164,14 @@ func (b *builder) link(from, to Ref, reason Reason) {
 	b.edges[k] = addReason(b.edges[k], reason)
 }
 
-// links returns the links made so far.
+// links returns the links made so far, each with whether a reason of it is
+// required.
 func (b *builder) links() map[idPair]bool {
+	required := func(r Reason) bool { return !r.Optional }
 	pairs := make(map[idPair]bool, len(b.edges))
-	for k := range b.edges {
-		pairs[idPair{k.from.ID(), k.to.ID()}] = true
+	for k, reasons := range b.edges {
+		pair := idPair{k.from.ID(), k.to.ID()}
+		pairs[pair] = pairs[pair] || slices.ContainsFunc(reasons, required)
 	}
 	return pairs
 }

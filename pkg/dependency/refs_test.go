@@ -401,6 +401,12 @@ func TestRefs_Siblings(t *testing.T) {
 		{name: "an empty group with another kind", target: grouped, ref: `{name: a, kind: ClusterIssuer, group: ""}`},
 		{name: "an empty apiGroup is the core group", target: grouped, ref: `{name: a, apiGroup: ""}`},
 		{name: "apiVersion v1 is the core group", target: grouped, ref: "{name: a, apiVersion: v1}"},
+		{name: "an empty group before another apiVersion", target: grouped, ref: `{name: a, group: "", apiVersion: other.io/v1}`},
+		{name: "an empty group before another apiGroup", target: grouped, ref: `{name: a, group: "", apiGroup: other.io}`},
+		{
+			name: "an empty group before the same apiVersion", target: grouped,
+			ref: `{name: a, group: "", apiVersion: cert-manager.io/v1}`, want: "shop/Issuer.cert-manager.io/a",
+		},
 		{name: "an empty group where the entry gives none", target: groupless, ref: `{name: a, group: ""}`, want: "shop/Issuer/a"},
 		{name: "a group that is not a string", target: grouped, ref: "{name: a, group: 1}"},
 		{name: "a written group where the entry gives none", target: groupless, ref: "{name: a, group: other.io}", want: "shop/Issuer.other.io/a"},
