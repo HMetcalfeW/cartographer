@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,14 @@ spec:
     - {hosts: [web.example.com], secretName: web-tls}
 `
 	createdYAML = createdCertificate + "---" + createdReader
+
+	// createdSecretNameRule says that a Certificate needs the Secret it makes.
+	createdSecretNameRule = `
+nameReference:
+  - kind: Secret
+    fieldSpecs:
+      - {kind: Certificate, group: cert-manager.io, path: spec/secretName}
+`
 
 	certificateCreates = "default/Certificate.cert-manager.io/web -> default/Secret/web-tls (creates)"
 )
@@ -142,19 +151,14 @@ spec:
 	assert.Regexp(t, `Secret/web-tls \(created\) +creates, tlsSecret\n`, stdout)
 }
 
-func TestAnalyzeCommand_Creates_RefsRuleChangesNothing(t *testing.T) {
-	rules := writeTestInput(t, `
-nameReference:
-  - kind: Secret
-    fieldSpecs:
-      - {kind: Certificate, group: cert-manager.io, path: spec/secretName}
-`)
+func TestAnalyzeCommand_Creates_RefsRuleAddsItsReason(t *testing.T) {
+	rules := writeTestInput(t, createdSecretNameRule)
 
-	_, without, _ := run(t, createdYAML, "analyze", "-o", "json")
-	code, with, stderr := run(t, createdYAML, "analyze", "-o", "json", "--refs", rules)
+	code, stdout, stderr := run(t, createdYAML, "analyze", "--refs", rules)
 
 	require.Equal(t, 0, code, stderr)
-	assert.JSONEq(t, without, with)
+	assert.Regexp(t,
+		`Certificate\.cert-manager\.io/web\n└─ Secret/web-tls \(created\) +creates, secretName\n`, stdout)
 }
 
 // A new maker is a resource and a link like any other.
@@ -174,5 +178,49 @@ func TestAnalyzeCommand_Creates_Diff(t *testing.T) {
 
 		require.Equal(t, exitFound, code, stderr)
 		assert.Contains(t, stdout, `--> |"creates"|`)
+	})
+}
+
+// A cluster was read, so what it does not hold is absent and not to come.
+func TestAnalyzeCommand_Creates_AbsentFromACluster(t *testing.T) {
+	const (
+		certificate = `{"apiVersion":"cert-manager.io/v1","kind":"Certificate",` +
+			`"metadata":{"name":"web","namespace":"shop"},"spec":{"secretName":"web-tls"}}`
+		ingress = `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress",` +
+			`"metadata":{"name":"web","namespace":"shop","annotations":{"cert-manager.io/issuer":"ca"}},` +
+			`"spec":{"tls":[{"hosts":["web.example.com"],"secretName":"web-tls"}]}}`
+	)
+	commands := [][]string{
+		{"analyze", "--cluster", "-n", "shop"},
+		{"analyze", "--cluster"},
+		{"analyze", "--cluster", "-A"},
+		{"why", "Secret/web-tls", "--cluster", "-n", "shop"},
+		{"why", "Secret/web-tls", "--cluster", "-A"},
+	}
+	for _, args := range commands {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			isolate(t)
+			serveLists(t, map[string]string{"ingresses": ingress})
+
+			code, stdout, stderr := call("", args...)
+
+			require.Equal(t, exitOK, code, stderr)
+			assert.Contains(t, stdout, "Secret/web-tls (not in input)")
+			assert.NotContains(t, stdout, "(created)")
+		})
+	}
+
+	// The link of the maker stays.
+	t.Run("maker", func(t *testing.T) {
+		isolate(t)
+		serveCustom(t, map[string]string{"certificates": certificate, "ingresses": ingress}, nil)
+		rules := writeTestInput(t, createdSecretNameRule)
+
+		code, stdout, stderr := call("", "why", "Secret/web-tls", "--cluster", "-n", "shop", "--refs", rules)
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.Regexp(t, `Secret/web-tls \(not in input\)`, stdout)
+		assert.Regexp(t, `Certificate\.cert-manager\.io/web +creates, secretName`, stdout)
+		assert.NotContains(t, stdout, "(created)")
 	})
 }

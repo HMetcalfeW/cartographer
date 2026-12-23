@@ -3,6 +3,7 @@ package dependency
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -17,10 +18,6 @@ var (
 	externalSecretKind    = schema.GroupKind{Group: "external-secrets.io", Kind: "ExternalSecret"}
 	networkingIngressKind = schema.GroupKind{Group: "networking.k8s.io", Kind: "Ingress"}
 	extensionsIngressKind = schema.GroupKind{Group: "extensions", Kind: "Ingress"}
-
-	// issuerAnnotations make cert-manager issue certificates for the hosts of
-	// the object that has one.
-	issuerAnnotations = []string{"cert-manager.io/cluster-issuer", "cert-manager.io/issuer"}
 )
 
 // addCreated links src to each Secret that cert-manager or External Secrets
@@ -42,11 +39,16 @@ func (b *builder) addCreated(src source, obj *unstructured.Unstructured) {
 	}
 }
 
+// namesIssuer reports whether an annotation of obj has cert-manager issue
+// certificates for its hosts. It rejects an object that has both.
 func namesIssuer(obj *unstructured.Unstructured) bool {
-	return slices.ContainsFunc(issuerAnnotations, func(annotation string) bool {
-		// Not GetAnnotations, which drops them all if any one value is not a string.
-		return text(obj.Object, "metadata", "annotations", annotation) != ""
-	})
+	return (annotation(obj, "cert-manager.io/cluster-issuer") != "") !=
+		(annotation(obj, "cert-manager.io/issuer") != "")
+}
+
+func annotation(obj *unstructured.Unstructured, name string) string {
+	// Not GetAnnotations, which drops them all if any one value is not a string.
+	return text(obj.Object, "metadata", "annotations", name)
 }
 
 // addMadeSecret links src to the Secret name in its namespace.
@@ -54,10 +56,13 @@ func (b *builder) addMadeSecret(src source, name string) {
 	if name == "" {
 		return
 	}
-	b.linkCreated(src, reference{gk: secretKind, namespace: src.namespace, name: name, referrer: src.ref})
+	b.linkCreated(src, reference{gk: secretKind, name: name, referrer: src.ref})
 }
 
+// linkCreated links src to the Secret that ref names. A maker makes it in its own
+// namespace only, so one that wrote none does not mean a Secret elsewhere.
 func (b *builder) linkCreated(src source, ref reference) {
+	ref.namespace = src.ref.Namespace
 	b.link(src.ref, b.resolve(ref), Reason{Name: reasonCreates, Creates: true})
 }
 
@@ -81,17 +86,21 @@ func (b *builder) addIngressCertificates(src source, obj *unstructured.Unstructu
 
 // addListenerCertificates links a Gateway or ListenerSet to the Secrets that its
 // listeners terminate TLS with. cert-manager makes one only for a listener with a
-// hostname, and only in the namespace of the object.
+// hostname that it is not told to ignore, and only in the namespace of the object.
 func (b *builder) addListenerCertificates(src source, obj *unstructured.Unstructured) {
+	ignored := strings.Split(annotation(obj, "cert-manager.io/ignore-tls-listeners"), ",")
 	walkValues(obj.Object, []string{"spec", "listeners", "tls"}, func(listener map[string]any, value any) {
 		protocol := text(listener, "protocol")
 		tls, _ := value.(map[string]any)
+		name := text(listener, "name")
+		isName := func(entry string) bool { return name != "" && strings.TrimSpace(entry) == name }
 		if protocol != "HTTPS" && protocol != "TLS" || text(listener, "hostname") == "" ||
-			text(tls, "mode") == "Passthrough" {
+			text(tls, "mode") == "Passthrough" || slices.ContainsFunc(ignored, isName) {
 			return
 		}
 		walk(tls, []string{"certificateRefs", "name"}, func(ref map[string]any, name string) {
-			// Read as the certificateRef link is, so that both are one edge.
+			// Read as the certificateRef link is, so that both are one edge where it
+			// means a Secret in the namespace of the object.
 			to, ok := certificateRule.reference(src, ref, name)
 			if ok && to.gk == secretKind && cmp.Or(to.namespace, b.defaultNamespace) == src.ref.Namespace {
 				b.linkCreated(src, to)

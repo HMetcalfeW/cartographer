@@ -70,3 +70,33 @@ func TestCheckCommand_Created_Cluster(t *testing.T) {
 		})
 	}
 }
+
+// A rule of --refs on the field that a maker makes from is a reference of its
+// own, which the maker explains in files and not in a cluster.
+func TestCheckCommand_Created_RefsRule(t *testing.T) {
+	const needs = "shop/Certificate.cert-manager.io/web -> shop/Secret/web-tls (secretName)"
+
+	t.Run("files", func(t *testing.T) {
+		manifest := strings.Replace(createdCertificate, "{name: web}", "{name: web, namespace: shop}", 1)
+
+		code, stdout, stderr := run(t, manifest, "check", "--refs", writeTestInput(t, createdSecretNameRule))
+
+		assert.Equal(t, exitOK, code, stderr)
+		assert.Equal(t, "0 broken references; 1 skipped (1 created)\n", stdout)
+	})
+
+	t.Run("cluster", func(t *testing.T) {
+		isolate(t)
+		rules := writeTestInput(t, createdSecretNameRule)
+		serveCustom(t, map[string]string{
+			"certificates": `{"apiVersion":"cert-manager.io/v1","kind":"Certificate",` +
+				`"metadata":{"name":"web","namespace":"shop"},"spec":{"secretName":"web-tls"}}`,
+		}, nil)
+		want := wantReport{found: []string{needs}, summary: "1 broken reference"}
+
+		code, stdout, stderr := call("", "check", "--cluster", "-n", "shop", "--refs", rules)
+
+		assert.Equal(t, exitFound, code, stderr)
+		assert.Equal(t, want.text(), stdout)
+	})
+}

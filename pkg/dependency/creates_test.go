@@ -19,6 +19,14 @@ kind: Certificate
 metadata: {name: web}
 spec: {secretName: web-tls}
 `
+	webTLSIngressWithIssuer = `
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web, annotations: {cert-manager.io/issuer: ca}}
+spec:
+  tls:
+    - {hosts: [web.example.com], secretName: web-tls}
+`
 	webTLSIngress = `
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -125,6 +133,12 @@ func TestBuild_Creates_Ingress(t *testing.T) {
 		},
 		{"no annotation", "networking.k8s.io/v1", "", tls, []string{reads}},
 		{"empty annotation", "networking.k8s.io/v1", `cert-manager.io/issuer: ""`, tls, []string{reads}},
+		// cert-manager rejects an object that names two issuers.
+		{"both annotations", "networking.k8s.io/v1", issuer + ", " + clusterIssuer, tls, []string{reads}},
+		{
+			"both annotations, one empty", "networking.k8s.io/v1",
+			issuer + `, cert-manager.io/cluster-issuer: ""`, tls, []string{creates, reads},
+		},
 		{"another annotation", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "true"`, tls, []string{reads}},
 		{"no hosts", "networking.k8s.io/v1", issuer, "{tls: [{secretName: web-tls}]}", []string{reads}},
 		{"empty hosts", "networking.k8s.io/v1", issuer, "{tls: [{hosts: [], secretName: web-tls}]}", []string{reads}},
@@ -157,6 +171,7 @@ func TestBuild_Creates_Listeners(t *testing.T) {
 			", tls: {mode: " + mode + ", certificateRefs: [" + ref + "]}}]}"
 	}
 	https := func(ref string) string { return listener("HTTPS", "a.example.com", "Terminate", ref) }
+	ignore := func(names string) string { return `, cert-manager.io/ignore-tls-listeners: "` + names + `"` }
 
 	tests := []struct {
 		name        string
@@ -177,6 +192,13 @@ func TestBuild_Creates_Listeners(t *testing.T) {
 		{"no hostname", annotation, listener("HTTPS", `""`, "Terminate", "{name: web-tls}"), false},
 		{"HTTP", annotation, listener("HTTP", "a.example.com", "Terminate", "{name: web-tls}"), false},
 		{"another namespace", annotation, https("{name: web-tls, namespace: certs}"), false},
+		{"both annotations", annotation + ", cert-manager.io/issuer: ca", https("{name: web-tls}"), false},
+		{"listener ignored", annotation + ignore("l"), https("{name: web-tls}"), false},
+		{"listener ignored in a list", annotation + ignore("m, l"), https("{name: web-tls}"), false},
+		{"other listeners ignored", annotation + ignore("m,ll"), https("{name: web-tls}"), true},
+		{"no listener ignored", annotation + ignore(""), https("{name: web-tls}"), true},
+		// An empty annotation names no listener, not even one without a name.
+		{"listener without a name", annotation, strings.Replace(https("{name: web-tls}"), "name: l, ", "", 1), true},
 	}
 	for _, kind := range []string{"Gateway", "ListenerSet"} {
 		for _, tt := range tests {
@@ -284,8 +306,69 @@ nameReference:
 
 	g := buildYAML(t, webCertificate, dependency.Options{Rules: rules})
 
-	assert.Equal(t, []string{"default/Certificate.cert-manager.io/web -creates-> default/Secret/web-tls"},
-		edgeList(g))
+	// What the maker is said to need is a link of its own.
+	assert.Equal(t, []string{
+		"default/Certificate.cert-manager.io/web -creates-> default/Secret/web-tls",
+		"default/Certificate.cert-manager.io/web -secretName-> default/Secret/web-tls",
+	}, edgeList(g))
+	assert.Equal(t, []string{"default/Secret/web-tls"}, createdIDs(g))
+}
+
+// Both links are named "creates", and the one that the rule gives wins.
+func TestBuild_Creates_RefsRuleOfTheSameName(t *testing.T) {
+	rules := loadRules(t, `
+nameReference:
+  - kind: Secret
+    fieldSpecs:
+      - {kind: Certificate, group: cert-manager.io, path: spec/creates}
+`)
+
+	g := buildYAML(t, madeBy("cert-manager.io/v1", "Certificate", "", "{secretName: web-tls, creates: web-tls}"),
+		dependency.Options{Rules: rules})
+
+	require.Len(t, g.Edges, 1)
+	assert.Equal(t, []dependency.Reason{{Name: "creates"}}, g.Edges[0].Reasons)
+	assert.Equal(t, []string{"default/Secret/web-tls"}, createdIDs(g))
+}
+
+// A maker makes the Secret in its own namespace, also when it wrote none and a
+// Secret of that name is declared in another.
+func TestBuild_Creates_OwnNamespace(t *testing.T) {
+	const annotations = "cert-manager.io/issuer: ca"
+	secret := "apiVersion: v1\nkind: Secret\nmetadata: {name: web-tls, namespace: a}\n"
+
+	tests := []struct {
+		name, maker, want string
+	}{
+		{"Certificate", webCertificate, "default/Certificate.cert-manager.io/web"},
+		{"ExternalSecret", madeBy("external-secrets.io/v1", "ExternalSecret", "",
+			"{target: {name: web-tls}}"), "default/ExternalSecret.external-secrets.io/web"},
+		{"Ingress", webTLSIngressWithIssuer, "default/Ingress/web"},
+		{"Gateway", madeBy("gateway.networking.k8s.io/v1", "Gateway", annotations,
+			"{listeners: [{name: l, protocol: HTTPS, hostname: a.example.com, "+
+				"tls: {certificateRefs: [{name: web-tls}]}}]}"), "default/Gateway/web"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, manifests(tt.maker, secret), dependency.Options{})
+
+			assert.Contains(t, edgeList(g), tt.want+" -creates-> default/Secret/web-tls")
+			assert.Equal(t, []string{"default/Secret/web-tls"}, createdIDs(g))
+		})
+	}
+}
+
+// What a cluster does not hold does not exist, whatever was meant to make it.
+func TestBuild_Creates_FromCluster(t *testing.T) {
+	g := buildYAML(t, manifests(webCertificate, webTLSIngress), dependency.Options{FromCluster: true})
+
+	assert.Empty(t, createdIDs(g))
+	assert.Equal(t, []string{
+		"default/Certificate.cert-manager.io/web -creates-> default/Secret/web-tls",
+		"default/Ingress/web -tlsSecret-> default/Secret/web-tls",
+	}, edgeList(g))
+	assert.Contains(t, textOutputs(t, g)["tree"], "Secret/web-tls (not in input)")
+	assert.NotContains(t, textOutputs(t, g)["tree"], "(created)")
 }
 
 func TestGenerate_CreatesEveryFormat(t *testing.T) {
