@@ -47,9 +47,15 @@ route, a webhook, an APIService or a CRD conversion webhook names one that its
 Service does not have, and when a Service has a named targetPort that no pod it
 selects has.
 
+A port is also reported when a probe or lifecycle hook names one that its own
+container does not have, and when a ServiceMonitor or PodMonitor names one that
+nothing it selects has. A route's sectionName is reported when its Gateway is in
+the input and has no listener of that name. A name with a "${...}" that is
+filled in later is not checked.
+
 Some references are skipped, such as optional ones and those that point
 outside the input. To skip a target of one object, annotate that object:
-  cartographer/ignore-missing: "Secret/api-tls: made by cert-manager"
+  cartographer/ignore-missing: "Secret/db-password: added by the deploy job"
 
 With --images, it also reports the images of containers and init containers
 that have no digest and either no tag or the tag "latest", because what they
