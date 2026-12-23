@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -213,7 +214,8 @@ func TestAnalyzeCommand_Creates_AbsentFromACluster(t *testing.T) {
 	// The link of the maker stays.
 	t.Run("maker", func(t *testing.T) {
 		isolate(t)
-		serveCustom(t, map[string]string{"certificates": certificate, "ingresses": ingress}, nil)
+		serveCustom(t, map[string]string{"certificates": certificate, "ingresses": ingress},
+			map[string]http.HandlerFunc{"/apis": groupListOf("cert-manager.io", certificatesResource)})
 		rules := writeTestInput(t, createdSecretNameRule)
 
 		code, stdout, stderr := call("", "why", "Secret/web-tls", "--cluster", "-n", "shop", "--refs", rules)

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -91,7 +92,7 @@ func TestCheckCommand_Created_RefsRule(t *testing.T) {
 		serveCustom(t, map[string]string{
 			"certificates": `{"apiVersion":"cert-manager.io/v1","kind":"Certificate",` +
 				`"metadata":{"name":"web","namespace":"shop"},"spec":{"secretName":"web-tls"}}`,
-		}, nil)
+		}, map[string]http.HandlerFunc{"/apis": groupListOf("cert-manager.io", certificatesResource)})
 		want := wantReport{found: []string{needs}, summary: "1 broken reference"}
 
 		code, stdout, stderr := call("", "check", "--cluster", "-n", "shop", "--refs", rules)
