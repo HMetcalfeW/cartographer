@@ -24,7 +24,7 @@ func TestGenerateDOT(t *testing.T) {
 	t.Log(dot)
 	assert.Contains(t, dot, `[tooltip="volume"]`)
 	assert.Contains(t, dot, `[tooltip="serviceAccount"]`)
-	for _, line := range strings.Split(dot, "\n") {
+	for line := range strings.SplitSeq(dot, "\n") {
 		if strings.Contains(line, "->") {
 			assert.NotContains(t, line, "label")
 		}

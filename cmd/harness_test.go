@@ -80,7 +80,7 @@ func assertOpening(t *testing.T, format string, output []byte) {
 		assert.Contains(t, text, "</svg>")
 	case "png":
 		_, err := png.Decode(bytes.NewReader(output))
-		assert.NoError(t, err)
+		require.NoError(t, err)
 	default:
 		t.Fatalf("no check for format %q", format)
 	}

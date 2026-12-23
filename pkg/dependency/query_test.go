@@ -434,6 +434,7 @@ func TestPath_LargeGraph(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{"Pattern", func(t *testing.T) {
+			t.Helper()
 			matched := 0
 			for _, n := range g.Nodes {
 				if pattern.Matches(n.Ref) {
@@ -443,16 +444,20 @@ func TestPath_LargeGraph(t *testing.T) {
 			assert.Equal(t, 10000, matched)
 		}},
 		{"Without", func(t *testing.T) {
+			t.Helper()
 			sub := g.Without(func(n dependency.Node) bool { return pattern.Matches(n.Ref) })
 			assert.Len(t, sub.Nodes, 10000)
 		}},
 		{"Neighborhood", func(t *testing.T) {
+			t.Helper()
 			assert.Len(t, g.Neighborhood([]dependency.Ref{first}, nodes).Edges, nodes*fanOut)
 		}},
 		{"Path", func(t *testing.T) {
+			t.Helper()
 			assert.Len(t, g.Path(first, last), (nodes-1+fanOut-1)/fanOut)
 		}},
 		{"Connected", func(t *testing.T) {
+			t.Helper()
 			assert.Len(t, g.Connected(), nodes)
 		}},
 	} {

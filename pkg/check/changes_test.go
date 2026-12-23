@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -20,7 +19,7 @@ func changeFinding(to, key string) check.Finding {
 
 // configMap is the Ref of a ConfigMap of shop.
 func configMap(name string) dependency.Ref {
-	return dependency.Ref{GroupKind: schema.GroupKind{Kind: "ConfigMap"}, Namespace: "shop", Name: name}
+	return dependency.Ref{Kind: "ConfigMap", Namespace: "shop", Name: name}
 }
 
 // renamedTo says that Compare paired each ConfigMap cfg-old with cfg-new.
@@ -253,7 +252,7 @@ func TestChanges_Parts(t *testing.T) {
 func TestChanges_RemovedExternal(t *testing.T) {
 	class := check.Finding{From: "shop/Ingress/web", To: "IngressClass/nginx", Reason: "ingressClassName"}
 	ordinary := changeFinding("gone", "")
-	ref := dependency.Ref{GroupKind: schema.GroupKind{Group: "networking.k8s.io", Kind: "IngressClass"}, Name: "nginx"}
+	ref := dependency.Ref{Group: "networking.k8s.io", Kind: "IngressClass", Name: "nginx"}
 	removed := dependency.Diff{RemovedNodes: []dependency.Ref{ref}}
 	skipped := func(why string) check.Report {
 		return check.Report{
@@ -309,9 +308,9 @@ func TestChanges_ColonInName(t *testing.T) {
 }
 
 func TestChanges_Selected(t *testing.T) {
-	service := dependency.Ref{GroupKind: schema.GroupKind{Kind: "Service"}, Namespace: "shop", Name: "api"}
+	service := dependency.Ref{Kind: "Service", Namespace: "shop", Name: "api"}
 	workload := func(name string) dependency.Ref {
-		return dependency.Ref{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, Namespace: "shop", Name: name}
+		return dependency.Ref{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: name}
 	}
 	port := func(to, reason string) check.Finding {
 		return check.Finding{From: service.ID(), To: workload(to).ID(), Reason: reason, Port: "http"}

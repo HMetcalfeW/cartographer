@@ -76,8 +76,7 @@ func messages(err error) []string {
 		return nil
 	}
 	found := []string{fmt.Sprintf("%+v", err)}
-	var aggregate utilerrors.Aggregate
-	if errors.As(err, &aggregate) {
+	if aggregate, ok := errors.AsType[utilerrors.Aggregate](err); ok {
 		for _, e := range aggregate.Errors() {
 			found = append(found, messages(e)...)
 		}

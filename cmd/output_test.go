@@ -126,7 +126,7 @@ func TestWriteOutput(t *testing.T) {
 
 		err := writeOutput(nil, path, []byte("graph"))
 
-		assert.EqualError(t, err, fmt.Sprintf("failed to write %q: permission denied", path))
+		require.EqualError(t, err, fmt.Sprintf("failed to write %q: permission denied", path))
 		assertContent(t, path, "keep me")
 		assert.Equal(t, fs.FileMode(0o444), mode(t, path))
 	})
@@ -170,7 +170,7 @@ func TestRejectEmptyOut(t *testing.T) {
 				return
 			}
 			var usage usageError
-			assert.ErrorAs(t, err, &usage)
+			require.ErrorAs(t, err, &usage)
 			assert.EqualError(t, err, tt.message)
 		})
 	}
