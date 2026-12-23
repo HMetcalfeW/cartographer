@@ -1,0 +1,15 @@
+# References of cert-manager's Certificate, for --refs, in the format of
+# Kustomize's nameReference configuration.
+nameReference:
+  - kind: Issuer
+    group: cert-manager.io
+    fieldSpecs:
+      - path: spec/issuerRef/name
+        kind: Certificate
+        group: cert-manager.io
+  - kind: ClusterIssuer
+    group: cert-manager.io
+    fieldSpecs:
+      - path: spec/issuerRef/name
+        kind: Certificate
+        group: cert-manager.io
