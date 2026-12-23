@@ -46,9 +46,15 @@ still refers to the old name, or when it is not clear which name replaced which.
 
 The default rules of check run on OLD and on NEW, without --images, --selectors
 or a baseline. A reference is listed as broken when check reports it for NEW,
-and for OLD neither reports it nor skips it as external. It is listed as fixed
-when check reports it for OLD, and for NEW neither reports nor skips it. The
-cartographer/ignore-missing annotation applies as it does in check.
+and for OLD neither reports it nor skips it as external. So is one to a resource
+that the change removes, when check skips it for NEW as external because NEW has
+nothing else in its namespace, or of its cluster-scoped kind. A reference is
+listed as fixed when check reports it for OLD, and for NEW neither reports nor
+skips it. The cartographer/ignore-missing annotation applies as it does in check.
+
+A missing key, port or listener is not fixed while NEW lacks the whole object.
+An object that OLD lacks and NEW has without such a part is neither broken nor
+fixed.
 
 Compare rendered manifests on both sides: objects read from a cluster have
 fields that the server added, so they show as changed.
@@ -103,12 +109,12 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	// change the ID of every object of its kind.
 	inputs[0].scopeFrom, inputs[1].scopeFrom = inputs[1].objs, inputs[0].objs
 	d := dependency.Compare(inputs[0].graph(), inputs[1].graph())
-	old, report := checkInput(inputs[0]), checkInput(inputs[1])
+	old, report := checkInput(inputs[0], false), checkInput(inputs[1], false)
 	// Of NEW only: what is wrong in OLD cannot be fixed there.
 	if !global.quiet {
 		printNotices(cmd.ErrOrStderr(), report.Warnings)
 	}
-	d.Broken, d.Fixed = check.Changes(old, report, d.Renamed())
+	d.Broken, d.Fixed = check.Changes(old, report, checkInput(inputs[1], true), d)
 	if err := writeOutput(cmd.OutOrStdout(), opts.out, renderDiff(d, opts.format)); err != nil {
 		return err
 	}
@@ -118,11 +124,13 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	return nil
 }
 
-// checkInput is what check reports for in by its default rules.
-func checkInput(in *input) check.Report {
+// checkInput is what check reports for in by its default rules. With complete,
+// no target counts as outside the input.
+func checkInput(in *input, complete bool) check.Report {
 	g := in.fullGraph()
 	return check.Run(g, check.Options{
 		Excluded: func(r dependency.Ref) bool { return in.excluded(g, r) },
+		Complete: complete,
 		Sources:  in.sources,
 	})
 }

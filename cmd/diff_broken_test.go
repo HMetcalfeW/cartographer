@@ -454,7 +454,236 @@ func TestDiffCommand_Broken_Help(t *testing.T) {
 
 	assert.Contains(t, out, "A reference is listed as broken when check reports it for NEW, "+
 		"and for OLD neither reports it nor skips it as external.")
-	assert.Contains(t, out, "It is listed as fixed when check reports it for OLD, "+
+	assert.Contains(t, out, "A reference is listed as fixed when check reports it for OLD, "+
 		"and for NEW neither reports nor skips it.")
+	assert.Contains(t, out, "So is one to a resource that the change removes, when check skips it for NEW as external")
+	assert.Contains(t, out, "A missing key, port or listener is not fixed while NEW lacks the whole object.")
 	assert.Contains(t, out, "ConfigMaps and Secrets whose names differ only in a Kustomize hash are matched too")
+}
+
+// A reference that gets worse, or that NEW skips, is not fixed.
+func TestDiffCommand_Broken_Parts(t *testing.T) {
+	const (
+		reader = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - {name: A, valueFrom: {secretKeyRef: {name: db, key: password}}}
+            - {name: B, valueFrom: {secretKeyRef: {name: db, key: user}}}
+`
+		bare    = "---\napiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: shop}\n"
+		partial = bare + "stringData: {password: x}\n"
+		other   = bare + "stringData: {pass: x}\n"
+		full    = bare + "stringData: {password: x, user: y}\n"
+		maker   = "---\napiVersion: external-secrets.io/v1\nkind: ExternalSecret\n" +
+			"metadata: {name: db, namespace: shop}\nspec: {}\n"
+		caller = `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web, namespace: shop}
+spec: {defaultBackend: {service: {name: api, port: {name: http}}}}
+`
+		service = "---\napiVersion: v1\nkind: Service\nmetadata: {name: api, namespace: shop}\n"
+		noPort  = service + "spec: {ports: [{name: web, port: 80}]}\n"
+
+		secretGone = "! broken reference shop/Deployment/api -> shop/Secret/db (env): not in input\n"
+		wasGone    = "* fixed reference shop/Deployment/api -> shop/Secret/db (env): not in input\n"
+	)
+	ignoring := func(manifest, name, target string) string {
+		return strings.Replace(manifest, "name: "+name+", namespace: shop}",
+			"name: "+name+", namespace: shop, annotations: {cartographer/ignore-missing: \""+target+": made elsewhere\"}}", 1)
+	}
+
+	tests := []struct {
+		name          string
+		before, after string
+		want          string
+	}{
+		{"keys, the Secret goes", reader + bare, reader, secretGone},
+		{"keys, the annotated Secret goes", reader + bare, ignoring(reader, "api", "Secret/db"), ""},
+		{"keys, an ExternalSecret makes the Secret", reader + bare, reader + maker, ""},
+		{"keys, the missing Secret comes without them", reader, reader + other, ""},
+		// check takes an empty one for a placeholder, and reports no key of it.
+		{"keys, the missing Secret comes empty", reader, reader + bare, wasGone},
+		{"keys, the missing Secret comes with one", reader, reader + partial, ""},
+		{"keys, the missing Secret comes with both", reader, reader + full, wasGone},
+		{"a port, the Service goes", caller + noPort, caller,
+			"! broken reference shop/Ingress/web -> shop/Service/api (ingressBackend): not in input\n"},
+		{"a port, the annotated Service goes", caller + noPort, ignoring(caller, "web", "Service/api"), ""},
+		{"a port, the missing Service comes without it", caller, caller + noPort, ""},
+		{"a port, the missing Service comes with it", caller, caller + service + "spec: {ports: [{name: http, port: 80}]}\n",
+			"* fixed reference shop/Ingress/web -> shop/Service/api (ingressBackend): not in input\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := writeTestInput(t, tt.before), writeTestInput(t, tt.after)
+
+			code, stdout, stderr := run(t, "", "diff", before, after)
+
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Equal(t, tt.want, referenceLines(stdout))
+		})
+	}
+}
+
+// The last object of a namespace or of a cluster-scoped kind makes check skip
+// what needs it as external, and the input did hold it.
+func TestDiffCommand_Broken_RemovedExternal(t *testing.T) {
+	const (
+		ingress = `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web, namespace: shop}
+spec: {ingressClassName: nginx}
+`
+		class   = "---\napiVersion: networking.k8s.io/v1\nkind: IngressClass\nmetadata: {name: nginx}\n"
+		binding = `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: prom}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects: [{kind: ServiceAccount, name: NAME, namespace: monitoring}]
+`
+		account = "---\napiVersion: v1\nkind: ServiceAccount\nmetadata: {name: NAME, namespace: monitoring}\n"
+		gateway = `apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: web, namespace: shop}
+spec:
+  listeners: [{name: l, protocol: HTTPS, tls: {certificateRefs: [{name: NAME, namespace: certs}]}}]
+`
+		secret      = "---\napiVersion: v1\nkind: Secret\nmetadata: {name: NAME, namespace: certs}\nstringData: {a: b}\n"
+		brokenClass = "! broken reference shop/Ingress/web -> IngressClass/nginx (ingressClass): not in input\n"
+	)
+	named := func(manifest, name string) string { return strings.ReplaceAll(manifest, "NAME", name) }
+	annotated := strings.Replace(ingress, "namespace: shop}",
+		"namespace: shop, annotations: {cartographer/ignore-missing: \"IngressClass/nginx: of the cluster\"}}", 1)
+
+	tests := []struct {
+		name          string
+		before, after string
+		flags         []string
+		want          string
+	}{
+		{name: "the only IngressClass", before: ingress + class, after: ingress, want: brokenClass},
+		{name: "a ServiceAccount whose namespace empties", before: named(binding+account, "prom"),
+			after: named(binding, "prom"),
+			want:  "! broken reference ClusterRoleBinding/prom -> monitoring/ServiceAccount/prom (subject): not in input\n"},
+		{name: "a target that was never declared", before: ingress + configMapNamed("old"),
+			after: strings.Replace(ingress, "nginx", "other", 1)},
+		{name: "an excluded target", before: ingress + class, after: ingress, flags: []string{"--exclude", "IngressClass"}},
+		{name: "an annotated reference", before: ingress + class, after: annotated},
+		{name: "a target that the cluster has anyway", before: named(binding+account, "default"),
+			after: named(binding, "default")},
+		{name: "a hashed rename", before: named(gateway+secret, "tls-4d7m6k5b42"),
+			after: named(gateway+secret, "tls-db69mc56tf")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := writeTestInput(t, tt.before), writeTestInput(t, tt.after)
+
+			code, stdout, stderr := run(t, "", append([]string{"diff", before, after}, tt.flags...)...)
+
+			assert.NotEqual(t, exitError, code, stderr)
+			assert.Equal(t, tt.want, referenceLines(stdout))
+		})
+	}
+
+	t.Run("listed after the findings, at its line of NEW", func(t *testing.T) {
+		const second = `---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: zed, namespace: shop}
+spec: {defaultBackend: {service: {name: api, port: {number: 80}}}}
+`
+		const service = "---\napiVersion: v1\nkind: Service\nmetadata: {name: api, namespace: shop}\n"
+		before := writeTestInput(t, ingress+second+class+service)
+		after := writeTestInput(t, ingress+second)
+
+		out := assertDiff(t, exitFound, "", before, after)
+
+		assert.Contains(t, out, "! broken reference shop/Ingress/zed -> shop/Service/api (ingressBackend): not in input\n"+
+			"    at "+after+":6\n"+brokenClass+"    at "+after+":1\n")
+	})
+}
+
+// check reports these with --images and --selectors only.
+func TestDiffCommand_Broken_OptInRules(t *testing.T) {
+	before := consumer("here") + configMapNamed("here")
+	after := writeTestInput(t, before+`---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: untagged, namespace: shop}
+spec: {template: {metadata: {labels: {app: a}}, spec: {containers: [{name: c, image: nginx}]}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: none, namespace: shop}
+spec: {selector: {app: nothing}}
+`)
+	code, stdout, stderr := run(t, "", "check", after, "--images", "--selectors")
+	require.Equal(t, exitFound, code, stderr)
+	require.Contains(t, stdout, "image has no fixed tag or digest")
+	require.Contains(t, stdout, "selects no pods in the input")
+
+	out := assertDiff(t, exitFound, "", writeTestInput(t, before), after)
+
+	assert.Empty(t, referenceLines(out))
+}
+
+func TestDiffCommand_Broken_Section(t *testing.T) {
+	manifest := func(section string) string {
+		return writeTestInput(t, `apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: web, namespace: shop}
+spec: {listeners: [{name: https, protocol: HTTPS}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: api, namespace: shop}
+spec: {parentRefs: [{name: web, sectionName: `+section+`}]}
+`)
+	}
+
+	var doc struct{ Broken, Fixed []map[string]any }
+	decode(t, assertDiff(t, exitFound, "", manifest("old"), manifest("new"), "-o", "json"), &doc)
+
+	require.Len(t, doc.Broken, 1)
+	require.Len(t, doc.Fixed, 1)
+	assert.Equal(t, "new", doc.Broken[0]["section"])
+	assert.Equal(t, "old", doc.Fixed[0]["section"])
+}
+
+func TestDiffCommand_Broken_Probe(t *testing.T) {
+	manifest := func(port string) string {
+		return writeTestInput(t, `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: api:1
+          ports: [{name: http, containerPort: 80}]
+          readinessProbe: {httpGet: {port: `+port+`}}
+`)
+	}
+	good, typo := manifest("http"), manifest("htpp")
+	const found = `shop/Deployment/api (readinessProbe): port "htpp" not in its container`
+
+	assert.Equal(t, "! broken reference "+found+"\n", referenceLines(assertDiff(t, exitFound, "", good, typo)))
+	assert.Equal(t, "* fixed reference "+found+"\n", referenceLines(assertDiff(t, exitFound, "", typo, good)))
+	assert.Contains(t, assertDiff(t, exitFound, "", good, typo, "-o", "markdown"),
+		"| `shop/Deployment/api (readinessProbe)` | `port \"htpp\" not in its container` |\n")
+}
+
+// A name may hold what ends the reference in the sentence.
+func TestDiffCommand_Broken_ColonInName(t *testing.T) {
+	before := writeTestInput(t, consumer("here")+configMapNamed("here"))
+	after := writeTestInput(t, consumer(`"a: b"`)+configMapNamed("here"))
+
+	assert.Contains(t, assertDiff(t, exitFound, "", before, after, "-o", "markdown"),
+		"| `shop/Deployment/api -> shop/ConfigMap/a: b (volume)` | `not in input` |\n")
 }

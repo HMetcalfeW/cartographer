@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -16,6 +17,14 @@ import (
 func changeFinding(to, key string) check.Finding {
 	return check.Finding{From: "shop/Deployment/api", To: "shop/ConfigMap/" + to, Reason: "env", Key: key}
 }
+
+// configMap is the Ref of a ConfigMap of shop.
+func configMap(name string) dependency.Ref {
+	return dependency.Ref{GroupKind: schema.GroupKind{Kind: "ConfigMap"}, Namespace: "shop", Name: name}
+}
+
+// renamedTo says that Compare paired each ConfigMap cfg-old with cfg-new.
+var renamedTo = dependency.Diff{ChangedNodes: []dependency.ChangedNode{{Ref: configMap("cfg-new"), Was: configMap("cfg-old")}}}
 
 // references are the sentences of changes, as Text joins them.
 func references(changes []dependency.ReferenceChange) []string {
@@ -37,7 +46,7 @@ func TestChanges(t *testing.T) {
 	tests := []struct {
 		name          string
 		before, after check.Report
-		renamed       map[string]string
+		d             dependency.Diff
 		broken, fixed []string
 	}{
 		{name: "nothing on either side"},
@@ -65,32 +74,32 @@ func TestChanges(t *testing.T) {
 		{
 			name:   "a renamed target",
 			before: found(changeFinding("cfg-old", "a")), after: found(changeFinding("cfg-new", "a")),
-			renamed: map[string]string{"shop/ConfigMap/cfg-old": "shop/ConfigMap/cfg-new"},
+			d: renamedTo,
 		},
 		{
-			name:    "a renamed consumer",
-			before:  found(check.Finding{From: "old", To: "t", Reason: "env"}),
-			after:   found(check.Finding{From: "new", To: "t", Reason: "env"}),
-			renamed: map[string]string{"old": "new"},
+			name:   "a renamed consumer",
+			before: found(check.Finding{From: "shop/ConfigMap/cfg-old", To: "t", Reason: "env"}),
+			after:  found(check.Finding{From: "shop/ConfigMap/cfg-new", To: "t", Reason: "env"}),
+			d:      renamedTo,
 		},
 		{
-			name:    "an external skip of a renamed target",
-			before:  skip("external", changeFinding("cfg-old", "")),
-			after:   found(changeFinding("cfg-new", "")),
-			renamed: map[string]string{"shop/ConfigMap/cfg-old": "shop/ConfigMap/cfg-new"},
+			name:   "an external skip of a renamed target",
+			before: skip("external", changeFinding("cfg-old", "")),
+			after:  found(changeFinding("cfg-new", "")),
+			d:      renamedTo,
 		},
 		{
-			name:    "the old name still used after",
-			before:  found(),
-			after:   found(changeFinding("cfg-old", "")),
-			renamed: map[string]string{"shop/ConfigMap/cfg-old": "shop/ConfigMap/cfg-new"},
-			broken:  []string{"shop/Deployment/api -> shop/ConfigMap/cfg-old (env): not in input"},
+			name:   "the old name still used after",
+			before: found(),
+			after:  found(changeFinding("cfg-old", "")),
+			d:      renamedTo,
+			broken: []string{"shop/Deployment/api -> shop/ConfigMap/cfg-old (env): not in input"},
 		},
 		{
-			name:    "a fixed finding of a renamed target has its new name",
-			before:  found(changeFinding("cfg-old", "a")),
-			renamed: map[string]string{"shop/ConfigMap/cfg-old": "shop/ConfigMap/cfg-new"},
-			fixed:   []string{`shop/Deployment/api -> shop/ConfigMap/cfg-new (env): key "a" not in input`},
+			name:   "a fixed finding of a renamed target has its new name",
+			before: found(changeFinding("cfg-old", "a")),
+			d:      renamedTo,
+			fixed:  []string{`shop/Deployment/api -> shop/ConfigMap/cfg-new (env): key "a" not in input`},
 		},
 		{
 			name:   "order of each report",
@@ -108,7 +117,7 @@ func TestChanges(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			broken, fixed := check.Changes(tt.before, tt.after, tt.renamed)
+			broken, fixed := check.Changes(tt.before, tt.after, tt.after, tt.d)
 
 			assert.Equal(t, tt.broken, references(broken))
 			assert.Equal(t, tt.fixed, references(fixed))
@@ -137,7 +146,7 @@ func TestChanges_Entry(t *testing.T) {
 
 	t.Run("broken has the location of after", func(t *testing.T) {
 		before := check.Report{Sources: map[string]parser.Source{"shop/Deployment/api": {File: "old.yaml", Line: 1}}}
-		broken, fixed := check.Changes(before, report, nil)
+		broken, fixed := check.Changes(before, report, report, dependency.Diff{})
 
 		assert.Empty(t, fixed)
 		require.Len(t, broken, 1)
@@ -148,7 +157,7 @@ func TestChanges_Entry(t *testing.T) {
 	})
 
 	t.Run("fixed has no location", func(t *testing.T) {
-		broken, fixed := check.Changes(report, check.Report{Sources: report.Sources}, nil)
+		broken, fixed := check.Changes(report, check.Report{Sources: report.Sources}, check.Report{}, dependency.Diff{})
 
 		assert.Empty(t, broken)
 		require.Len(t, fixed, 1)
@@ -166,11 +175,126 @@ func TestChanges_Printable(t *testing.T) {
 		Sources:  map[string]parser.Source{"shop/Deployment/a\n! x": {File: "f\n.yaml", Line: 2}},
 	}
 
-	broken, _ := check.Changes(check.Report{}, after, nil)
+	broken, _ := check.Changes(check.Report{}, after, after, dependency.Diff{})
 
 	require.Len(t, broken, 1)
 	assert.Equal(t, `shop/Deployment/a\n! x -> shop/Secret/s\x1b[2J (env)`, broken[0].Reference)
 	assert.Equal(t, `key "k: v\r" not in input`, broken[0].Problem)
 	assert.Equal(t, `at f\n.yaml:2`, broken[0].Location)
 	assert.NotContains(t, strings.Join(references(broken), ""), "\n")
+}
+
+func TestChanges_Parts(t *testing.T) {
+	const reference = "shop/Deployment/api -> shop/ConfigMap/cfg (env)"
+	whole := changeFinding("cfg", "")
+	for name, part := range map[string]check.Finding{
+		"key":     changeFinding("cfg", "a"),
+		"port":    {From: whole.From, To: whole.To, Reason: whole.Reason, Port: "http"},
+		"section": {From: whole.From, To: whole.To, Reason: whole.Reason, Section: "https"},
+	} {
+		found := func(f check.Finding) check.Report { return check.Report{Findings: []check.Finding{f}} }
+		skip := func(why string, f check.Finding) check.Report {
+			return check.Report{Skipped: []check.Skip{{Finding: f, Why: why}}}
+		}
+		changes := func(before, after check.Report) (broken, fixed []string) {
+			b, f := check.Changes(before, after, after, dependency.Diff{})
+			return references(b), references(f)
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Run("the object goes too", func(t *testing.T) {
+				broken, fixed := changes(found(part), found(whole))
+
+				assert.Equal(t, []string{reference + ": not in input"}, broken)
+				assert.Empty(t, fixed)
+			})
+
+			for _, why := range []string{"annotated", "created", "external", "optional"} {
+				t.Run("the object goes and is skipped as "+why, func(t *testing.T) {
+					broken, fixed := changes(found(part), skip(why, whole))
+
+					assert.Empty(t, broken)
+					assert.Empty(t, fixed)
+				})
+			}
+
+			t.Run("the object was missing and lacks the part", func(t *testing.T) {
+				broken, fixed := changes(found(whole), found(part))
+
+				assert.Empty(t, broken)
+				assert.Empty(t, fixed)
+			})
+
+			t.Run("the object was external and lacks the part", func(t *testing.T) {
+				broken, fixed := changes(skip("external", whole), found(part))
+
+				assert.Len(t, broken, 1)
+				assert.Empty(t, fixed)
+			})
+
+			t.Run("the part is added", func(t *testing.T) {
+				broken, fixed := changes(found(part), check.Report{})
+
+				assert.Empty(t, broken)
+				assert.Len(t, fixed, 1)
+			})
+		})
+	}
+}
+
+func TestChanges_RemovedExternal(t *testing.T) {
+	class := check.Finding{From: "shop/Ingress/web", To: "IngressClass/nginx", Reason: "ingressClassName"}
+	ordinary := changeFinding("gone", "")
+	ref := dependency.Ref{GroupKind: schema.GroupKind{Group: "networking.k8s.io", Kind: "IngressClass"}, Name: "nginx"}
+	removed := dependency.Diff{RemovedNodes: []dependency.Ref{ref}}
+	skipped := func(why string) check.Report {
+		return check.Report{
+			Findings: []check.Finding{ordinary},
+			Skipped:  []check.Skip{{Finding: class, Why: why}},
+			Sources:  map[string]parser.Source{"shop/Ingress/web": {File: "new.yaml", Line: 3}},
+		}
+	}
+	reported := check.Report{Findings: []check.Finding{ordinary, class}}
+	const first = "shop/Deployment/api -> shop/ConfigMap/gone (env): not in input"
+	const second = "shop/Ingress/web -> IngressClass/nginx (ingressClassName): not in input"
+
+	tests := []struct {
+		name            string
+		after, complete check.Report
+		d               dependency.Diff
+		broken          []string
+	}{
+		{"removed, after the findings", skipped("external"), reported, removed, []string{first, second}},
+		{"not removed", skipped("external"), reported, dependency.Diff{}, []string{first}},
+		{"another escape would take it", skipped("external"), skipped("annotated"), removed, []string{first}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := check.Changes(check.Report{}, tt.after, tt.complete, tt.d)
+
+			assert.Equal(t, tt.broken, references(broken))
+			assert.Empty(t, fixed)
+		})
+	}
+
+	t.Run("entry has the location of after", func(t *testing.T) {
+		broken, _ := check.Changes(check.Report{}, skipped("external"), reported, removed)
+
+		require.Len(t, broken, 2)
+		assert.Equal(t, "at new.yaml:3", broken[1].Location)
+	})
+}
+
+// A name may hold what ends the reference in the sentence.
+func TestChanges_ColonInName(t *testing.T) {
+	f := check.Finding{From: "shop/Deployment/api: v2", To: "shop/ConfigMap/cfg: a", Reason: "env"}
+	probe := check.Finding{From: "shop/Deployment/a: b", To: "shop/Deployment/a: b", Reason: "readinessProbe", Port: "p: q"}
+	after := check.Report{Findings: []check.Finding{f, probe}}
+
+	broken, _ := check.Changes(check.Report{}, after, after, dependency.Diff{})
+
+	require.Len(t, broken, 2)
+	assert.Equal(t, "shop/Deployment/api: v2 -> shop/ConfigMap/cfg: a (env)", broken[0].Reference)
+	assert.Equal(t, "not in input", broken[0].Problem)
+	assert.Equal(t, "shop/Deployment/a: b (readinessProbe)", broken[1].Reference)
+	assert.Equal(t, `port "p: q" not in its container`, broken[1].Problem)
 }
