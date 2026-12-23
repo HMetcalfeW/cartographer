@@ -169,6 +169,42 @@ func TestCheckCommand_MonitorPort_Exclude(t *testing.T) {
 	assert.Equal(t, "0 broken references; 2 skipped (2 excluded)\n", stdout)
 }
 
+// The CronJob has no ports, and is not what the monitor is blamed on.
+func TestCheckCommand_MonitorPort_ExcludeCronJob(t *testing.T) {
+	const input = `apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: web, namespace: demo}
+spec: {selector: {matchLabels: {app: web}}, podMetricsEndpoints: [{port: metrics}]}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: backup, namespace: demo}
+spec:
+  schedule: "0 0 * * *"
+  jobTemplate: {spec: {template: {metadata: {labels: {app: web}}, spec: {containers: [{name: c, image: c:1}]}}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: demo}
+spec:
+  template:
+    metadata: {labels: {app: web}}
+    spec: {containers: [{name: c, image: c:1, ports: [{name: metrcs, containerPort: 80}]}]}
+`
+	for _, args := range [][]string{{"check"}, {"check", "--exclude", "CronJob"}} {
+		code, stdout, stderr := run(t, input, args...)
+
+		assert.Equal(t, exitFound, code, stderr)
+		assert.Contains(t, stdout, "-> demo/Deployment/web (selector): port metrics not in input")
+		assert.Contains(t, stdout, "\n1 broken reference\n")
+	}
+
+	code, stdout, stderr := run(t, input, "check", "--exclude", "Deployment")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Equal(t, "0 broken references; 1 skipped (1 excluded)\n", stdout)
+}
+
 func TestCheckCommand_ProbeSection_Annotation(t *testing.T) {
 	input := strings.Replace(probeShop, "namespace: demo}",
 		`namespace: demo, annotations: {cartographer/ignore-missing: "Deployment/grafana: a sidecar is added"}}`, 1) +

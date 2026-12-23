@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -151,6 +152,9 @@ func TestRun_MonitorPortNamespaces(t *testing.T) {
 		{"one of two is a guess", []string{monitor("shop", ""), scraped("web", "shop", http), scraped("old", "", http)}, ""},
 		{"not named by matchNames", []string{
 			monitor("shop", "namespaceSelector: {matchNames: [ops]}, "), scraped("web", "shop", http)}, ""},
+		// The Service is given the namespace of the monitor, which matchNames replaces.
+		{"own namespace not named by matchNames", []string{
+			monitor("default", "namespaceSelector: {matchNames: [ops]}, "), scraped("web", "", http)}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -278,6 +282,93 @@ func TestRun_MonitorPortEscapes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assertOutcome(t, check.Run(build(t, tt.monitor, web), tt.opts), serviceFinding, tt.why)
 		})
+	}
+}
+
+func TestRun_MonitorPortBlamesAWorkload(t *testing.T) {
+	cron := inShop("batch/v1", "CronJob",
+		"{jobTemplate: {spec: {template: {metadata: {labels: {app: web}}, spec: {containers: [{name: c}]}}}}}")
+	ownedPod := "apiVersion: v1\nkind: Pod\nmetadata: {name: db-0, namespace: shop, labels: {app: web}, " +
+		"ownerReferences: [{apiVersion: apps/v1, kind: StatefulSet, name: db, uid: u, controller: true}]}\n" +
+		"spec: " + listening("http")
+
+	tests := []struct {
+		name      string
+		manifests []string
+		opts      check.Options
+		to        string
+	}{
+		{"not a CronJob without ports", []string{cron, app("apps/v1", "Deployment", "web", "http")},
+			check.Options{}, "shop/Deployment/web"},
+		{"nor when the CronJob is excluded", []string{cron, app("apps/v1", "Deployment", "web", "http")},
+			check.Options{Excluded: only("shop/CronJob/in")}, "shop/Deployment/web"},
+		{"not a Pod before its StatefulSet", []string{ownedPod, app("apps/v1", "StatefulSet", "db", "http")},
+			check.Options{}, "shop/StatefulSet/db"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, append(tt.manifests, podMonitor("metrics"))...), tt.opts)
+
+			assertOutcome(t, report, monitorFinding("PodMonitor", tt.to, "metrics"), "")
+		})
+	}
+}
+
+func TestRun_MonitorPortWithOneAtFaultExcluded(t *testing.T) {
+	for _, tt := range []struct {
+		kind, a, b string
+		manifests  []string
+	}{
+		{"ServiceMonitor", "shop/Service/a", "shop/Service/b", []string{
+			serviceMonitor("metrics"), scraped("a", "shop", "[]"), scraped("b", "shop", "[]")}},
+		{"PodMonitor", "shop/Deployment/a", "shop/Deployment/b", []string{podMonitor("metrics"),
+			app("apps/v1", "Deployment", "a", "http"), app("apps/v1", "Deployment", "b", "http")}},
+	} {
+		t.Run(tt.kind, func(t *testing.T) {
+			g := build(t, tt.manifests...)
+
+			assertOutcome(t, check.Run(g, check.Options{}), monitorFinding(tt.kind, tt.a, "metrics"), "")
+			assertOutcome(t, check.Run(g, check.Options{Excluded: only(tt.a)}), monitorFinding(tt.kind, tt.b, "metrics"), "")
+			assertOutcome(t, check.Run(g, check.Options{Excluded: only(tt.a, tt.b)}),
+				monitorFinding(tt.kind, tt.a, "metrics"), "excluded")
+		})
+	}
+}
+
+// A read of one namespace of a cluster says nothing of what is in the others.
+func TestRun_MonitorPortBeyondTheNamespaceRead(t *testing.T) {
+	read := func(schema.GroupKind) bool { return true }
+	one, all := check.Options{Read: read}, check.Options{Read: read, Complete: true}
+	monitors := map[string]struct {
+		field, target string
+		manifest      string
+	}{
+		"ServiceMonitor": {"endpoints", "shop/Service/web", scraped("web", "shop", "[]")},
+		"PodMonitor":     {"podMetricsEndpoints", "shop/Deployment/web", app("apps/v1", "Deployment", "web", "http")},
+	}
+
+	tests := []struct {
+		name, selector string
+		opts           check.Options
+		why            string
+	}{
+		{"any", "namespaceSelector: {any: true}, ", one, "unread"},
+		{"another namespace named", "namespaceSelector: {matchNames: [shop, ops]}, ", one, "unread"},
+		{"own namespace named", "namespaceSelector: {matchNames: [shop]}, ", one, ""},
+		{"no namespaceSelector", "", one, ""},
+		{"any, with all namespaces read", "namespaceSelector: {any: true}, ", all, ""},
+		{"any, in files", "namespaceSelector: {any: true}, ", check.Options{}, ""},
+	}
+	for kind, m := range monitors {
+		for _, tt := range tests {
+			t.Run(kind+" "+tt.name, func(t *testing.T) {
+				monitor := monitorOf(kind, "shop", "{"+webSelector+tt.selector+m.field+": [{port: metrics}]}")
+
+				report := check.Run(build(t, monitor, m.manifest), tt.opts)
+
+				assertOutcome(t, report, monitorFinding(kind, m.target, "metrics"), tt.why)
+			})
+		}
 	}
 }
 

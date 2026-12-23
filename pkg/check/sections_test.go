@@ -72,6 +72,9 @@ func TestRun_SectionsFound(t *testing.T) {
 		want      check.Finding
 	}{
 		{"group and kind written", []string{attached("HTTPRoute", "shop", written), listenerGateway("shop", "http")}, httpsSection},
+		{"an empty kind, which is a Gateway",
+			[]string{attached("HTTPRoute", "shop", `{name: gw, kind: "", sectionName: https}`), listenerGateway("shop", "http")},
+			httpsSection},
 		{"a Gateway in the written namespace",
 			[]string{attached("HTTPRoute", "apps", written), listenerGateway("shop", "http")},
 			sectionFinding("apps/HTTPRoute/in", "shop/Gateway/gw", "https")},

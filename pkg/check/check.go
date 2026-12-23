@@ -145,7 +145,7 @@ func (c candidate) finding() Finding {
 
 // partCandidate is something that from reads of to, which is declared without
 // it. assumed says that something else fills it in, and unread that it may be in
-// a kind that was not read.
+// what the run did not read.
 type partCandidate struct {
 	from, to dependency.Ref
 	finding  Finding
