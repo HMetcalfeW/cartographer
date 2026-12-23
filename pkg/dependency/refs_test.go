@@ -143,6 +143,23 @@ func TestLoadRules(t *testing.T) {
 			want:   1,
 		},
 		{name: "a leading document marker", config: "---\n" + entry("kind: Secret", "kind: Widget, path: a"), want: 1},
+		{
+			name:   "a comment between two markers",
+			config: "---\n# refs\n---\n" + entry("kind: Secret", "kind: Widget, path: a"),
+			want:   1,
+		},
+		{
+			name:   "several empty documents first",
+			config: "---\n---\nnull\n---\n~\n---\n" + entry("kind: Secret", "kind: Widget, path: a"),
+			want:   1,
+		},
+		{
+			name: "quotes and aliases after an empty document",
+			config: "---\n# refs\n---\nnameReference:\n" +
+				"- {kind: \"true\", fieldSpecs: &specs [{kind: \"123\", path: \"a\"}]}\n" +
+				"- {kind: Secret, fieldSpecs: *specs}\n",
+			want: 2,
+		},
 		{name: "JSON", config: `{"nameReference":[{"kind":"Secret","fieldSpecs":[{"kind":"W","path":"a"}]}]}`, want: 1},
 	}
 	for _, tt := range tests {
@@ -166,6 +183,13 @@ func TestLoadRules_Errors(t *testing.T) {
 		{name: "an empty file", config: "", want: "no nameReference list"},
 		{name: "no nameReference", config: "namePrefix: a-\n", want: "no nameReference list"},
 		{name: "a null nameReference", config: "nameReference:\n", want: "no nameReference list"},
+		{name: "only empty documents", config: "---\n---\n# end\n", want: "no nameReference list"},
+		{
+			name:   "the list in a second document that is not empty",
+			config: "---\n---\nnamePrefix: a-\n---\nnameReference: []\n",
+			want:   "no nameReference list",
+		},
+		{name: "not YAML after an empty document", config: "---\n---\nnameReference: [\n", want: "invalid YAML: "},
 		{
 			name:   "an entry without kind",
 			config: "nameReference:\n- {kind: Secret, fieldSpecs: [{kind: W, path: a}]}\n- {group: g}\n",
@@ -234,12 +258,14 @@ func TestRefs_CertManagerAndRollout(t *testing.T) {
 		assert.Equal(t, []string{
 			"pay/Certificate.cert-manager.io/api -issuerRef-> default/ClusterIssuer.cert-manager.io/public",
 			"shop/Certificate.cert-manager.io/web -issuerRef-> shop/Issuer.cert-manager.io/internal",
-			"shop/Rollout.argoproj.io/checkout -secretRef-> shop/Secret/checkout-env",
+			// The pod template is read without a rule, so the file adds nothing here.
+			"shop/Rollout.argoproj.io/checkout -envFrom-> shop/Secret/checkout-env",
 		}, refsEdges(t, manifest, kustomizeConfig))
 	})
 
-	t.Run("without them there are none", func(t *testing.T) {
-		assert.Empty(t, edgeList(buildYAML(t, manifest, dependency.Options{})))
+	t.Run("without them only the pod template is read", func(t *testing.T) {
+		assert.Equal(t, []string{"shop/Rollout.argoproj.io/checkout -envFrom-> shop/Secret/checkout-env"},
+			edgeList(buildYAML(t, manifest, dependency.Options{})))
 	})
 
 	t.Run("every format", func(t *testing.T) {
@@ -370,7 +396,12 @@ func TestRefs_Siblings(t *testing.T) {
 		{name: "another group", target: grouped, ref: "{name: a, kind: Issuer, group: awspca.cert-manager.io}"},
 		{name: "another apiGroup", target: grouped, ref: "{name: a, apiGroup: other.io}"},
 		{name: "another apiVersion", target: grouped, ref: "{name: a, apiVersion: other.io/v1}"},
-		{name: "the core group", target: grouped, ref: `{name: a, group: ""}`},
+		{name: "an empty group is not written", target: grouped, ref: `{name: a, group: ""}`, want: "shop/Issuer.cert-manager.io/a"},
+		{name: "an empty group with the same kind", target: grouped, ref: `{name: a, kind: Issuer, group: ""}`, want: "shop/Issuer.cert-manager.io/a"},
+		{name: "an empty group with another kind", target: grouped, ref: `{name: a, kind: ClusterIssuer, group: ""}`},
+		{name: "an empty apiGroup is the core group", target: grouped, ref: `{name: a, apiGroup: ""}`},
+		{name: "apiVersion v1 is the core group", target: grouped, ref: "{name: a, apiVersion: v1}"},
+		{name: "an empty group where the entry gives none", target: groupless, ref: `{name: a, group: ""}`, want: "shop/Issuer/a"},
 		{name: "a group that is not a string", target: grouped, ref: "{name: a, group: 1}"},
 		{name: "a written group where the entry gives none", target: groupless, ref: "{name: a, group: other.io}", want: "shop/Issuer.other.io/a"},
 		{name: "a written apiVersion where the entry gives none", target: groupless, ref: "{name: a, apiVersion: other.io/v1}", want: "shop/Issuer.other.io/a"},
@@ -569,8 +600,8 @@ func TestRefs_OtherFields(t *testing.T) {
 	}
 }
 
-// A rule of a file adds to the built-in ones: the same reason on the same edge
-// is one, and another reason is a second.
+// A rule of a file adds nothing to a link that a built-in rule makes, also when
+// its reason has another name.
 func TestRefs_WithBuiltInRules(t *testing.T) {
 	manifest := `
 apiVersion: apps/v1
@@ -589,7 +620,6 @@ spec:
 	assert.Equal(t, []string{
 		"default/Deployment/web -envFrom?-> default/Secret/s",
 		"default/Deployment/web -serviceAccount-> default/ServiceAccount/app",
-		"default/Deployment/web -serviceAccountName-> default/ServiceAccount/app",
 	}, refsEdges(t, manifest, config("spec/template/spec/serviceAccountName")))
 }
 

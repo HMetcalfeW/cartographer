@@ -61,20 +61,21 @@ func TestRun_ReasonFromARefsFile(t *testing.T) {
 }
 
 // A reference of a --refs rule that says it is optional is not broken.
+// The pods are not at spec.template, where the built-in rules would read them.
 func TestRun_OptionalReferenceFromARefsFile(t *testing.T) {
 	const refs = `
 nameReference:
   - kind: Secret
     fieldSpecs:
-      - {kind: Rollout, path: 'spec/template/spec/containers[]/envFrom[]/secretRef/name'}
-      - {kind: Rollout, path: 'spec/template/spec/volumes[]/secret/secretName'}
+      - {kind: Rollout, path: 'spec/workload/spec/containers[]/envFrom[]/secretRef/name'}
+      - {kind: Rollout, path: 'spec/workload/spec/volumes[]/secret/secretName'}
 `
 	const rollout = `
 apiVersion: argoproj.io/v1alpha1
 kind: Rollout
 metadata: {name: checkout}
 spec:
-  template:
+  workload:
     spec:
       containers: [{name: app, envFrom: [{secretRef: {name: env, optional: OPTIONAL}}]}]
       volumes: [{name: v, secret: {secretName: certs, optional: OPTIONAL}}]

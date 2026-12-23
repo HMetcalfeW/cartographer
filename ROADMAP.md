@@ -4,8 +4,6 @@ What may come next. There are no dates or versions. What Cartographer does today
 
 ## Ahead
 
-**Custom workloads.** Read an Argo Rollout, and other custom kinds with a pod template, the way a Deployment is read. Today a Service does not link to a Rollout, and `check --images` does not read its containers.
-
 **Custom resources from a cluster.** `--cluster` does not read custom resources today. The idea is to find and list the kinds that a `--refs` file names, so that you do not have to export them first.
 
 **kubectl plugin.** Publish Cartographer in the krew index, so that it can be installed and run as `kubectl cartographer`.
