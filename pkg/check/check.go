@@ -2,6 +2,7 @@
 package check
 
 import (
+	"cmp"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -46,12 +47,14 @@ var (
 )
 
 // Finding is one way in which From depends on To, which is not in the input.
-// From and To are IDs, as dependency.Ref.ID writes them. For the reason
-// "unpinnedImage", To is instead an image of From, as written.
+// From and To are IDs, as dependency.Ref.ID writes them. When Key is set, To is
+// in the input and lacks that key. For the reason "unpinnedImage", To is
+// instead an image of From, as written.
 type Finding struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Reason string `json:"reason"`
+	Key    string `json:"key,omitempty"`
 }
 
 // Skip is a reference to something not in the input that is not reported as a
@@ -62,8 +65,9 @@ type Skip struct {
 }
 
 // Report is the result of Run. Findings and Skipped have the order of the
-// graph's edges, which Build sorts by From, To and Reason. Those about images
-// follow, by From and To.
+// graph's edges, which Build sorts by From, To and Reason. Those about keys
+// follow, by From, To, Reason and Key, and then those about images, by From and
+// To.
 type Report struct {
 	Findings []Finding
 	Skipped  []Skip
@@ -104,6 +108,14 @@ func (c candidate) finding() Finding {
 	return Finding{From: c.from.ID(), To: c.to.ID(), Reason: c.reason.Name}
 }
 
+// partCandidate is something that from reads of to, which is declared without
+// it. assumed says that something else fills it in.
+type partCandidate struct {
+	from, to dependency.Ref
+	finding  Finding
+	assumed  bool
+}
+
 type checker struct {
 	opts     Options
 	declared map[dependency.Ref]bool
@@ -126,6 +138,7 @@ func Run(g *dependency.Graph, opts Options) Report {
 		matched[f] = true
 		report.add(f, c.escape(x))
 	}
+	c.addParts(&report, matched, c.missingKeys(g))
 	if opts.Images {
 		c.checkImages(g, &report, matched)
 	}
@@ -148,6 +161,21 @@ func (r *Report) add(f Finding, why string) {
 		return
 	}
 	r.Findings = append(r.Findings, f)
+}
+
+// addParts files the candidates of one rule, sorted and each finding once, and
+// marks each in matched.
+func (c *checker) addParts(report *Report, matched map[Finding]bool, found []partCandidate) {
+	slices.SortFunc(found, func(a, b partCandidate) int {
+		x, y := a.finding, b.finding
+		return cmp.Or(cmp.Compare(x.From, y.From), cmp.Compare(x.To, y.To),
+			cmp.Compare(x.Reason, y.Reason), cmp.Compare(x.Key, y.Key))
+	})
+	found = slices.CompactFunc(found, func(a, b partCandidate) bool { return a.finding == b.finding })
+	for _, x := range found {
+		matched[x.finding] = true
+		report.add(x.finding, c.partEscape(x))
+	}
 }
 
 func newChecker(g *dependency.Graph, opts Options) *checker {
@@ -207,6 +235,22 @@ func (c *checker) escape(x candidate) string {
 	case matchesAny(c.ignores[x.from], x.to):
 		return whyAnnotated
 	case c.baseline[x.finding()]:
+		return whyBaselined
+	}
+	return ""
+}
+
+// partEscape is escape for a part of an object. The other escapes are about an
+// object that the input lacks.
+func (c *checker) partEscape(x partCandidate) string {
+	switch {
+	case c.excluded(x.from) || c.excluded(x.to):
+		return whyExcluded
+	case x.assumed:
+		return whyAssumed
+	case matchesAny(c.ignores[x.from], x.to):
+		return whyAnnotated
+	case c.baseline[x.finding]:
 		return whyBaselined
 	}
 	return ""

@@ -1,0 +1,137 @@
+package cmd
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	// keyShop is a chart as Helm renders it: the Deployment reads a key of its
+	// Secret and one of its ConfigMap that neither has.
+	keyShop = `
+---
+# Source: shop/templates/secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: shop-api
+  labels: {app.kubernetes.io/name: api, app.kubernetes.io/instance: shop, app.kubernetes.io/managed-by: Helm}
+type: Opaque
+data:
+  password: bWFya2VyLXZhbHVlLTdmM2E=
+---
+# Source: shop/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-api
+  labels: {app.kubernetes.io/name: api, app.kubernetes.io/instance: shop, app.kubernetes.io/managed-by: Helm}
+data:
+  app.yaml: "token: marker-value-7f3a"
+---
+# Source: shop/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-api
+  labels: {app.kubernetes.io/name: api, app.kubernetes.io/instance: shop, app.kubernetes.io/managed-by: Helm}
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: api, app.kubernetes.io/instance: shop}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: api, app.kubernetes.io/instance: shop}
+    spec:
+      containers:
+        - name: api
+          image: api:1
+          env:
+            - name: PASSWORD
+              valueFrom: {secretKeyRef: {name: shop-api, key: passwrd}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/api/app.yaml, subPath: ap.yaml}
+      volumes:
+        - {name: config, configMap: {name: shop-api}}
+`
+	keyFindings = `ERROR default/Deployment/shop-api -> default/ConfigMap/shop-api (volume): key "ap.yaml" not in input
+ERROR default/Deployment/shop-api -> default/Secret/shop-api (env): key "passwrd" not in input
+2 broken references
+`
+	secretMarker = "marker-value-7f3a"
+)
+
+// wholeKeyShop is keyShop with the two keys spelled as they are declared.
+func wholeKeyShop() string {
+	return strings.NewReplacer("key: passwrd", "key: password", "subPath: ap.yaml", "subPath: app.yaml").Replace(keyShop)
+}
+
+func TestCheckCommand_Keys_Text(t *testing.T) {
+	code, stdout, stderr := run(t, "", "check", writeTestInput(t, keyShop))
+
+	assert.Equal(t, exitFound, code)
+	assert.Equal(t, keyFindings, stdout)
+	assert.Empty(t, stderr)
+}
+
+func TestCheckCommand_Keys_Present(t *testing.T) {
+	code, stdout, stderr := run(t, wholeKeyShop(), "check", "-")
+
+	assert.Equal(t, exitOK, code)
+	assert.Empty(t, stdout)
+	assert.Empty(t, stderr)
+}
+
+func TestCheckCommand_Keys_JSON(t *testing.T) {
+	code, stdout, stderr := run(t, keyShop, "check", "-o", "json")
+
+	assert.Equal(t, exitFound, code, stderr)
+	assert.JSONEq(t, `{
+		"schemaVersion": 1,
+		"findings": [
+			{"from": "default/Deployment/shop-api", "to": "default/ConfigMap/shop-api", "reason": "volume", "key": "ap.yaml"},
+			{"from": "default/Deployment/shop-api", "to": "default/Secret/shop-api", "reason": "env", "key": "passwrd"}
+		],
+		"skipped": []
+	}`, stdout)
+}
+
+func TestCheckCommand_Keys_Baseline(t *testing.T) {
+	baseline := filepath.Join(t.TempDir(), "baseline.json")
+	code, _, stderr := run(t, keyShop, "check", "-o", "json", "--out", baseline)
+	require.Equal(t, exitFound, code, stderr)
+
+	code, stdout, stderr := run(t, keyShop, "check", "--baseline", baseline)
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Equal(t, "0 broken references; 2 skipped (2 baselined)\n", stdout)
+
+	code, stdout, stderr = run(t, wholeKeyShop(), "check", "--baseline", baseline)
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Equal(t, "2 baseline entries no longer apply\n", stdout)
+}
+
+// A value of a Secret or ConfigMap is in no output, as text or as base64.
+func TestCheckCommand_Keys_NoValues(t *testing.T) {
+	const encoded = "bWFya2VyLXZhbHVlLTdmM2E"
+	require.Contains(t, keyShop, secretMarker)
+	require.Contains(t, keyShop, encoded)
+	plain := strings.Replace(keyShop, "type: Opaque", "type: Opaque\nstringData: {extra: "+secretMarker+"}", 1)
+
+	for _, format := range []string{formatText, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, plain, "check", "-v", "-o", format)
+
+			assert.Equal(t, exitFound, code)
+			assert.Contains(t, stdout, "passwrd")
+			for _, value := range []string{secretMarker, encoded} {
+				assert.NotContains(t, stdout, value)
+				assert.NotContains(t, stderr, value)
+			}
+		})
+	}
+}

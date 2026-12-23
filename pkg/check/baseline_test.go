@@ -176,3 +176,42 @@ spec:
 	require.NoError(t, err)
 	assert.Empty(t, baseline)
 }
+
+func TestReadBaseline_Keys(t *testing.T) {
+	g := build(t, envPod("key: K"), object("Secret", "data: {a: eA==}"))
+	finding := missingKey("env", "Secret", "K")
+
+	t.Run("a report with keys is read back", func(t *testing.T) {
+		baseline, err := check.ReadBaseline(strings.NewReader(check.Run(g, check.Options{}).JSON()))
+		require.NoError(t, err)
+		require.Equal(t, []check.Finding{finding}, baseline)
+
+		report := check.Run(g, check.Options{Baseline: baseline})
+
+		assertOutcome(t, report, finding, "baselined")
+		assert.Zero(t, report.Stale)
+		again, err := check.ReadBaseline(strings.NewReader(report.JSON()))
+		require.NoError(t, err)
+		assert.Equal(t, baseline, again)
+	})
+
+	t.Run("an entry for a key that is there again is stale", func(t *testing.T) {
+		report := check.Run(g, check.Options{Baseline: []check.Finding{finding, missingKey("env", "Secret", "gone")}})
+
+		assert.Equal(t, 1, report.Stale)
+	})
+
+	t.Run("an entry without a key is not one about a key", func(t *testing.T) {
+		old, err := check.ReadBaseline(strings.NewReader(`{"schemaVersion": 1, "findings": [
+			{"from": "shop/Pod/api", "to": "shop/Secret/cfg", "reason": "env"}]}`))
+		require.NoError(t, err)
+
+		missing := check.Run(build(t, envPod("key: K")), check.Options{Baseline: old})
+		lacking := check.Run(g, check.Options{Baseline: old})
+
+		assertOutcome(t, missing, check.Finding{From: finding.From, To: finding.To, Reason: "env"}, "baselined")
+		assert.Zero(t, missing.Stale)
+		assertOutcome(t, lacking, finding, "")
+		assert.Equal(t, 1, lacking.Stale)
+	})
+}

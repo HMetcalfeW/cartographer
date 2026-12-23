@@ -267,3 +267,35 @@ func TestReport_TextEscapesReason(t *testing.T) {
 
 	assert.Equal(t, `ERROR a -> b (r\n\x1b[2K): not in input`+"\n1 broken reference\n", report.Text())
 }
+
+func TestReport_Keys(t *testing.T) {
+	report := check.Run(build(t,
+		envPod("key: K", "key: L"),
+		object("Secret", "data: {a: eA==}"),
+	), check.Options{Baseline: []check.Finding{missingKey("env", "Secret", "L")}})
+
+	assert.Equal(t, `ERROR shop/Pod/api -> shop/Secret/cfg (env): key "K" not in input
+1 broken reference; 1 skipped (1 baselined)
+`, report.Text())
+	assert.Equal(t, `{
+  "schemaVersion": 1,
+  "findings": [
+    {
+      "from": "shop/Pod/api",
+      "to": "shop/Secret/cfg",
+      "reason": "env",
+      "key": "K"
+    }
+  ],
+  "skipped": [
+    {
+      "from": "shop/Pod/api",
+      "to": "shop/Secret/cfg",
+      "reason": "env",
+      "key": "L",
+      "why": "baselined"
+    }
+  ]
+}
+`, report.JSON())
+}
