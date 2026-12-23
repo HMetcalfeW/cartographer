@@ -14,6 +14,9 @@ import (
 )
 
 const (
+	// The certificate kinds here are not cert-manager's, whose references are
+	// built in.
+	//
 	// refsConfig is Kustomize content: other top-level keys, and entries with
 	// version and create.
 	refsConfig = `
@@ -23,19 +26,19 @@ commonLabels:
     create: true
 nameReference:
   - kind: Issuer
-    group: cert-manager.io
+    group: pki.example.com
     version: v1
     fieldSpecs:
       - kind: Certificate
-        group: cert-manager.io
+        group: pki.example.com
         version: v1
         path: spec/issuerRef/name
         create: false
   - kind: ClusterIssuer
-    group: cert-manager.io
+    group: pki.example.com
     fieldSpecs:
       - kind: Certificate
-        group: cert-manager.io
+        group: pki.example.com
         path: spec/issuerRef/name
       - kind: Ingress
         path: metadata/annotations/cert-manager.io\/cluster-issuer
@@ -51,32 +54,32 @@ nameReference:
         path: spec/template/spec/containers[]/envFrom[]/secretRef/name
 `
 	refsIssuer = `
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Issuer
 metadata: {name: internal, namespace: shop}
 `
 	refsCertificates = `
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Certificate
 metadata: {name: web, namespace: shop}
 spec: {issuerRef: {name: internal}}
 ---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Certificate
 metadata: {name: api, namespace: pay}
 spec: {issuerRef: {name: public, kind: ClusterIssuer}}
 `
 	refsClusterIssuer = `
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: ClusterIssuer
 metadata: {name: public}
 `
 	refsCRD = `
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
-metadata: {name: clusterissuers.cert-manager.io}
+metadata: {name: clusterissuers.pki.example.com}
 spec:
-  group: cert-manager.io
+  group: pki.example.com
   scope: Cluster
   names: {kind: ClusterIssuer, plural: clusterissuers}
 `
@@ -117,7 +120,7 @@ func TestRefsFlag_EveryCommandHasIt(t *testing.T) {
 
 func TestAnalyzeCommand_Refs_EveryFormat(t *testing.T) {
 	refs := []string{"--refs", writeRefs(t, refsConfig), "--refs", writeRefs(t, rolloutConfig)}
-	names := []string{"Certificate.cert-manager.io/web", "ClusterIssuer.cert-manager.io/public", "Secret/checkout-env"}
+	names := []string{"Certificate.pki.example.com/web", "ClusterIssuer.pki.example.com/public", "Secret/checkout-env"}
 	// Each format writes the kind of a custom resource differently.
 	drawn := []string{"web", "api", "internal", "public", "checkout", "checkout-env"}
 
@@ -130,8 +133,8 @@ func TestAnalyzeCommand_Refs_EveryFormat(t *testing.T) {
 		code, stdout, stderr := run(t, refsInput, append([]string{"analyze"}, refs...)...)
 
 		require.Equal(t, 0, code, stderr)
-		assert.Regexp(t, `cert-manager\.io/web\n.*Issuer\.cert-manager\.io/internal +issuerRef`, stdout)
-		assert.Regexp(t, `cert-manager\.io/api\n.*ClusterIssuer\.cert-manager\.io/public +issuerRef`, stdout)
+		assert.Regexp(t, `pki\.example\.com/web\n.*Issuer\.pki\.example\.com/internal +issuerRef`, stdout)
+		assert.Regexp(t, `pki\.example\.com/api\n.*ClusterIssuer\.pki\.example\.com/public +issuerRef`, stdout)
 		// The pod template is read without a rule, so the file adds nothing here.
 		assert.Regexp(t, `argoproj\.io/checkout\n.*Secret/checkout-env +envFrom\n`, stdout)
 		assert.NotContains(t, stdout, "secretRef")
@@ -150,10 +153,10 @@ func TestAnalyzeCommand_Refs_EveryFormat(t *testing.T) {
 // that writes no kind.
 func TestAnalyzeCommand_Refs_FileOrder(t *testing.T) {
 	config := func(kind string) string {
-		return writeRefs(t, "nameReference:\n- {kind: "+kind+", group: cert-manager.io, "+
+		return writeRefs(t, "nameReference:\n- {kind: "+kind+", group: pki.example.com, "+
 			"fieldSpecs: [{kind: Certificate, path: spec/issuerRef/name}]}\n")
 	}
-	manifest := "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: web}\n" +
+	manifest := "apiVersion: pki.example.com/v1\nkind: Certificate\nmetadata: {name: web}\n" +
 		"spec: {issuerRef: {name: ca}}\n"
 	issuer, cluster := config("Issuer"), config("ClusterIssuer")
 
@@ -162,7 +165,7 @@ func TestAnalyzeCommand_Refs_FileOrder(t *testing.T) {
 			code, stdout, stderr := run(t, manifest, "analyze", "--refs", order[0], "--refs", order[1], "-o", "json")
 
 			require.Equal(t, 0, code, stderr)
-			assert.Contains(t, stdout, `"to": "default/`+first+`.cert-manager.io/ca"`)
+			assert.Contains(t, stdout, `"to": "default/`+first+`.pki.example.com/ca"`)
 			assert.Equal(t, 1, strings.Count(stdout, `"reason": "issuerRef"`), stdout)
 		})
 	}
@@ -292,7 +295,7 @@ func TestCheckCommand_Refs(t *testing.T) {
 	// The other Issuer says that the namespace is one that the input describes.
 	broken := refsCertificates + "---" + refsClusterIssuer + "---" + refsCRD + "---" +
 		strings.Replace(refsIssuer, "name: internal", "name: other", 1)
-	const finding = "shop/Certificate.cert-manager.io/web -> shop/Issuer.cert-manager.io/internal (issuerRef)"
+	const finding = "shop/Certificate.pki.example.com/web -> shop/Issuer.pki.example.com/internal (issuerRef)"
 
 	t.Run("nothing missing", func(t *testing.T) {
 		code, stdout, stderr := run(t, complete, "check", "--refs", refs)
@@ -313,7 +316,7 @@ func TestCheckCommand_Refs(t *testing.T) {
 
 		assert.Equal(t, exitFound, code, stderr)
 		assert.Contains(t, stdout, `"reason": "issuerRef"`)
-		assert.Contains(t, stdout, `"to": "shop/Issuer.cert-manager.io/internal"`)
+		assert.Contains(t, stdout, `"to": "shop/Issuer.pki.example.com/internal"`)
 	})
 
 	t.Run("without --refs", func(t *testing.T) {
@@ -331,14 +334,14 @@ func TestWhyCommand_Refs(t *testing.T) {
 		code, stdout, stderr := run(t, refsInput, "why", "ClusterIssuer/public", "--refs", refs)
 
 		require.Equal(t, 0, code, stderr)
-		assert.Contains(t, stdout, "└─ pay/Certificate.cert-manager.io/api  issuerRef")
+		assert.Contains(t, stdout, "└─ pay/Certificate.pki.example.com/api  issuerRef")
 	})
 
 	t.Run("a path", func(t *testing.T) {
 		code, stdout, stderr := run(t, refsInput, "why", "Issuer/internal", "Certificate/web", "--refs", refs)
 
 		require.Equal(t, 0, code, stderr)
-		assert.Contains(t, stdout, "└─ shop/Issuer.cert-manager.io/internal  issuerRef")
+		assert.Contains(t, stdout, "└─ shop/Issuer.pki.example.com/internal  issuerRef")
 	})
 
 	t.Run("without --refs", func(t *testing.T) {
@@ -358,9 +361,9 @@ func TestDiffCommand_Refs(t *testing.T) {
 		out := assertDiff(t, exitFound, "", before, after, "--refs", refs)
 
 		assert.Contains(t, out,
-			"+ link shop/Certificate.cert-manager.io/web -> shop/Issuer.cert-manager.io/next (issuerRef)\n")
+			"+ link shop/Certificate.pki.example.com/web -> shop/Issuer.pki.example.com/next (issuerRef)\n")
 		assert.Contains(t, out,
-			"- link shop/Certificate.cert-manager.io/web -> shop/Issuer.cert-manager.io/internal (issuerRef)\n")
+			"- link shop/Certificate.pki.example.com/web -> shop/Issuer.pki.example.com/internal (issuerRef)\n")
 	})
 
 	for format, want := range map[string]string{"json": `"reason": "issuerRef"`, "markdown": "| `issuerRef` |"} {
@@ -370,7 +373,7 @@ func TestDiffCommand_Refs(t *testing.T) {
 	}
 
 	t.Run("without --refs", func(t *testing.T) {
-		assert.Equal(t, "~ resource shop/Certificate.cert-manager.io/web\n1 resource changed\n",
+		assert.Equal(t, "~ resource shop/Certificate.pki.example.com/web\n1 resource changed\n",
 			assertDiff(t, exitFound, "", before, after))
 	})
 }
@@ -380,7 +383,7 @@ func TestDiffCommand_Refs_ScopeOfEitherSide(t *testing.T) {
 	refs := writeRefs(t, refsConfig)
 	objects := refsCertificates + "---" + refsClusterIssuer
 	without, with := writeTestInput(t, objects), writeTestInput(t, objects+"---"+refsCRD)
-	const crd = "resource CustomResourceDefinition/clusterissuers.cert-manager.io\n"
+	const crd = "resource CustomResourceDefinition/clusterissuers.pki.example.com\n"
 
 	for name, sides := range map[string]struct{ old, new, sign string }{
 		"only NEW has the CRD": {old: without, new: with, sign: "+ "},
@@ -390,7 +393,7 @@ func TestDiffCommand_Refs_ScopeOfEitherSide(t *testing.T) {
 			out := assertDiff(t, exitFound, "", sides.old, sides.new, "--refs", refs)
 
 			assert.True(t, strings.HasPrefix(out, sides.sign+crd+"1 resource"), out)
-			assert.NotContains(t, out, "ClusterIssuer.cert-manager.io/public")
+			assert.NotContains(t, out, "ClusterIssuer.pki.example.com/public")
 		})
 	}
 
@@ -417,7 +420,7 @@ func emptyExceptIngresses(w http.ResponseWriter, r *http.Request) {
 
 func TestRefsFlag_ClusterNotice(t *testing.T) {
 	config, rollouts := writeRefs(t, refsConfig), writeRefs(t, rolloutConfig)
-	const notice = "warning: --cluster did not read Certificate.cert-manager.io, Rollout.argoproj.io, " +
+	const notice = "warning: --cluster did not read Certificate.pki.example.com, Rollout.argoproj.io, " +
 		"so the --refs rules for these kinds do nothing\n"
 
 	for command, args := range map[string][]string{

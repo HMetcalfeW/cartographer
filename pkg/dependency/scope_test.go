@@ -76,18 +76,18 @@ func TestClusterScoped(t *testing.T) {
 func TestBuild_ClusterScoped(t *testing.T) {
 	const (
 		certificates = `
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Certificate
 metadata: {name: web, namespace: shop}
 spec: {issuerRef: {name: public, kind: ClusterIssuer}}
 ---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Certificate
 metadata: {name: api, namespace: pay}
 spec: {issuerRef: {name: public, kind: ClusterIssuer}}
 `
 		issuer = `---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: ClusterIssuer
 metadata: {name: public}
 `
@@ -105,15 +105,15 @@ metadata: {name: main, namespace: shop}
 		refs = `
 nameReference:
   - kind: ClusterIssuer
-    group: cert-manager.io
+    group: pki.example.com
     fieldSpecs:
-      - {kind: Certificate, group: cert-manager.io, path: spec/issuerRef/name}
+      - {kind: Certificate, group: pki.example.com, path: spec/issuerRef/name}
 `
 	)
-	clusterIssuer := schema.GroupKind{Group: "cert-manager.io", Kind: "ClusterIssuer"}
-	shared := []string{"ClusterIssuer.cert-manager.io/public"}
+	clusterIssuer := schema.GroupKind{Group: "pki.example.com", Kind: "ClusterIssuer"}
+	shared := []string{"ClusterIssuer.pki.example.com/public"}
 	perNamespace := []string{
-		"pay/ClusterIssuer.cert-manager.io/public", "shop/ClusterIssuer.cert-manager.io/public",
+		"pay/ClusterIssuer.pki.example.com/public", "shop/ClusterIssuer.pki.example.com/public",
 	}
 
 	twice := []string{shared[0], shared[0]} // one link from each namespace
@@ -147,7 +147,7 @@ nameReference:
 		},
 		{
 			name: "another kind", manifest: certificates,
-			kinds:  []schema.GroupKind{{Group: "cert-manager.io", Kind: "Issuer"}},
+			kinds:  []schema.GroupKind{{Group: "pki.example.com", Kind: "Issuer"}},
 			others: perNamespace, targets: perNamespace,
 		},
 		{
