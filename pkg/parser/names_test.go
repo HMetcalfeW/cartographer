@@ -43,7 +43,7 @@ func TestParseYAML_NameThatIsNotAString(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			objs, err := parser.ParseYAML([]byte(configMapHead + tt.metadata + "\n"))
+			objs, _, err := parser.ParseYAML([]byte(configMapHead + tt.metadata + "\n"))
 
 			require.EqualError(t, err, configMapError(tt.field))
 			assert.Nil(t, objs)
@@ -99,7 +99,7 @@ func TestParseYAML_NameThatIsNotAString_Where(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := parser.ParseYAML([]byte(tt.input))
+			_, _, err := parser.ParseYAML([]byte(tt.input))
 
 			require.EqualError(t, err, tt.want)
 			assert.NotContains(t, err.Error(), marker)
@@ -141,7 +141,7 @@ func TestParseYAML_NameAccepted(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			objs, err := parser.ParseYAML([]byte(tt.input))
+			objs, _, err := parser.ParseYAML([]byte(tt.input))
 
 			require.NoError(t, err)
 			require.Len(t, objs, 1)
@@ -154,7 +154,7 @@ func TestParseYAML_NameAccepted(t *testing.T) {
 func TestParseYAML_MetadataThatIsNotAMapping(t *testing.T) {
 	for _, metadata := range []string{"1", "[a]", "true", "~"} {
 		t.Run(metadata, func(t *testing.T) {
-			_, err := parser.ParseYAML([]byte(configMapHead + metadata + "\n"))
+			_, _, err := parser.ParseYAML([]byte(configMapHead + metadata + "\n"))
 
 			assert.EqualError(t, err, "document 1: ConfigMap is missing metadata.name")
 		})
@@ -170,7 +170,7 @@ func TestParseDir_NameThatIsNotAString(t *testing.T) {
 			"a.yaml": configMap("ok") + "---\n" + configMapHead + "{name: a, namespace: y}\n",
 		})
 
-		objs, skipped, err := parser.ParseDir(dir)
+		objs, skipped, _, err := parser.ParseDir(dir)
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{"ok"}, objectNames(objs))
@@ -185,7 +185,7 @@ func TestParseDir_NameThatIsNotAString(t *testing.T) {
 			"a.yaml": listHead + "\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: 271828}}\n",
 		})
 
-		objs, skipped, err := parser.ParseDir(dir)
+		objs, skipped, _, err := parser.ParseDir(dir)
 
 		require.EqualError(t, err, filepath.Join(dir, "a.yaml")+
 			": document 1: List item 1: ConfigMap has a metadata.name"+notString)

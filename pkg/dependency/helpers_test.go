@@ -22,7 +22,7 @@ func build(objs ...*unstructured.Unstructured) *dependency.Graph {
 
 func buildYAML(t *testing.T, manifest string, opts dependency.Options) *dependency.Graph {
 	t.Helper()
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 	return dependency.Build(objs, opts)
 }
@@ -109,7 +109,7 @@ func graphOf(deps map[string][]dep) *dependency.Graph {
 
 func parseOne(t *testing.T, manifest string) *unstructured.Unstructured {
 	t.Helper()
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 	require.Len(t, objs, 1)
 	return objs[0]
@@ -117,7 +117,7 @@ func parseOne(t *testing.T, manifest string) *unstructured.Unstructured {
 
 func parseAll(t *testing.T, manifest string) []*unstructured.Unstructured {
 	t.Helper()
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 	return objs
 }

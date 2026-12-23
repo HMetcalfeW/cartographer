@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,7 @@ type Skipped struct {
 
 type dirParser struct {
 	objs    []*unstructured.Unstructured
+	sources Sources
 	skipped []Skipped
 }
 
@@ -35,16 +37,17 @@ type dirParser struct {
 // as ParseYAML does, except that a document which is not a Kubernetes object is
 // returned as Skipped instead of failing. Entries whose names start with a dot
 // are not read, kustomization files are Skipped, and symlinked directories are
-// not entered. A Helm chart and a directory without any object are errors. The
-// latter is returned with the Skipped entries, so that the caller can say why;
-// with any other error they are nil.
-func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, error) {
+// not entered. The Sources name each file as dir joined with its path below dir.
+// A Helm chart and a directory without any object are errors. The latter is
+// returned with the Skipped entries, so that the caller can say why; with any
+// other error they are nil.
+func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, error) {
 	root, err := dirRoot(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	var p dirParser
+	p := dirParser{sources: Sources{}}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -69,22 +72,22 @@ func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, error) {
 		return p.visit(path, filepath.Join(dir, rel), d)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(p.objs) == 0 {
-		return nil, p.skipped, fmt.Errorf("no Kubernetes objects found under %s", dir)
+		return nil, p.skipped, nil, fmt.Errorf("no Kubernetes objects found under %s", dir)
 	}
-	return p.objs, p.skipped, nil
+	return p.objs, p.skipped, p.sources, nil
 }
 
 // ParseFile reads one file as ParseDir reads a manifest that it finds, whatever
 // the name of the file ends in. A file without any object is not an error.
-func ParseFile(path string) ([]*unstructured.Unstructured, []Skipped, error) {
-	var p dirParser
+func ParseFile(path string) ([]*unstructured.Unstructured, []Skipped, Sources, error) {
+	p := dirParser{sources: Sources{}}
 	if err := p.readManifest(path, path); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return p.objs, p.skipped, nil
+	return p.objs, p.skipped, p.sources, nil
 }
 
 // dirRoot rejects what ParseDir cannot take and resolves dir, because WalkDir
@@ -132,7 +135,7 @@ func (p *dirParser) readManifest(path, name string) error {
 	if err != nil {
 		return err
 	}
-	objs, err := parseDocuments(data, func(why error) error {
+	objs, sources, err := parseDocuments(data, name, func(why error) error {
 		p.skip(name, why.Error())
 		return nil
 	})
@@ -140,6 +143,7 @@ func (p *dirParser) readManifest(path, name string) error {
 		return fileError(name, data, err)
 	}
 	p.objs = append(p.objs, objs...)
+	maps.Copy(p.sources, sources)
 	return nil
 }
 

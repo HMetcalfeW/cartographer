@@ -17,15 +17,16 @@ const (
 )
 
 // ParseYAML parses raw YAML or JSON bytes (potentially multi-document) and
-// returns the Kubernetes objects it contains. Empty and comment-only documents
-// are skipped, List documents are flattened into their items, and any decode or
-// validation failure is reported with its 1-based document number, as is an
-// object that a missing `---` would silently drop. The number counts YAML
-// documents as the decoder splits them (empty documents included), not file
-// lines. No error quotes a value of the input. A kind is named only if it is a
-// plain word, though such a word cannot be told from a value.
-func ParseYAML(data []byte) ([]*unstructured.Unstructured, error) {
-	return parseDocuments(data, func(why error) error { return why })
+// returns the Kubernetes objects it contains, and where in data each of them is.
+// Empty and comment-only documents are skipped, List documents are flattened
+// into their items, and any decode or validation failure is reported with its
+// 1-based document number, as is an object that a missing `---` would silently
+// drop. The number counts YAML documents as the decoder splits them (empty
+// documents included), not file lines. No error quotes a value of the input. A
+// kind is named only if it is a plain word, though such a word cannot be told
+// from a value.
+func ParseYAML(data []byte) ([]*unstructured.Unstructured, Sources, error) {
+	return parseDocuments(data, "", func(why error) error { return why })
 }
 
 // decodeError marks input that is not valid YAML or JSON, as opposed to valid
@@ -34,24 +35,27 @@ type decodeError struct{ error }
 
 func (e decodeError) Unwrap() error { return e.error }
 
-// parseDocuments does the work of ParseYAML. A document that is not a
-// Kubernetes object goes to reject, which returns an error to stop there or nil
-// to carry on without the document. Items of a List never go to reject.
-func parseDocuments(data []byte, reject func(why error) error) ([]*unstructured.Unstructured, error) {
+// parseDocuments does the work of ParseYAML; file is what the sources name. A
+// document that is not a Kubernetes object goes to reject, which returns an
+// error to stop there or nil to carry on without the document. Items of a List
+// never go to reject.
+func parseDocuments(data []byte, file string, reject func(why error) error) ([]*unstructured.Unstructured, Sources, error) {
 	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), bufferBytes)
 
 	var objs []*unstructured.Unstructured
+	var spans []span
 	for n := 1; ; n++ {
 		var doc any
 		if err := decoder.Decode(&doc); err != nil {
 			if !errors.Is(err, io.EOF) {
-				return nil, decodeError{fmt.Errorf("document %d: %w", n, withoutInput(err))}
+				return nil, nil, decodeError{fmt.Errorf("document %d: %w", n, withoutInput(err))}
 			}
 			// Checked last, so that input the decoder rejects keeps its own error.
-			if err := checkLostObjects(data); err != nil {
-				return nil, err
+			rest, starts := yamlPart(data)
+			if err := checkLostObjects(rest, len(starts)); err != nil {
+				return nil, nil, err
 			}
-			return objs, nil
+			return objs, sourcesOf(objs, spans, newLocator(data, rest, starts), file), nil
 		}
 		if doc == nil {
 			continue
@@ -70,15 +74,16 @@ func parseDocuments(data []byte, reject func(why error) error) ([]*unstructured.
 		}
 		if why != nil {
 			if err := reject(fmt.Errorf("document %d: %w", n, why)); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			continue
 		}
 
 		var err error
 		if objs, err = appendObject(objs, obj, fmt.Sprintf("document %d", n)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		spans = append(spans, span{document: n, end: len(objs)})
 	}
 }
 

@@ -231,7 +231,7 @@ metadata:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			objs, err := parser.ParseYAML([]byte(tt.input))
+			objs, _, err := parser.ParseYAML([]byte(tt.input))
 			require.NoError(t, err)
 
 			var got []kindName
@@ -357,7 +357,7 @@ items:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			objs, err := parser.ParseYAML([]byte(tt.input))
+			objs, _, err := parser.ParseYAML([]byte(tt.input))
 			require.Error(t, err)
 			assert.Nil(t, objs)
 			for _, want := range tt.wantErr {
@@ -406,7 +406,7 @@ items:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			objs, err := parser.ParseYAML([]byte(tt.input))
+			objs, _, err := parser.ParseYAML([]byte(tt.input))
 			require.NoError(t, err)
 
 			var got [][3]string
@@ -481,7 +481,7 @@ metadata: {name: x}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			objs, err := parser.ParseYAML([]byte(tt.input))
+			objs, _, err := parser.ParseYAML([]byte(tt.input))
 			require.NoError(t, err)
 
 			var got []kindName
@@ -505,7 +505,7 @@ func TestParseYAML_PlainListItemsMustNameTheirKind(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := parser.ParseYAML([]byte("apiVersion: v1\nkind: List\nitems:\n  - " + tt.item + "\n"))
+			_, _, err := parser.ParseYAML([]byte("apiVersion: v1\nkind: List\nitems:\n  - " + tt.item + "\n"))
 			assert.ErrorContains(t, err, tt.wantErr)
 		})
 	}

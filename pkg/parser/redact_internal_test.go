@@ -92,7 +92,7 @@ func TestParseYAML_EverySafeProblemIsShown(t *testing.T) {
 	for _, tt := range tests {
 		tested = append(tested, tt.problem)
 		t.Run(tt.problem, func(t *testing.T) {
-			_, err := ParseYAML([]byte(tt.input))
+			_, _, err := ParseYAML([]byte(tt.input))
 			require.Error(t, err)
 
 			_, msg, _ := strings.Cut(err.Error(), ": ")

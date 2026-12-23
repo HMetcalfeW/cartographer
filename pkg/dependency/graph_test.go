@@ -188,7 +188,7 @@ func TestBuild_GenerateNameAcrossGroups(t *testing.T) {
 
 func TestGraph_Object(t *testing.T) {
 	build := func(manifest string, opts dependency.Options) ([]*unstructured.Unstructured, *dependency.Graph) {
-		objs, err := parser.ParseYAML([]byte(manifest))
+		objs, _, err := parser.ParseYAML([]byte(manifest))
 		require.NoError(t, err)
 		return objs, dependency.Build(objs, opts)
 	}

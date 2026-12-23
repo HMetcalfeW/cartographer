@@ -501,7 +501,7 @@ func TestGenerate_KindsOfOneName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// The roots of a neighbourhood are drawn without a link.
-			objs, err := parser.ParseYAML([]byte(strings.Join(tt.objects, "\n---\n")))
+			objs, _, err := parser.ParseYAML([]byte(strings.Join(tt.objects, "\n---\n")))
 			require.NoError(t, err)
 			g := build(objs...)
 			roots := make([]dependency.Ref, len(objs))
