@@ -78,9 +78,32 @@ func holdsLostObject(piece []byte) bool {
 	decoder := yamlv3.NewDecoder(strings.NewReader(strings.Join(lines, "\n")))
 	var first yamlv3.Node
 	if err := decoder.Decode(&first); err != nil {
-		return false
+		return repeatsKeyBeforeEnd(lines)
 	}
 	return repeatsObjectKey(&first) || !errors.Is(decoder.Decode(&yamlv3.Node{}), io.EOF)
+}
+
+// repeatsKeyBeforeEnd is repeatsObjectKey for a document that yaml/v3 cannot
+// read in place: it reads on past a `...` or `%` line, so what follows one hides
+// the keys before it. The document is read again without that.
+func repeatsKeyBeforeEnd(lines []string) bool {
+	for i, line := range lines {
+		if !endsDocument(line) {
+			continue
+		}
+		var doc yamlv3.Node
+		if yamlv3.NewDecoder(strings.NewReader(strings.Join(lines[:i], "\n"))).Decode(&doc) == nil {
+			return repeatsObjectKey(&doc)
+		}
+	}
+	return false
+}
+
+// endsDocument reports whether line is a `...` marker or a directive. A `%` can
+// also start a line of a quoted scalar, where the text before it does not parse.
+func endsDocument(line string) bool {
+	rest, marker := strings.CutPrefix(line, documentEnd)
+	return strings.HasPrefix(line, "%") || marker && (rest == "" || strings.ContainsRune(jsonSpace, rune(rest[0])))
 }
 
 // repeatsObjectKey looks only at a mapping: ParseDir reads past a list or a

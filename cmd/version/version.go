@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	modulePath   = "github.com/HMetcalfeW/cartographer"
 	unsetVersion = "dev"
 	unsetStamp   = "unknown"
 	// develVersion is what Go records for a build whose version it does not know.
@@ -22,13 +23,19 @@ var (
 	Date    = unsetStamp
 )
 
+var (
+	// readBuildInfo is a variable so that a test can say what Go recorded.
+	readBuildInfo = debug.ReadBuildInfo
+)
+
 // stamp is what the version command says about a binary.
 type stamp struct{ version, commit, date string }
 
 // choose returns set, which holds what -ldflags set, or what info knows when
-// they set nothing. info may be nil.
+// they set nothing. info may be nil. That of another program, which embeds this
+// package, says nothing about Cartographer.
 func choose(set stamp, info *debug.BuildInfo) stamp {
-	if set != (stamp{unsetVersion, unsetStamp, unsetStamp}) || info == nil {
+	if set != (stamp{unsetVersion, unsetStamp, unsetStamp}) || info == nil || info.Main.Path != modulePath {
 		return set
 	}
 	if v := info.Main.Version; v != "" && v != develVersion {
@@ -55,7 +62,7 @@ func NewCommand() *cobra.Command {
 		Example: "  cartographer version",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// info is nil for a binary that records none.
-			info, _ := debug.ReadBuildInfo()
+			info, _ := readBuildInfo()
 			s := choose(stamp{Version, Commit, Date}, info)
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), "cartographer %s (commit: %s, built: %s)\n", s.version, s.commit, s.date)
 			return err

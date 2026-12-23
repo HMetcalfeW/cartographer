@@ -484,3 +484,133 @@ func TestParseDir_Unreadable(t *testing.T) {
 		})
 	}
 }
+
+// A line break in a file name must not split the message that names the file.
+func TestParse_PathsInErrorsStayOnOneLine(t *testing.T) {
+	const name = "a\nb\x1bc"
+	parseDir := func(path string) error {
+		_, _, _, err := parser.ParseDir(path)
+		return err
+	}
+	parseFile := func(path string) error {
+		_, _, _, err := parser.ParseFile(path)
+		return err
+	}
+	lock := func(t *testing.T, path string) {
+		t.Helper()
+		if os.Geteuid() == 0 {
+			t.Skip("root reads everything")
+		}
+		require.NoError(t, os.Chmod(path, 0))
+		t.Cleanup(func() { assert.NoError(t, os.Chmod(path, 0o700)) })
+	}
+
+	tests := []struct {
+		name string
+		// setup makes what is read below dir and returns its path.
+		setup func(t *testing.T, dir string) string
+		parse func(path string) error
+		want  string
+		cause error
+	}{
+		{
+			name:  "a directory that is not there",
+			setup: func(_ *testing.T, dir string) string { return filepath.Join(dir, name) },
+			parse: parseDir, want: "open ", cause: os.ErrNotExist,
+		},
+		{
+			name: "a directory without objects",
+			setup: func(t *testing.T, dir string) string {
+				t.Helper()
+				require.NoError(t, os.Mkdir(filepath.Join(dir, name), 0o700))
+				return filepath.Join(dir, name)
+			},
+			parse: parseDir, want: "no Kubernetes objects found under ",
+		},
+		{
+			name: "a Helm chart",
+			setup: func(t *testing.T, dir string) string {
+				t.Helper()
+				writeFiles(t, dir, map[string]string{name + "/Chart.yaml": "name: c\n"})
+				return filepath.Join(dir, name)
+			},
+			parse: parseDir, want: " is a Helm chart",
+		},
+		{
+			name: "a broken symlink",
+			setup: func(t *testing.T, dir string) string {
+				t.Helper()
+				symlink(t, filepath.Join(dir, "gone"), filepath.Join(dir, name+".yaml"))
+				return dir
+			},
+			parse: parseDir, want: ": broken symlink: stat ", cause: os.ErrNotExist,
+		},
+		{
+			name: "a file in a directory that does not parse",
+			setup: func(t *testing.T, dir string) string {
+				t.Helper()
+				writeFiles(t, dir, map[string]string{name + ".yaml": "kind: [\n"})
+				return dir
+			},
+			parse: parseDir, want: ": document 1: ",
+		},
+		{
+			name: "a file that does not parse",
+			setup: func(t *testing.T, dir string) string {
+				t.Helper()
+				writeFiles(t, dir, map[string]string{name + ".yaml": "kind: [\n"})
+				return filepath.Join(dir, name+".yaml")
+			},
+			parse: parseFile, want: ": document 1: ",
+		},
+		{
+			name:  "a file that is not there",
+			setup: func(_ *testing.T, dir string) string { return filepath.Join(dir, name) },
+			parse: parseFile, want: "open ", cause: os.ErrNotExist,
+		},
+		{
+			name: "an unreadable file in a directory",
+			setup: func(t *testing.T, dir string) string {
+				t.Helper()
+				writeFiles(t, dir, map[string]string{name + ".yaml": configMap("a")})
+				lock(t, filepath.Join(dir, name+".yaml"))
+				return dir
+			},
+			parse: parseDir, want: "open ", cause: os.ErrPermission,
+		},
+		{
+			name: "an unreadable subdirectory",
+			setup: func(t *testing.T, dir string) string {
+				t.Helper()
+				require.NoError(t, os.Mkdir(filepath.Join(dir, name), 0o700))
+				lock(t, filepath.Join(dir, name))
+				return dir
+			},
+			parse: parseDir, want: "open ", cause: os.ErrPermission,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.parse(tt.setup(t, t.TempDir()))
+
+			require.ErrorContains(t, err, tt.want)
+			assert.Contains(t, err.Error(), `a\nb\x1bc`)
+			assert.NotContains(t, err.Error(), "\n")
+			assert.NotContains(t, err.Error(), "\x1b")
+			if tt.cause != nil {
+				assert.ErrorIs(t, err, tt.cause)
+			}
+		})
+	}
+}
+
+// Only a path that would break up the message is escaped.
+func TestParseFile_PrintablePathIsNotEscaped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), `a "b" \c é.yaml`)
+
+	_, _, _, err := parser.ParseFile(path)
+
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Contains(t, err.Error(), "open "+path+": ")
+}

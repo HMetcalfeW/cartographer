@@ -209,7 +209,10 @@ func TestRunnerCommands(t *testing.T) {
 		{name: "why, no match", args: []string{"why", "::error::##[error]gone", "--file", runnerFile}, code: 2, want: []string{`##\x5berror]gone`}},
 		{name: "invalid YAML", args: []string{"analyze", "##[error]bad", "-v"}, code: 2, want: []string{`##\x5berror]bad`}},
 		{name: "path with a line break", args: []string{"check", "gone\n::error::x\n  ##[error]y"}, code: 2, want: []string{
-			"\n" + `\x3a:error::x`, `  ##\x5berror]y`,
+			`gone\n::error::x\n  ##\x5berror]y`,
+		}},
+		{name: "flag with line breaks", args: []string{"check", "--x\n::error::y\n  ##[error]z"}, code: 2, want: []string{
+			"\n" + `\x3a:error::y`, `  ##\x5berror]z`,
 		}},
 		{name: "unknown format", args: []string{"analyze", runnerFile, "-o", "##[error]x"}, code: 2, want: []string{escaped}},
 		{name: "unknown flag", args: []string{"check", "--##[error]x"}, code: 2, want: []string{escaped}},

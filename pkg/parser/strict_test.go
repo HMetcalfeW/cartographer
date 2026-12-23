@@ -85,6 +85,31 @@ func TestParseYAML_LostObject(t *testing.T) {
 		{name: "CRLF without separator", input: strings.ReplaceAll(cmA+cmB, "\n", "\r\n"), doc: "document 1:"},
 		{name: "BOM without separator", input: "\ufeff" + cmA + cmB, doc: "document 1:"},
 		{name: "empty documents are counted", input: cmA + "---\n# empty\n---\n" + cmA + cmB, doc: "document 3:"},
+		{name: "commented marker, then stray text", input: cmA + cmB + "... # e\n@x\n", doc: "document 1:"},
+		{name: "marker, then an open quote", input: cmA + cmB + "...\n\"x\n", doc: "document 1:"},
+		{name: "stray text on the marker line", input: cmA + cmB + "... @x\n", doc: "document 1:"},
+		{name: "directive, then a key", input: cmA + cmB + "%YAML 1.2\nfoo: bar\n", doc: "document 1:"},
+		{name: "kind repeated, then a directive and a key", input: cmA + "kind: Secret\n%YAML 1.2\nfoo: bar\n", doc: "document 1:"},
+		{
+			name:  "key that starts with dots, before the repeated kind",
+			input: cmA + "...x: 1\nkind: Secret\n%YAML 1.2\nfoo: bar\n",
+			doc:   "document 1:",
+		},
+		{
+			name:  "percent line in a quoted scalar, then stray text",
+			input: cmA + cmB + "data: {x: \"one\n%two\"}\n... # e\n@x\n",
+			doc:   "document 1:",
+		},
+		{
+			name:  "CRLF, commented marker, then stray text",
+			input: strings.ReplaceAll(cmA+cmB+"... # e\n@x\n", "\n", "\r\n"),
+			doc:   "document 1:",
+		},
+		{
+			name:  "a later document, then stray text",
+			input: cmA + "---\n" + cmA + cmB + "... # e\n@x\n",
+			doc:   "document 2:",
+		},
 	}
 
 	for _, tt := range tests {
@@ -158,6 +183,20 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 			want:  []string{"a"},
 		},
 		{name: "comment after the separator", input: cmA + "--- # Source: x\n" + cmB, want: []string{"a", "b"}},
+		{name: "document end marker", input: cmA + "...\n", want: []string{"a"}},
+		{name: "document end marker with a comment", input: cmA + "... # e\n", want: []string{"a"}},
+		{
+			name:  "marker and directive lines in a block scalar",
+			input: cmA + "data:\n  x: |\n    ...\n    %YAML 1.2\n    kind: y\n    ... # e\n    @x\n",
+			want:  []string{"a"},
+		},
+		{
+			name:  "percent line in a quoted scalar",
+			input: cmA + "data: {x: \"one\n%two\"}\n",
+			want:  []string{"a"},
+		},
+		// One object: nothing of it is dropped with the text that follows.
+		{name: "one object, commented marker, then stray text", input: cmA + "... # e\n@x\n", want: []string{"a"}},
 	}
 
 	for _, tt := range tests {
