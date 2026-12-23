@@ -45,6 +45,7 @@ const (
 	reasonForbidden   = "forbidden"
 	reasonUnreachable = "unreachable"
 	reasonUnsupported = "unsupported"
+	reasonUnreadable  = "unreadable"
 )
 
 // client-go and its YAML decoder end some load errors with what they were
@@ -370,6 +371,7 @@ func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
 	// A run is one short burst of lists, which client-go's default of 5 per
 	// second only delays; the server's priority and fairness still applies.
 	config.QPS = -1
+	config.WarningHandlerWithContext = &warningLog{}
 	return config, nil
 }
 
@@ -550,6 +552,9 @@ func (f listFailure) reason() string {
 	if errors.Is(f.err, errNoAggregatedDiscovery) {
 		return reasonUnsupported
 	}
+	if errors.Is(f.err, errUndecodable) {
+		return reasonUnreadable
+	}
 	if apierrors.IsForbidden(f.err) {
 		return reasonForbidden
 	}
@@ -592,11 +597,11 @@ func (s *listSummary) finish() ([]Skipped, error) {
 	return skipped, nil
 }
 
-// totalFailure is the error for a run that listed nothing. Any API status error
+// totalFailure is the error for a run that listed nothing. An answer of any kind
 // shows the server was reached, so it wins over transport failures.
 func (s *listSummary) totalFailure() error {
 	for _, f := range s.failed {
-		if isStatusError(f.err) {
+		if answered(f.err) {
 			return fmt.Errorf("failed to list any resource type (%d failed): failed to list %s: %w",
 				len(s.failed), f.rt.gvr.Resource, f.err)
 		}
@@ -604,9 +609,9 @@ func (s *listSummary) totalFailure() error {
 	return unreachableError(s.failed[0].err)
 }
 
-func isStatusError(err error) bool {
+func answered(err error) bool {
 	var status apierrors.APIStatus
-	return errors.As(err, &status)
+	return errors.As(err, &status) || errors.Is(err, errUndecodable)
 }
 
 // unreachableError reduces a transport failure (refused, DNS, TLS, timeout) to
@@ -652,7 +657,7 @@ func fetchResourceType(
 	}
 	list, _, err := pager.New(page).List(ctx, metav1.ListOptions{Limit: listPageSize})
 	if err != nil {
-		return nil, err
+		return nil, withoutAnswer(err)
 	}
 
 	var result []*unstructured.Unstructured

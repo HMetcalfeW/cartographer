@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -603,7 +604,7 @@ func TestAnalyzeCommand_ClusterRefs_Notices(t *testing.T) {
 			name: "discovery is unavailable",
 			replies: map[string]http.HandlerFunc{"/api": answer(http.StatusServiceUnavailable,
 				`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"the backend is down","code":503}`)},
-			want: "warning: discovery: 503: the server is currently unable to handle the request" + builtIn + customUnread + noLinks,
+			want: "warning: discovery: 503: the backend is down" + builtIn + customUnread + noLinks,
 		},
 	}
 	for _, tt := range tests {
@@ -696,4 +697,180 @@ func TestAnalyzeCommand_ClusterRefs_OneRuleReadsAWorkload(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(stdout, "shop/ConfigMap/settings"), stdout)
 		assert.Contains(t, stdout, "3 broken references; 1 skipped (1 optional)\n")
 	})
+}
+
+// processStderr records what is written past the command's own stderr, which is
+// where client-go's klog writes.
+func processStderr(t *testing.T) (read func() string) {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	saved := os.Stderr
+	os.Stderr = file
+	t.Cleanup(func() {
+		os.Stderr = saved
+		assert.NoError(t, file.Close())
+	})
+	return func() string {
+		data, err := os.ReadFile(file.Name())
+		require.NoError(t, err)
+		return string(data)
+	}
+}
+
+func TestAnalyzeCommand_Cluster_WarningHeaders(t *testing.T) {
+	const (
+		header  = "299 - \"policy/v1 is old \u202e forged\""
+		logged  = `level=DEBUG msg="Warning from the API server" text="policy/v1 is old \u202e forged"`
+		noLinks = "warning: no links found among 1 resource\n"
+	)
+	tests := []struct {
+		name  string
+		flags []string
+		lines int
+	}{
+		{name: "not shown by default"},
+		{name: "not shown with -q", flags: []string{"-q"}},
+		{name: "one escaped line with -v", flags: []string{"-v"}, lines: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var answers atomic.Int32
+			isolate(t)
+			useCluster(t, func(w http.ResponseWriter, _ *http.Request) {
+				answers.Add(1)
+				w.Header().Set("Warning", header)
+				answer(http.StatusOK, heldList)(w, nil)
+			})
+			klog := processStderr(t)
+
+			code, stderr := runAnalyzeCluster(tt.flags...)
+
+			require.Equal(t, 0, code, stderr)
+			require.Greater(t, answers.Load(), int32(1), "many answers carry the header")
+			assert.Empty(t, klog())
+			assert.Equal(t, tt.lines, strings.Count(stderr, logged+"\n"), stderr)
+			assert.Equal(t, tt.lines, strings.Count(stderr, "is old"), stderr)
+			assert.NotContains(t, stderr, "\u202e")
+			switch {
+			case slices.Contains(tt.flags, "-q"):
+				assert.Empty(t, stderr)
+			case tt.lines == 0:
+				assert.Equal(t, noLinks, stderr)
+			}
+		})
+	}
+}
+
+func TestAnalyzeCommand_Cluster_FailedAnswers(t *testing.T) {
+	const (
+		noLinks = "warning: no links found among 1 resource\n"
+		total   = "Error: failed to fetch cluster resources: failed to list any resource type (19 failed): " +
+			"failed to list deployments: "
+	)
+	page := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, "<html>\n<body>\n<h1>Bad Gateway</h1>\n</body>\n</html>\n")
+	}
+	status := func(message string) http.HandlerFunc {
+		return answer(http.StatusInternalServerError,
+			`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"`+message+`","code":500}`)
+	}
+	tests := []struct {
+		name  string
+		reply http.HandlerFunc
+		// every makes reply the answer to every list, not to that of Secrets.
+		every bool
+		code  int
+		want  string
+	}{
+		{
+			name: "an error page for one kind", reply: page,
+			want: "warning: secrets: 502 Bad Gateway\n" + noLinks,
+		},
+		{
+			name: "an error page for every kind", reply: page, every: true,
+			code: exitError, want: total + "502 Bad Gateway\n",
+		},
+		{
+			name: "a Status for one kind", reply: status("etcdserver: request timed out"),
+			want: "warning: secrets: 500: etcdserver: request timed out\n" + noLinks,
+		},
+		{
+			name: "a Status for every kind", reply: status("etcdserver: request timed out"), every: true,
+			code: exitError, want: total + "etcdserver: request timed out\n",
+		},
+		{
+			name: "a Status with a line break cannot forge a line", reply: status(`down\nwarning: forged`), every: true,
+			code: exitError, want: total + `down\nwarning: forged` + "\n",
+		},
+		{
+			name: "a body without a kind is not quoted", reply: answer(http.StatusOK, `{"page":"<html>"}`),
+			want: "warning: secrets: unreadable: the answer cannot be decoded\n" + noLinks,
+		},
+		{
+			name: "an HTML page as a list", reply: answer(http.StatusOK, "<html></html>"),
+			want: "warning: secrets: unreadable: the answer cannot be decoded\n" + noLinks,
+		},
+		{
+			name: "a list of the wrong shape", reply: answer(http.StatusOK, `{"kind":"List","items":"<html>"}`),
+			want: "warning: secrets: unreadable: the answer cannot be decoded\n" + noLinks,
+		},
+		{
+			name: "an HTML page for every kind", reply: answer(http.StatusOK, "<html></html>"), every: true,
+			code: exitError, want: total + "the answer cannot be decoded\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+				if tt.every || path.Base(r.URL.Path) == "secrets" {
+					tt.reply(w, r)
+					return
+				}
+				answer(http.StatusOK, heldList)(w, r)
+			})
+			klog := processStderr(t)
+
+			code, stderr := runAnalyzeCluster("-n", "prod")
+
+			assert.Equal(t, tt.code, code)
+			assert.Equal(t, tt.want, stderr)
+			assert.Empty(t, klog())
+
+			_, stderr = runAnalyzeCluster("-n", "prod", "-v")
+
+			assert.NotContains(t, stderr, "<html")
+		})
+	}
+
+	discovery := []struct {
+		name  string
+		reply http.HandlerFunc
+		want  string
+	}{
+		{name: "an error page", reply: page, want: "502 Bad Gateway"},
+		{
+			name: "an HTML page", reply: answer(http.StatusOK, "<html></html>"),
+			want: "unreadable: the answer cannot be decoded",
+		},
+		{
+			name: "the wrong shape", reply: answer(http.StatusOK, `{"items":"<html>"}`),
+			want: "unreadable: the answer cannot be decoded",
+		},
+	}
+	for _, tt := range discovery {
+		t.Run(tt.name+" for discovery", func(t *testing.T) {
+			isolate(t)
+			serveCustom(t, customShop(), map[string]http.HandlerFunc{"/apis": tt.reply})
+
+			code, _, stderr := call("", append([]string{"analyze", "--cluster", "-A"}, refsArgs(t)...)...)
+
+			require.Equal(t, 0, code, stderr)
+			assert.Equal(t, "warning: discovery: "+tt.want+", so --cluster read only the built-in kinds\n"+
+				customUnread+"warning: no links found among 2 resources\n", stderr)
+		})
+	}
 }

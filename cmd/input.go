@@ -262,11 +262,15 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 
 // skipNotice says why what was not read.
 func skipNotice(what string, s cluster.Skipped) string {
-	notice := what + ": " + s.Reason
-	if s.Err != nil {
-		notice += ": " + s.Err.Error()
+	if s.Err == nil {
+		return what + ": " + s.Reason
 	}
-	return notice
+	message := s.Err.Error()
+	// An answer without a Status is reported by its code, which is the reason.
+	if message == s.Reason || strings.HasPrefix(message, s.Reason+" ") {
+		return what + ": " + message
+	}
+	return what + ": " + s.Reason + ": " + message
 }
 
 // input is what was read, and how to draw it.

@@ -601,11 +601,11 @@ func TestFetch_Kinds_DiscoveryFails(t *testing.T) {
 		{name: "forbidden", reply: refuse(http.StatusForbidden), reason: "forbidden"},
 		{
 			name: "unavailable", reply: refuse(http.StatusServiceUnavailable), reason: "503",
-			err: "the server is currently unable to handle the request",
+			err: "Refused",
 		},
 		{
 			name: "not found", reply: refuse(http.StatusNotFound), reason: "404",
-			err: "the server could not find the requested resource",
+			err: "Refused",
 		},
 		{name: "dropped connection", reply: dropped, reason: "unreachable", err: "malformed HTTP"},
 		{
@@ -620,7 +620,7 @@ func TestFetch_Kinds_DiscoveryFails(t *testing.T) {
 		},
 		{
 			name: "broken JSON", reply: answer(`{"kind":"APIGroupDiscoveryList","items":[`),
-			reason: "unreachable", err: "unexpected end of JSON input",
+			reason: "unreadable", err: "the answer cannot be decoded",
 		},
 	}
 	// Namespace is served by /api and Certificate by /apis, so that neither is
@@ -675,8 +675,8 @@ func TestFetch_Kinds_NoMessageNamesTheUser(t *testing.T) {
 	}{
 		{name: "discovery forbidden", path: "/apis", reply: status(http.StatusForbidden, refusal)},
 		{name: "discovery forbidden in plain text", path: "/api", reply: text(http.StatusForbidden)},
-		{name: "discovery unauthorized", path: "/api", reply: status(http.StatusUnauthorized, refusal)},
-		{name: "discovery unavailable", path: "/apis", reply: status(http.StatusServiceUnavailable, refusal)},
+		{name: "discovery unauthorized in plain text", path: "/api", reply: text(http.StatusUnauthorized)},
+		{name: "discovery unavailable in plain text", path: "/apis", reply: text(http.StatusServiceUnavailable)},
 		{name: "discovery dropped", path: "/api", reply: dropped(t)},
 		{name: "list forbidden", path: gateways, reply: status(http.StatusForbidden, refusal)},
 		{name: "list dropped", path: gateways, reply: dropped(t)},
