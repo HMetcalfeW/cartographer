@@ -14,14 +14,18 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
-const documentEnd = "..."
+const (
+	documentEnd = "..."
+	// jsonSpace is what may stand between two JSON values.
+	jsonSpace = " \t\r\n"
+)
 
 // checkLostObjects reports the first document that holds more than the decoder
 // reads from it. The decoder keeps only the first YAML document of each piece,
 // and the last of any repeated key, so a missing `---` drops an object silently.
-// It expects input that the decoder has read to the end without an error.
-func checkLostObjects(data []byte) error {
-	rest, jsonDocs := yamlPart(data)
+// It takes what yamlPart says of input that the decoder has read to the end
+// without an error.
+func checkLostObjects(rest []byte, jsonDocs int) error {
 	reader := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(rest)))
 	for n := jsonDocs + 1; ; n++ {
 		piece, err := reader.Read()
@@ -34,23 +38,23 @@ func checkLostObjects(data []byte) error {
 	}
 }
 
-// yamlPart returns the input that the decoder reads as YAML, and the number of
-// documents it reads as JSON before that. It must mirror YAMLOrJSONDecoder:
+// yamlPart returns the input that the decoder reads as YAML, and the offsets of
+// the documents it reads as JSON before that. It must mirror YAMLOrJSONDecoder:
 // when the first bufferBytes start with `{`, the input is read as a stream of
 // JSON values, and whatever follows the last of them is read as YAML.
-func yamlPart(data []byte) (rest []byte, jsonDocs int) {
+func yamlPart(data []byte) (rest []byte, starts []int) {
 	if !yaml.IsJSONBuffer(data[:min(len(data), bufferBytes)]) {
-		return data, 0
+		return data, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	var offset int64
 	for {
 		var value any
 		if decoder.Decode(&value) != nil {
-			return skipSpaceToNewline(data[offset:]), jsonDocs
+			return skipSpaceToNewline(data[offset:]), starts
 		}
+		starts = append(starts, len(data)-len(bytes.TrimLeft(data[offset:], jsonSpace)))
 		offset = decoder.InputOffset()
-		jsonDocs++
 	}
 }
 

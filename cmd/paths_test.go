@@ -42,7 +42,7 @@ spec: {selector: {app: web}}
 `
 	pathsComment       = "# nothing here\n"
 	pathsKustomization = "resources: [app.yaml]\n"
-	noObjectsAnywhere  = "Error: no Kubernetes objects in any PATH\n"
+	noObjectsAnywhere  = "Error: no Kubernetes objects in any input\n"
 )
 
 // pathsDir holds the files that the cases name, and base/ with pathsBaseYAML.
@@ -244,9 +244,9 @@ func TestPaths_Usage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "stdin twice to analyze", args: []string{"analyze", "-", "-"}, want: "only one PATH can be stdin"},
-		{name: "stdin twice to check", args: []string{"check", "-", absent, "-"}, want: "only one PATH can be stdin"},
-		{name: "stdin twice to why", args: []string{"why", "x", "-f", "-", "-f", "-"}, want: "only one PATH can be stdin"},
+		{name: "stdin twice to analyze", args: []string{"analyze", "-", "-"}, want: "only one input can be stdin"},
+		{name: "stdin twice to check", args: []string{"check", "-", absent, "-"}, want: "only one input can be stdin"},
+		{name: "stdin twice to why", args: []string{"why", "x", "-f", "-", "-f", "-"}, want: "only one input can be stdin"},
 		{name: "cluster with two paths", args: []string{"check", "--cluster", absent, absent}, want: "--cluster and PATH are mutually exclusive"},
 		{name: "cluster with two files", args: []string{"why", "x", "--cluster", "-f", "a", "-f", "b"}, want: "--cluster and --file are mutually exclusive"},
 		{name: "an empty second path", args: []string{"check", absent, ""}, want: "PATH is empty"},

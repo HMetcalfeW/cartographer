@@ -165,7 +165,7 @@ nameReference:
 		t.Run(tt.name, func(t *testing.T) {
 			rules, err := LoadRules(strings.NewReader(refs))
 			require.NoError(t, err)
-			objs, err := parser.ParseYAML([]byte(tt.manifest))
+			objs, _, err := parser.ParseYAML([]byte(tt.manifest))
 			require.NoError(t, err)
 
 			g := Build(objs, Options{Rules: rules, ClusterScoped: tt.kinds})

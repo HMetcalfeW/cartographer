@@ -89,7 +89,7 @@ func TestParseYAML_LostObject(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			objs, err := parser.ParseYAML([]byte(tt.input))
+			objs, _, err := parser.ParseYAML([]byte(tt.input))
 			require.Error(t, err)
 			assert.Nil(t, objs)
 			assert.ErrorContains(t, err, tt.doc)
@@ -162,7 +162,7 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			objs, err := parser.ParseYAML([]byte(tt.input))
+			objs, _, err := parser.ParseYAML([]byte(tt.input))
 			require.NoError(t, err)
 
 			var got []string
@@ -204,7 +204,7 @@ func TestParseYAML_LostObjectCheckKeepsDecoderErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := parser.ParseYAML([]byte(tt.input))
+			_, _, err := parser.ParseYAML([]byte(tt.input))
 			require.ErrorContains(t, err, tt.wantErr)
 			assert.NotContains(t, err.Error(), lostMessage)
 		})

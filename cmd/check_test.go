@@ -243,7 +243,7 @@ func TestCheckCommand_InputErrors(t *testing.T) {
 		{name: "empty stdin", stdin: " \n", want: "stdin was empty"},
 		{name: "not YAML", stdin: "a: [", want: "failed to parse YAML content"},
 		{name: "no objects", stdin: "---\n", want: "no Kubernetes objects in stdin"},
-		{name: "stdin twice", args: []string{"-", "-"}, want: "only one PATH can be stdin\nRun 'cartographer check --help' for usage."},
+		{name: "stdin twice", args: []string{"-", "-"}, want: "only one input can be stdin\nRun 'cartographer check --help' for usage."},
 		{name: "empty PATH", args: []string{""}, want: "PATH is empty"},
 		{name: "unreadable config", args: []string{"--config", absent, absent}, want: "config file"},
 	}
