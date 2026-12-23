@@ -18,7 +18,8 @@ var (
 
 // GitHub is Text with each finding written as a GitHub workflow command, which
 // marks the line of its location in a pull request. A manifest cannot add a
-// command to it.
+// command to it. Each message ends with the location too: GitHub makes only 10
+// marks for errors and 10 for warnings in a step, and logs only the message.
 func (r Report) GitHub() string {
 	var b strings.Builder
 	for _, f := range r.Findings {
@@ -28,13 +29,13 @@ func (r Report) GitHub() string {
 		}
 
 		at, mark, message := r.location(f.From), "", f.message()
+		if text := at.String(); text != "" {
+			message += "; " + text
+		}
 		if at.File != "" {
 			// GitHub matches it with the path in the repository.
 			file := filepath.ToSlash(filepath.Clean(at.File))
 			mark = fmt.Sprintf("file=%s,line=%d,", propertyEscapes.Replace(dependency.PrintableText(file)), at.Line)
-		}
-		if at.Template != "" {
-			message += " (from " + dependency.PrintableText(at.Template) + ")"
 		}
 		fmt.Fprintf(&b, "::%s %stitle=cartographer::%s\n", command, mark, messageEscapes.Replace(message))
 	}

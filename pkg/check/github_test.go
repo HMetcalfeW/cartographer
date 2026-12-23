@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
@@ -21,28 +22,30 @@ func TestReport_GitHub(t *testing.T) {
 		{
 			name:   "file",
 			source: &parser.Source{File: "k8s/shop.yaml", Line: 61},
-			want:   "::error file=k8s/shop.yaml,line=61,title=cartographer::" + backupCommand,
+			want:   "::error file=k8s/shop.yaml,line=61,title=cartographer::" + backupCommand + "; at k8s/shop.yaml:61",
 		},
 		{
-			name:   "path is cleaned",
+			// The message has the path as given, as the text format does.
+			name:   "only the path of the mark is cleaned",
 			source: &parser.Source{File: "./k8s//base/../shop.yaml", Line: 61},
-			want:   "::error file=k8s/shop.yaml,line=61,title=cartographer::" + backupCommand,
+			want: "::error file=k8s/shop.yaml,line=61,title=cartographer::" + backupCommand +
+				"; at ./k8s//base/../shop.yaml:61",
 		},
 		{
 			name:   "file and template",
 			source: &parser.Source{File: "shop.yaml", Line: 3, Template: "shop/templates/backup.yaml"},
 			want: "::error file=shop.yaml,line=3,title=cartographer::" + backupCommand +
-				" (from shop/templates/backup.yaml)",
+				"; at shop.yaml:3 (shop/templates/backup.yaml)",
 		},
 		{
 			name:   "stdin",
 			source: &parser.Source{Line: 218},
-			want:   "::error title=cartographer::" + backupCommand,
+			want:   "::error title=cartographer::" + backupCommand + "; at stdin:218",
 		},
 		{
 			name:   "stdin and template",
 			source: &parser.Source{Line: 218, Template: "a.yaml"},
-			want:   "::error title=cartographer::" + backupCommand + " (from a.yaml)",
+			want:   "::error title=cartographer::" + backupCommand + "; at stdin:218 (a.yaml)",
 		},
 		{
 			name:   "line not found",
@@ -53,13 +56,14 @@ func TestReport_GitHub(t *testing.T) {
 		{
 			name:   "file that would end a property",
 			source: &parser.Source{File: "a,line=1:b%2C.yaml", Line: 2},
-			want:   "::error file=a%2Cline=1%3Ab%252C.yaml,line=2,title=cartographer::" + backupCommand,
+			want: "::error file=a%2Cline=1%3Ab%252C.yaml,line=2,title=cartographer::" + backupCommand +
+				"; at a,line=1:b%252C.yaml:2",
 		},
 		{
 			// Only "%" is decoded in a message.
 			name:   "template with what a property escapes",
 			source: &parser.Source{Line: 2, Template: "a,b:c%0A.yaml"},
-			want:   "::error title=cartographer::" + backupCommand + " (from a,b:c%250A.yaml)",
+			want:   "::error title=cartographer::" + backupCommand + "; at stdin:2 (a,b:c%250A.yaml)",
 		},
 	}
 	for _, tt := range tests {
@@ -85,10 +89,29 @@ func TestReport_GitHub_Levels(t *testing.T) {
 	assert.Equal(t, `::error title=cartographer::a -> b (r): not in input
 ::error title=cartographer::shop/Pod/api -> shop/Secret/cfg (env): key "K" not in input
 ::error title=cartographer::shop/Ingress/in -> shop/Service/web (ingressBackend): port 8080 not in input
-::warning file=c.yaml,line=7,title=cartographer::c -> nginx:latest: image has no fixed tag or digest
+::warning file=c.yaml,line=7,title=cartographer::c -> nginx:latest: image has no fixed tag or digest; at c.yaml:7
 ::warning title=cartographer::d -> app=x: selects no pods in the input
 3 broken references; 1 unpinned image; 1 empty selector; 1 baseline entry no longer applies
 `, report.GitHub())
+}
+
+// A log that has lost the marks says what the text format says of each place.
+func TestReport_GitHub_SaysWhereAsTextDoes(t *testing.T) {
+	const hostile = "a%0A::error ::b\r\n\x1b[2K\u202e.yaml"
+	for _, source := range []parser.Source{
+		{File: "./k8s/shop.yaml", Line: 61},
+		{Line: 3, Template: "shop/templates/backup.yaml"},
+		{File: hostile, Line: 4, Template: hostile},
+	} {
+		report := backup(&source)
+
+		text := strings.Split(report.Text(), "\n")[1]
+		command, _, _ := strings.Cut(report.GitHub(), "\n")
+
+		at, found := strings.CutPrefix(text, "  ")
+		require.True(t, found, text)
+		assert.True(t, strings.HasSuffix(command, "; "+strings.ReplaceAll(at, "%", "%25")), command)
+	}
 }
 
 func TestReport_GitHub_NothingFound(t *testing.T) {
@@ -120,9 +143,10 @@ func TestReport_GitHub_Hostile(t *testing.T) {
 
 	out := report.GitHub()
 
+	const at = "; at f" + shown + ":1 (t" + shown + ")\n"
 	assert.Equal(t, "::error file=f"+marked+",line=1,title=cartographer::a"+shown+" -> b"+shown+" (r"+shown+
-		`): key "k`+shown+`" not in input (from t`+shown+")\n"+
+		`): key "k`+shown+`" not in input`+at+
 		"::error file=f"+marked+",line=1,title=cartographer::a"+shown+" -> b (r): port p"+shown+
-		" not in input (from t"+shown+")\n2 broken references\n", out)
+		" not in input"+at+"2 broken references\n", out)
 	assert.Len(t, strings.Split(strings.TrimSuffix(out, "\n"), "\n"), 3)
 }

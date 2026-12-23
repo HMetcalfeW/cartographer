@@ -48,8 +48,9 @@ metadata: {name: other, namespace: shop}
 )
 
 // whereCases are the ways to give input, each in a folder that holds
-// k8s/shop.yaml and web.yaml. at is what the text says of the Deployment, mark
-// what its GitHub command says of the file, and file what JSON says.
+// k8s/shop.yaml and web.yaml. at is what the text and the GitHub message say of
+// the Deployment, mark what the GitHub command says of the file, and file what
+// JSON says.
 var whereCases = []struct {
 	name  string
 	stdin string
@@ -128,10 +129,11 @@ func TestCheckCommand_Where_GitHub(t *testing.T) {
 	for _, tt := range whereCases {
 		t.Run(tt.name, func(t *testing.T) {
 			chdirWhere(t)
-			want := "::error " + tt.mark + "title=cartographer::" + whereCreds + " (from " + whereTemplate + ")\n"
+			want := "::error " + tt.mark + "title=cartographer::" + whereCreds +
+				"; at " + tt.at + " (" + whereTemplate + ")\n"
 			summary := whereSummary
 			if tt.web {
-				want += "::error file=web.yaml,line=1,title=cartographer::" + whereService + "\n"
+				want += "::error file=web.yaml,line=1,title=cartographer::" + whereService + "; at web.yaml:1\n"
 				summary = twoSummary
 			}
 
@@ -154,7 +156,7 @@ func TestCheckCommand_Where_GitHubOut(t *testing.T) {
 	data, err := os.ReadFile("marks")
 	require.NoError(t, err)
 	assert.Equal(t, "::error file=k8s/shop.yaml,line=4,title=cartographer::"+whereCreds+
-		" (from "+whereTemplate+")\n"+whereSummary, string(data))
+		"; at k8s/shop.yaml:4 ("+whereTemplate+")\n"+whereSummary, string(data))
 }
 
 // The objects of the graph must be those that the parser gave a source to,
@@ -235,7 +237,7 @@ func TestCheckCommand_Where_Cluster(t *testing.T) {
 
 			assert.Equal(t, exitFound, code, stderr)
 			assert.Contains(t, stdout, "default/Secret/creds")
-			for _, location := range []string{"  at ", `"file"`, `"line"`, `"template"`, "file=", "line=", "(from "} {
+			for _, location := range []string{"  at ", `"file"`, `"line"`, `"template"`, "file=", "line=", "; at "} {
 				assert.NotContains(t, stdout, location)
 			}
 			if format == formatGitHub {
@@ -243,6 +245,19 @@ func TestCheckCommand_Where_Cluster(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A file name is the user's own text, and ends the message of its mark.
+func TestCheckCommand_Where_GitHubHostile(t *testing.T) {
+	const name = "a%0A::b,c\n::error d.yaml"
+	t.Chdir(t.TempDir())
+	writeFile(t, name, strings.Replace(whereShop, whereTemplate, "t%::set-output name=x::y\u202e", 1))
+
+	code, stdout, stderr := run(t, "", "check", name, "-o", "github")
+
+	assert.Equal(t, exitFound, code, stderr)
+	assert.Equal(t, `::error file=a%250A%3A%3Ab%2Cc\n%3A%3Aerror d.yaml,line=4,title=cartographer::`+whereCreds+
+		`; at a%250A::b,c\n::error d.yaml:4 (t%25::set-output name=x::y\u202e)`+"\n"+whereSummary, stdout)
 }
 
 // A baseline that says where a finding was matches it after a move.
