@@ -77,7 +77,7 @@ func TestDiffCommand_HashedPair(t *testing.T) {
 			{"id":"shop/Deployment/api","neededBy":[]},
 			{"id":"shop/Secret/db-creds-g9ff4ff886","was":"shop/Secret/db-creds-8tkmmtbg66",
 				"neededBy":[{"from":"shop/Deployment/api","reason":"envFrom","changed":true}]}]},
-			"links":{"added":[],"removed":[]}}`, out)
+			"links":{"added":[],"removed":[]},"broken":[],"fixed":[]}`, out)
 		assertNoValues(t, out)
 	})
 
@@ -107,8 +107,8 @@ func TestDiffCommand_HashedPair(t *testing.T) {
 	})
 }
 
-// web still names the old hash, which a rename line would hide, so what is
-// printed is what was printed before there were pairs.
+// web still names the old hash, which a rename line would hide, so both names
+// are listed, and the reference of web as broken.
 func TestDiffCommand_HashedOldNameStillUsed(t *testing.T) {
 	manifest := func(configMap, api, web string) string {
 		deployment := func(name, mounted string) string {
@@ -128,7 +128,9 @@ func TestDiffCommand_HashedOldNameStillUsed(t *testing.T) {
 			"~ resource shop/Deployment/api\n" +
 			"+ link shop/Deployment/api -> shop/ConfigMap/cfg-db69mc56tf (volume)\n" +
 			"- link shop/Deployment/api -> shop/ConfigMap/cfg-4d7m6k5b42 (volume)\n" +
-			"3 resources and 2 links changed\n",
+			"! broken reference shop/Deployment/web -> shop/ConfigMap/cfg-4d7m6k5b42 (volume): not in input\n" +
+			"    at " + after + ":10\n" +
+			"3 resources and 2 links changed; 1 reference broken\n",
 		"json": `{
   "schemaVersion": 1,
   "resources": {
@@ -160,10 +162,22 @@ func TestDiffCommand_HashedOldNameStillUsed(t *testing.T) {
         "reason": "volume"
       }
     ]
-  }
+  },
+  "broken": [
+    {
+      "from": "shop/Deployment/web",
+      "to": "shop/ConfigMap/cfg-4d7m6k5b42",
+      "reason": "volume",
+      "file": "` + after + `",
+      "line": 10
+    }
+  ],
+  "fixed": []
 }
 `,
 		"markdown": "<!-- cartographer-diff -->\n" +
+			"### Broken by this change\n\n| Reference | Problem |\n| --- | --- |\n" +
+			"| `shop/Deployment/web -> shop/ConfigMap/cfg-4d7m6k5b42 (volume)` | `not in input` |\n\n" +
 			"### Resources: 1 added, 1 removed, 1 changed · Links: 1 added, 1 removed\n\n" +
 			"| Change | Resource | Depends on | Reason |\n| --- | --- | --- | --- |\n" +
 			"| + resource | `shop/ConfigMap/cfg-db69mc56tf` |  |  |\n" +
@@ -187,7 +201,8 @@ func TestDiffCommand_HashedOldNameStillUsed(t *testing.T) {
 }
 
 // Only the user writes a namespace, so the old name it keeps is linked in shop
-// while the ConfigMap that had it is in default.
+// while the ConfigMap that had it is in default. NEW has neither, so the
+// reference is broken.
 func TestDiffCommand_HashedOldNameInAnotherNamespace(t *testing.T) {
 	manifest := func(configMap string) string {
 		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + configMap + "}\n" +
@@ -202,7 +217,9 @@ func TestDiffCommand_HashedOldNameInAnotherNamespace(t *testing.T) {
 			"- resource default/ConfigMap/cfg-4d7m6k5b42\n" +
 			"+ link shop/Deployment/api -> shop/ConfigMap/cfg-4d7m6k5b42 (volume)\n" +
 			"- link shop/Deployment/api -> default/ConfigMap/cfg-4d7m6k5b42 (volume)\n" +
-			"2 resources and 2 links changed\n",
+			"! broken reference shop/Deployment/api -> shop/ConfigMap/cfg-4d7m6k5b42 (volume): not in input\n" +
+			"    at " + after + ":5\n" +
+			"2 resources and 2 links changed; 1 reference broken\n",
 		"json": `{
   "schemaVersion": 1,
   "resources": {
@@ -229,10 +246,22 @@ func TestDiffCommand_HashedOldNameInAnotherNamespace(t *testing.T) {
         "reason": "volume"
       }
     ]
-  }
+  },
+  "broken": [
+    {
+      "from": "shop/Deployment/api",
+      "to": "shop/ConfigMap/cfg-4d7m6k5b42",
+      "reason": "volume",
+      "file": "` + after + `",
+      "line": 5
+    }
+  ],
+  "fixed": []
 }
 `,
 		"markdown": "<!-- cartographer-diff -->\n" +
+			"### Broken by this change\n\n| Reference | Problem |\n| --- | --- |\n" +
+			"| `shop/Deployment/api -> shop/ConfigMap/cfg-4d7m6k5b42 (volume)` | `not in input` |\n\n" +
 			"### Resources: 1 added, 1 removed, 0 changed · Links: 1 added, 1 removed\n\n" +
 			"| Change | Resource | Depends on | Reason |\n| --- | --- | --- | --- |\n" +
 			"| + resource | `default/ConfigMap/cfg-db69mc56tf` |  |  |\n" +
@@ -282,7 +311,9 @@ func TestDiffCommand_HashedWithoutPair(t *testing.T) {
   "links": {
     "added": [],
     "removed": []
-  }
+  },
+  "broken": [],
+  "fixed": []
 }
 `,
 		"markdown": "<!-- cartographer-diff -->\n" +

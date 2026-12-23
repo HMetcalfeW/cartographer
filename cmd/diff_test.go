@@ -51,7 +51,7 @@ metadata: {name: api-flags, namespace: shop}
 		"- link shop/Deployment/api -> shop/Secret/api-legacy (envFrom)\n" +
 		"3 resources and 2 links changed\n"
 	noChangesJSON = `{"schemaVersion":1,"resources":{"added":[],"removed":[],"changed":[]},` +
-		`"links":{"added":[],"removed":[]}}`
+		`"links":{"added":[],"removed":[]},"broken":[],"fixed":[]}`
 	noChanges = "<!-- cartographer-diff -->\nNo dependency changes.\n"
 
 	// unwritten names no namespace, and written names shop.
@@ -102,7 +102,8 @@ func TestDiffCommand_Formats(t *testing.T) {
 				"changed":[{"id":"shop/Deployment/api","neededBy":[]}]},
 			"links":{
 				"added":[{"from":"shop/Deployment/api","to":"shop/ConfigMap/api-flags","reason":"envFrom"}],
-				"removed":[{"from":"shop/Deployment/api","to":"shop/Secret/api-legacy","reason":"envFrom"}]}}`, out)
+				"removed":[{"from":"shop/Deployment/api","to":"shop/Secret/api-legacy","reason":"envFrom"}]},
+			"broken":[],"fixed":[]}`, out)
 		assert.True(t, strings.HasSuffix(out, "}\n"), "no line break at the end")
 	})
 
@@ -394,7 +395,7 @@ func TestDiffCommand_Changed_JSON(t *testing.T) {
 		"resources":{"added":[],"removed":[],"changed":[
 			{"id":"shop/ConfigMap/api-config",
 			 "neededBy":[{"from":"shop/Deployment/api","reason":"envFrom","changed":false}]}]},
-		"links":{"added":[],"removed":[]}}`, out)
+		"links":{"added":[],"removed":[]},"broken":[],"fixed":[]}`, out)
 }
 
 func TestDiffCommand_Changed_Markdown(t *testing.T) {
