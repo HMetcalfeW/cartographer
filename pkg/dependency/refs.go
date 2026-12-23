@@ -194,9 +194,9 @@ type pathRules struct {
 	rules []rule // in file order
 }
 
-// addFileReferences links src to everything that the rules of refs files find in
-// obj. A name means what the first rule for its path that agrees with what is
-// written next to it says.
+// addFileReferences links src to everything that the rules of refs files and the
+// known rules find in obj. A name means what the first rule for its path that
+// agrees with what is written next to it says.
 func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) {
 	for _, group := range b.rulesByPath(obj.GroupVersionKind().GroupKind()) {
 		walkNames(obj.Object, group.path, func(holder map[string]any, name string) {
@@ -218,14 +218,15 @@ func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) 
 
 // rulesByPath groups the rules for gk by their path. "X" and "X/name" are one
 // path, because both reach the name in X, and then "X" is the one to walk: it
-// finds a string there as well as a mapping.
+// finds a string there as well as a mapping. The rules of refs files come before
+// the known ones, so that a file can correct one of those.
 func (b *builder) rulesByPath(gk schema.GroupKind) []pathRules {
 	if groups, ok := b.grouped[gk]; ok {
 		return groups
 	}
 	var groups []pathRules
 	index := make(map[string]int)
-	for _, r := range b.rules {
+	for _, r := range slices.Concat(b.rules, knownRules()) {
 		if !r.appliesTo(gk) {
 			continue
 		}

@@ -50,15 +50,15 @@ nameReference:
 
 	noDiscovery = `{"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","items":[]}`
 
-	webCertificate = `{"apiVersion":"cert-manager.io/v1","kind":"Certificate",` +
+	webCertificate = `{"apiVersion":"pki.example.com/v1","kind":"Certificate",` +
 		`"metadata":{"name":"web","namespace":"shop"},"spec":{"issuerRef":{"name":"internal"}}}`
-	apiCertificate = `{"apiVersion":"cert-manager.io/v1","kind":"Certificate",` +
+	apiCertificate = `{"apiVersion":"pki.example.com/v1","kind":"Certificate",` +
 		`"metadata":{"name":"api","namespace":"shop"},` +
 		`"spec":{"issuerRef":{"name":"public","kind":"ClusterIssuer"}}}`
-	internalIssuer = `{"apiVersion":"cert-manager.io/v1","kind":"Issuer",` +
+	internalIssuer = `{"apiVersion":"pki.example.com/v1","kind":"Issuer",` +
 		`"metadata":{"name":"internal","namespace":"shop"}}`
-	publicIssuer   = `{"apiVersion":"cert-manager.io/v1","kind":"ClusterIssuer","metadata":{"name":"public"}}`
-	otherIssuer    = `{"apiVersion":"cert-manager.io/v1","kind":"ClusterIssuer","metadata":{"name":"other"}}`
+	publicIssuer   = `{"apiVersion":"pki.example.com/v1","kind":"ClusterIssuer","metadata":{"name":"public"}}`
+	otherIssuer    = `{"apiVersion":"pki.example.com/v1","kind":"ClusterIssuer","metadata":{"name":"other"}}`
 	checkoutSecret = `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"checkout-env","namespace":"shop"}}`
 	checkoutSvc    = `{"apiVersion":"v1","kind":"Service","metadata":{"name":"checkout","namespace":"shop"},` +
 		`"spec":{"selector":{"app":"checkout"}}}`
@@ -69,11 +69,11 @@ nameReference:
 		`{"name":"app","envFrom":[{"secretRef":{"name":"checkout-env"}}]}]}}}}`
 
 	discoveryNotice = "warning: discovery: forbidden, so --cluster read only the built-in kinds\n"
-	customUnread    = "warning: --cluster did not read Certificate.cert-manager.io, Rollout, " +
+	customUnread    = "warning: --cluster did not read Certificate.pki.example.com, Rollout, " +
 		"so the --refs rules for these kinds do nothing\n"
 )
 
-// customShop are what a cluster with cert-manager and Argo Rollouts holds, by
+// customShop are what a cluster with a PKI operator and Argo Rollouts holds, by
 // resource.
 func customShop() map[string]string {
 	return map[string]string{
@@ -87,11 +87,14 @@ func customShop() map[string]string {
 }
 
 // groupList answers /apis as a server with Argo Rollouts and these resources of
-// cert-manager does.
-func groupList(certManager ...string) http.HandlerFunc {
+// a PKI operator does.
+func groupList(pki ...string) http.HandlerFunc { return groupListOf("pki.example.com", pki...) }
+
+// groupListOf is groupList for an operator of another group.
+func groupListOf(group string, resources ...string) http.HandlerFunc {
 	return answer(http.StatusOK, `{"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","items":[`+
-		`{"metadata":{"name":"cert-manager.io"},"versions":[{"version":"v1","resources":[`+
-		strings.Join(certManager, ",")+`]}]},`+
+		`{"metadata":{"name":"`+group+`"},"versions":[{"version":"v1","resources":[`+
+		strings.Join(resources, ",")+`]}]},`+
 		`{"metadata":{"name":"argoproj.io"},"versions":[{"version":"v1alpha1","resources":[`+
 		`{"resource":"rollouts","responseKind":{"kind":"Rollout"},"scope":"Namespaced","verbs":["get","list"]}]}]}]}`)
 }
@@ -142,7 +145,8 @@ func serveCustom(t *testing.T, items map[string]string, replies map[string]http.
 	}
 }
 
-// refsArgs are the flags that give the rules of cert-manager and Argo Rollouts.
+// refsArgs are the flags that give the rules of the PKI operator and Argo
+// Rollouts.
 func refsArgs(t *testing.T) []string {
 	t.Helper()
 	return []string{"--refs", writeRefs(t, refsConfig), "--refs", writeRefs(t, argoRefs)}
@@ -228,8 +232,8 @@ func TestAnalyzeCommand_ClusterRefs_EveryFormat(t *testing.T) {
 			case graphTree:
 				assert.True(t, strings.HasPrefix(stdout, "x "), stdout)
 				for _, want := range []string{
-					`cert-manager\.io/web\n.*Issuer\.cert-manager\.io/internal +issuerRef`,
-					`cert-manager\.io/api\n.*ClusterIssuer\.cert-manager\.io/public +issuerRef`,
+					`pki\.example\.com/web\n.*Issuer\.pki\.example\.com/internal +issuerRef`,
+					`pki\.example\.com/api\n.*ClusterIssuer\.pki\.example\.com/public +issuerRef`,
 					`Secret/checkout-env +envFrom\n`,
 					`Service/checkout.* +stableService\n`,
 					`argoproj\.io/checkout.* +selector\n`,
@@ -240,17 +244,17 @@ func TestAnalyzeCommand_ClusterRefs_EveryFormat(t *testing.T) {
 			case graphJSON:
 				declared, links := decodeGraph(t, []byte(stdout))
 				assert.Equal(t, map[string]bool{
-					"shop/Certificate.cert-manager.io/web": true,
-					"shop/Certificate.cert-manager.io/api": true,
-					"shop/Issuer.cert-manager.io/internal": true,
-					"ClusterIssuer.cert-manager.io/public": true,
+					"shop/Certificate.pki.example.com/web": true,
+					"shop/Certificate.pki.example.com/api": true,
+					"shop/Issuer.pki.example.com/internal": true,
+					"ClusterIssuer.pki.example.com/public": true,
 					"shop/Rollout.argoproj.io/checkout":    true,
 					"shop/Secret/checkout-env":             true,
 					"shop/Service/checkout":                true,
 				}, declared)
 				assert.ElementsMatch(t, []string{
-					"shop/Certificate.cert-manager.io/web -issuerRef-> shop/Issuer.cert-manager.io/internal",
-					"shop/Certificate.cert-manager.io/api -issuerRef-> ClusterIssuer.cert-manager.io/public",
+					"shop/Certificate.pki.example.com/web -issuerRef-> shop/Issuer.pki.example.com/internal",
+					"shop/Certificate.pki.example.com/api -issuerRef-> ClusterIssuer.pki.example.com/public",
 					"shop/Rollout.argoproj.io/checkout -envFrom-> shop/Secret/checkout-env",
 					"shop/Rollout.argoproj.io/checkout -stableService-> shop/Service/checkout",
 					"shop/Service/checkout -selector-> shop/Rollout.argoproj.io/checkout",
@@ -275,14 +279,14 @@ func TestAnalyzeCommand_ClusterRefs_OneNamespace(t *testing.T) {
 	assert.Empty(t, stderr)
 	declared, links := decodeGraph(t, []byte(stdout))
 	assert.Contains(t, links,
-		"shop/Certificate.cert-manager.io/api -issuerRef-> ClusterIssuer.cert-manager.io/public")
-	assert.Equal(t, false, declared["ClusterIssuer.cert-manager.io/public"])
-	assert.Contains(t, declared, "ClusterIssuer.cert-manager.io/public")
-	assert.True(t, declared["shop/Issuer.cert-manager.io/internal"])
+		"shop/Certificate.pki.example.com/api -issuerRef-> ClusterIssuer.pki.example.com/public")
+	assert.Equal(t, false, declared["ClusterIssuer.pki.example.com/public"])
+	assert.Contains(t, declared, "ClusterIssuer.pki.example.com/public")
+	assert.True(t, declared["shop/Issuer.pki.example.com/internal"])
 	paths := asked()
 	assert.Contains(t, paths, "/api")
 	assert.Contains(t, paths, "/apis")
-	assert.Contains(t, paths, "/apis/cert-manager.io/v1/namespaces/shop/certificates")
+	assert.Contains(t, paths, "/apis/pki.example.com/v1/namespaces/shop/certificates")
 	assert.NotContains(t, strings.Join(paths, "\n"), "clusterissuers")
 }
 
@@ -317,7 +321,7 @@ nameReference:
 				require.Contains(t, paths, "/api/v1/secrets")
 				assert.NotContains(t, paths, "/api")
 				assert.NotContains(t, paths, "/apis")
-				assert.NotContains(t, strings.Join(paths, "\n"), "cert-manager.io")
+				assert.NotContains(t, strings.Join(paths, "\n"), "pki.example.com")
 				assert.NotContains(t, strings.Join(paths, "\n"), "argoproj.io")
 			})
 		}
@@ -352,10 +356,10 @@ func checkBothFormats(t *testing.T, args ...string) (code int, text string, deco
 
 func TestCheckCommand_ClusterRefs_Findings(t *testing.T) {
 	const (
-		web      = "shop/Certificate.cert-manager.io/web"
-		internal = "shop/Issuer.cert-manager.io/internal"
-		api      = "shop/Certificate.cert-manager.io/api"
-		public   = "ClusterIssuer.cert-manager.io/public"
+		web      = "shop/Certificate.pki.example.com/web"
+		internal = "shop/Issuer.pki.example.com/internal"
+		api      = "shop/Certificate.pki.example.com/api"
+		public   = "ClusterIssuer.pki.example.com/public"
 	)
 	without := func(resource, items string) map[string]string {
 		objects := customShop()
@@ -416,11 +420,11 @@ func TestCheckCommand_ClusterRefs_Findings(t *testing.T) {
 // What was not read is not reported as missing.
 func TestCheckCommand_ClusterRefs_Unread(t *testing.T) {
 	toIssuer := reportEntry{
-		From: "shop/Certificate.cert-manager.io/web", To: "shop/Issuer.cert-manager.io/internal",
+		From: "shop/Certificate.pki.example.com/web", To: "shop/Issuer.pki.example.com/internal",
 		Reason: "issuerRef", Why: "unread",
 	}
 	toClusterIssuer := reportEntry{
-		From: "shop/Certificate.cert-manager.io/api", To: "ClusterIssuer.cert-manager.io/public",
+		From: "shop/Certificate.pki.example.com/api", To: "ClusterIssuer.pki.example.com/public",
 		Reason: "issuerRef", Why: "unread",
 	}
 	noIssuers := customShop()
@@ -441,8 +445,8 @@ func TestCheckCommand_ClusterRefs_Unread(t *testing.T) {
 		},
 		{
 			name: "a target kind that may not be listed", objects: noIssuers, mode: []string{"-A"},
-			replies: map[string]http.HandlerFunc{"/apis/cert-manager.io/v1/issuers": forbidden()},
-			stderr:  "warning: issuers.cert-manager.io: forbidden\n",
+			replies: map[string]http.HandlerFunc{"/apis/pki.example.com/v1/issuers": forbidden()},
+			stderr:  "warning: issuers.pki.example.com: forbidden\n",
 			skipped: toIssuer,
 		},
 		{
@@ -450,9 +454,9 @@ func TestCheckCommand_ClusterRefs_Unread(t *testing.T) {
 			replies: map[string]http.HandlerFunc{
 				"/apis": groupList(certificatesResource, clusterIssuersResource,
 					strings.Replace(issuersResource, `"issuers"`, `"issuerz"`, 1)),
-				"/apis/cert-manager.io/v1/issuerz": forbidden(),
+				"/apis/pki.example.com/v1/issuerz": forbidden(),
 			},
-			stderr:  "warning: issuerz.cert-manager.io: forbidden\n",
+			stderr:  "warning: issuerz.pki.example.com: forbidden\n",
 			skipped: toIssuer,
 		},
 		{
@@ -649,7 +653,7 @@ func TestWhyCommand_ClusterRefs_NamesTheCertificate(t *testing.T) {
 			code, stdout, stderr := call("", append(args, refsArgs(t)...)...)
 
 			require.Equal(t, 0, code, stderr)
-			assert.Regexp(t, `└─ Certificate\.cert-manager\.io/`+certificate+` +issuerRef\n`, stdout)
+			assert.Regexp(t, `└─ Certificate\.pki\.example\.com/`+certificate+` +issuerRef\n`, stdout)
 
 			code, _, stderr = call("", args...)
 
@@ -674,7 +678,7 @@ func TestAnalyzeCommand_ClusterRefs_Notices(t *testing.T) {
 		{
 			name:    "the server lacks a source kind",
 			replies: map[string]http.HandlerFunc{"/apis": groupList(issuersResource, clusterIssuersResource)},
-			want: "warning: --cluster did not read Certificate.cert-manager.io, " +
+			want: "warning: --cluster did not read Certificate.pki.example.com, " +
 				"so the --refs rules for these kinds do nothing\n",
 		},
 		{
@@ -734,13 +738,13 @@ func TestAnalyzeCommand_ClusterRefs_ResourceNamesAreEscaped(t *testing.T) {
 	serveCustom(t, customShop(), map[string]http.HandlerFunc{
 		"/apis": groupList(certificatesResource, clusterIssuersResource,
 			strings.Replace(issuersResource, `"issuers"`, `"issuers\u001b[2J\nwarning: forged"`, 1)),
-		"/apis/cert-manager.io/v1/issuers\x1b[2J\nwarning: forged": forbidden(),
+		"/apis/pki.example.com/v1/issuers\x1b[2J\nwarning: forged": forbidden(),
 	})
 
 	code, _, stderr := call("", append([]string{"analyze", "--cluster", "-A"}, refsArgs(t)...)...)
 
 	require.Equal(t, 0, code, stderr)
-	assert.Equal(t, `warning: issuers\x1b[2J\nwarning: forged.cert-manager.io: forbidden`+"\n", stderr)
+	assert.Equal(t, `warning: issuers\x1b[2J\nwarning: forged.pki.example.com: forbidden`+"\n", stderr)
 }
 
 // A rule that is true of a custom workload has it read, and the pod template

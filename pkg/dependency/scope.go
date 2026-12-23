@@ -54,9 +54,14 @@ var (
 )
 
 // clusterScopedByCRD returns the kinds that a CustomResourceDefinition in one of
-// the lists says have no namespace.
+// the lists says have no namespace, and the two such kinds that known rules
+// refer to.
 func clusterScopedByCRD(lists ...[]*unstructured.Unstructured) map[schema.GroupKind]bool {
-	kinds := make(map[schema.GroupKind]bool)
+	// Their CRDs are seldom part of the input.
+	kinds := map[schema.GroupKind]bool{
+		{Group: "cert-manager.io", Kind: "ClusterIssuer"}:          true,
+		{Group: "external-secrets.io", Kind: "ClusterSecretStore"}: true,
+	}
 	for _, objs := range lists {
 		for _, obj := range objs {
 			if obj.GroupVersionKind().GroupKind() != crdKind || text(obj.Object, "spec", "scope") != "Cluster" {
