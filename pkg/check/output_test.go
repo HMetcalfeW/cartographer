@@ -1,6 +1,7 @@
 package check_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -8,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+	"github.com/HMetcalfeW/cartographer/pkg/parser"
 )
 
 const shop = `
@@ -405,4 +408,144 @@ WARN c -> d: image has no fixed tag or digest
 WARN e\x1b[2K -> f\nERROR: selects no pods in the input
 1 broken reference; 1 unpinned image; 1 empty selector
 `, report.Text())
+}
+
+const (
+	backupText = "ERROR shop/CronJob/backup -> shop/ConfigMap/backup-script (volume): not in input\n"
+	// backupJSON is a report of one finding and one skip of the same reference,
+	// with what each entry says of its location.
+	backupJSON = `{
+		"schemaVersion": 1,
+		"findings": [{"from": "shop/CronJob/backup", "to": "shop/ConfigMap/backup-script", "reason": "volume"%[1]s}],
+		"skipped": [{"from": "shop/CronJob/backup", "to": "shop/ConfigMap/backup-script", "reason": "volume",
+			"why": "optional"%[1]s}]
+	}`
+	backupSummary = "1 broken reference; 1 skipped (1 optional)\n"
+)
+
+// backup is a report of one broken reference, declared at source.
+func backup(source *parser.Source) check.Report {
+	finding := check.Finding{From: "shop/CronJob/backup", To: "shop/ConfigMap/backup-script", Reason: "volume"}
+	report := check.Report{
+		Findings: []check.Finding{finding},
+		Skipped:  []check.Skip{{Finding: finding, Why: "optional"}},
+	}
+	if source != nil {
+		report.Sources = map[string]parser.Source{finding.From: *source}
+	}
+	return report
+}
+
+func TestReport_Where(t *testing.T) {
+	tests := []struct {
+		name   string
+		source *parser.Source
+		at     string
+		json   string
+	}{
+		{
+			name:   "file",
+			source: &parser.Source{File: "k8s/shop.yaml", Line: 61},
+			at:     "  at k8s/shop.yaml:61\n",
+			json:   `, "file": "k8s/shop.yaml", "line": 61`,
+		},
+		{
+			name:   "file and template",
+			source: &parser.Source{File: "./k8s/shop.yaml", Line: 61, Template: "shop/templates/backup.yaml"},
+			at:     "  at ./k8s/shop.yaml:61 (shop/templates/backup.yaml)\n",
+			json:   `, "file": "./k8s/shop.yaml", "line": 61, "template": "shop/templates/backup.yaml"`,
+		},
+		{
+			name:   "stdin",
+			source: &parser.Source{Line: 218},
+			at:     "  at stdin:218\n",
+			json:   `, "line": 218`,
+		},
+		{
+			name:   "stdin and template",
+			source: &parser.Source{Line: 218, Template: "grafana/templates/deployment.yaml"},
+			at:     "  at stdin:218 (grafana/templates/deployment.yaml)\n",
+			json:   `, "line": 218, "template": "grafana/templates/deployment.yaml"`,
+		},
+		{name: "line not found", source: &parser.Source{File: "k8s/shop.yaml", Template: "t.yaml"}},
+		{name: "no source"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := backup(tt.source)
+
+			assert.Equal(t, backupText+tt.at+backupSummary, report.Text())
+			assert.JSONEq(t, fmt.Sprintf(backupJSON, tt.json), report.JSON())
+		})
+	}
+}
+
+// buildSources is build, and also says where the objects are declared in file.
+func buildSources(t *testing.T, file string, manifests ...string) (*dependency.Graph, parser.Sources) {
+	t.Helper()
+	objs, sources, err := parser.ParseYAML([]byte(docs(manifests...)))
+	require.NoError(t, err)
+	for obj, source := range sources {
+		source.File = file
+		sources[obj] = source
+	}
+	return dependency.Build(objs, dependency.Options{}), sources
+}
+
+// Of an object declared twice, the finding may come from the second copy, and
+// the location is that of the first all the same.
+func TestRun_Where_FirstDeclaration(t *testing.T) {
+	g, sources := buildSources(t, "shop.yaml", apiSecret, "apiVersion: v1\nkind: ServiceAccount\n"+
+		"metadata: {name: api, namespace: shop}\n", "# Source: first.yaml\n"+
+		"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: api, namespace: shop}\n",
+		"# Source: second.yaml"+apiDeployment+"      serviceAccountName: gone\n")
+
+	report := check.Run(g, check.Options{Sources: sources})
+
+	require.Len(t, report.Findings, 1)
+	assert.Contains(t, report.Text(), "  at shop.yaml:13 (first.yaml)\n")
+}
+
+func TestRun_Where_Baseline(t *testing.T) {
+	g, sources := buildSources(t, "old.yaml", "# Source: a.yaml"+apiDeployment, optionalDeploymentNamed("web"),
+		apiSecretNamed("other"))
+	first := check.Run(g, check.Options{Sources: sources})
+	require.Len(t, first.Findings, 1)
+	written := first.JSON()
+	assert.Contains(t, written, `"file": "old.yaml"`)
+	assert.Contains(t, written, `"line": 2`)
+	assert.Contains(t, written, `"template": "a.yaml"`)
+
+	baseline, err := check.ReadBaseline(strings.NewReader(written))
+	require.NoError(t, err)
+	assert.Equal(t, first.Findings, baseline)
+
+	g, sources = buildSources(t, "new.yaml", apiSecretNamed("other"), "# moved\n\n"+apiDeployment)
+	moved := check.Run(g, check.Options{Sources: sources, Baseline: baseline})
+
+	assert.Empty(t, moved.Findings)
+	assert.Zero(t, moved.Stale)
+	assert.Equal(t, "0 broken references; 1 skipped (1 baselined)\n", moved.Text())
+	assert.Contains(t, moved.JSON(), `"file": "new.yaml"`)
+}
+
+func optionalDeploymentNamed(name string) string {
+	return strings.Replace(optionalDeployment, "name: api,", "name: "+name+",", 1)
+}
+
+func apiSecretNamed(name string) string {
+	return strings.Replace(apiSecret, "name: api-creds", "name: "+name, 1)
+}
+
+// A file name and a template are raw text of the user and of the manifest.
+func TestReport_Where_Hostile(t *testing.T) {
+	const (
+		raw   = "a\nERROR x\x1b[2K\u202e"
+		shown = `a\nERROR x\x1b[2K\u202e`
+	)
+	report := backup(&parser.Source{File: "f" + raw, Line: 1, Template: "t" + raw})
+
+	assert.Equal(t, backupText+"  at f"+shown+":1 (t"+shown+")\n"+backupSummary, report.Text())
+	assert.Contains(t, report.JSON(), `"file": "fa\nERROR x\u001b[2K\u202e"`)
+	assert.Contains(t, report.JSON(), `"template": "ta\nERROR x\u001b[2K\u202e"`)
 }

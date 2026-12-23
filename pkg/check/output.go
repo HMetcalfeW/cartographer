@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,35 +9,86 @@ import (
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
-const schemaVersion = 1
+const (
+	schemaVersion = 1
+	// stdinName is what Text calls a source without a file name.
+	stdinName = "stdin"
+)
 
 type document struct {
-	SchemaVersion int       `json:"schemaVersion"`
-	Findings      []Finding `json:"findings"`
-	Skipped       []Skip    `json:"skipped"`
+	SchemaVersion int              `json:"schemaVersion"`
+	Findings      []locatedFinding `json:"findings"`
+	Skipped       []locatedSkip    `json:"skipped"`
 }
 
-// Text returns one line for each finding and then a summary line. It is empty
-// when there is nothing to say. A manifest cannot add lines or control
-// sequences to it.
+// location is a parser.Source as JSON writes it.
+type location struct {
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Template string `json:"template,omitempty"`
+}
+
+type locatedFinding struct {
+	Finding
+	location
+}
+
+type locatedSkip struct {
+	Skip
+	location
+}
+
+// location returns where from is declared, and nothing at all when the line is
+// not known.
+func (r Report) location(from string) location {
+	source := r.Sources[from]
+	if source.Line == 0 {
+		return location{}
+	}
+	return location(source)
+}
+
+// Text returns one line for each finding, a second one that says where it is if
+// that is known, and then a summary line. It is empty when there is nothing to
+// say. A manifest cannot add lines or control sequences to it.
 func (r Report) Text() string {
 	var b strings.Builder
 	for _, f := range r.Findings {
-		from, to := dependency.PrintableText(f.From), dependency.PrintableText(f.To)
-		switch f.Reason {
-		case reasonUnpinnedImage:
-			fmt.Fprintf(&b, "WARN %s -> %s: image has no fixed tag or digest\n", from, to)
-		case reasonEmptySelector:
-			fmt.Fprintf(&b, "WARN %s -> %s: selects no pods in the input\n", from, to)
-		default:
-			fmt.Fprintf(&b, "ERROR %s -> %s (%s): %snot in input\n",
-				from, to, dependency.PrintableText(f.Reason), f.part())
+		level := "ERROR"
+		if f.warns() {
+			level = "WARN"
 		}
+		fmt.Fprintf(&b, "%s %s\n", level, f.message())
+
+		at := r.location(f.From)
+		if at.Line == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "  at %s:%d", dependency.PrintableText(cmp.Or(at.File, stdinName)), at.Line)
+		if at.Template != "" {
+			fmt.Fprintf(&b, " (%s)", dependency.PrintableText(at.Template))
+		}
+		b.WriteString("\n")
 	}
-	if summary := r.summary(); summary != "" {
-		b.WriteString(summary + "\n")
-	}
+	b.WriteString(r.summaryLine())
 	return b.String()
+}
+
+// warns reports whether f is a warning, and not a break.
+func (f Finding) warns() bool {
+	return f.Reason == reasonUnpinnedImage || f.Reason == reasonEmptySelector
+}
+
+// message says what f found, without its level, as one printable line.
+func (f Finding) message() string {
+	from, to := dependency.PrintableText(f.From), dependency.PrintableText(f.To)
+	switch f.Reason {
+	case reasonUnpinnedImage:
+		return fmt.Sprintf("%s -> %s: image has no fixed tag or digest", from, to)
+	case reasonEmptySelector:
+		return fmt.Sprintf("%s -> %s: selects no pods in the input", from, to)
+	}
+	return fmt.Sprintf("%s -> %s (%s): %snot in input", from, to, dependency.PrintableText(f.Reason), f.part())
 }
 
 // part names what To lacks, and is empty when it is To that the input lacks.
@@ -46,6 +98,14 @@ func (f Finding) part() string {
 		return `key "` + dependency.PrintableText(f.Key) + `" `
 	case f.Port != "":
 		return "port " + dependency.PrintableText(f.Port) + " "
+	}
+	return ""
+}
+
+// summaryLine is the last line of the outputs for people, or empty.
+func (r Report) summaryLine() string {
+	if summary := r.summary(); summary != "" {
+		return summary + "\n"
 	}
 	return ""
 }
@@ -112,12 +172,19 @@ func (r Report) JSON() string {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	// Encoding strings into a Builder cannot fail. The appends turn nil slices
-	// into empty arrays.
-	_ = enc.Encode(document{
+	// Made, not nil, so that without entries they are empty arrays.
+	doc := document{
 		SchemaVersion: schemaVersion,
-		Findings:      append([]Finding{}, r.Findings...),
-		Skipped:       append([]Skip{}, r.Skipped...),
-	})
+		Findings:      make([]locatedFinding, len(r.Findings)),
+		Skipped:       make([]locatedSkip, len(r.Skipped)),
+	}
+	for i, f := range r.Findings {
+		doc.Findings[i] = locatedFinding{f, r.location(f.From)}
+	}
+	for i, s := range r.Skipped {
+		doc.Skipped[i] = locatedSkip{s, r.location(s.From)}
+	}
+	// Encoding strings and numbers into a Builder cannot fail.
+	_ = enc.Encode(doc)
 	return dependency.PrintableJSON(b.String())
 }

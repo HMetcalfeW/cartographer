@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,7 +60,9 @@ spec:
             backend: {service: {name: shop-api, port: {number: 8080}}}
 `
 	portFindings = `ERROR default/Ingress/shop-api -> default/Service/shop-api (ingressBackend): port 8080 not in input
+  at %[1]s:34 (shop/templates/ingress.yaml)
 ERROR default/Service/shop-api -> default/Deployment/shop-api (selector): port htp not in input
+  at %[1]s:4 (shop/templates/service.yaml)
 2 broken references
 `
 )
@@ -70,10 +73,12 @@ func wholePortShop() string {
 }
 
 func TestCheckCommand_Ports_Text(t *testing.T) {
-	code, stdout, stderr := run(t, "", "check", writeTestInput(t, portShop))
+	file := writeTestInput(t, portShop)
+
+	code, stdout, stderr := run(t, "", "check", file)
 
 	assert.Equal(t, exitFound, code)
-	assert.Equal(t, portFindings, stdout)
+	assert.Equal(t, fmt.Sprintf(portFindings, file), stdout)
 	assert.Empty(t, stderr)
 }
 
@@ -92,8 +97,10 @@ func TestCheckCommand_Ports_JSON(t *testing.T) {
 	assert.JSONEq(t, `{
 		"schemaVersion": 1,
 		"findings": [
-			{"from": "default/Ingress/shop-api", "to": "default/Service/shop-api", "reason": "ingressBackend", "port": "8080"},
-			{"from": "default/Service/shop-api", "to": "default/Deployment/shop-api", "reason": "selector", "port": "htp"}
+			{"from": "default/Ingress/shop-api", "to": "default/Service/shop-api", "reason": "ingressBackend", "port": "8080",
+				"line": 34, "template": "shop/templates/ingress.yaml"},
+			{"from": "default/Service/shop-api", "to": "default/Deployment/shop-api", "reason": "selector", "port": "htp",
+				"line": 4, "template": "shop/templates/service.yaml"}
 		],
 		"skipped": []
 	}`, stdout)
@@ -130,7 +137,7 @@ func TestCheckCommand_Ports_Namespace(t *testing.T) {
 
 	assert.Equal(t, exitFound, code, stderr)
 	assert.Equal(t, "ERROR shop/Ingress/shop-api -> shop/Service/shop-api (ingressBackend): port 8080 not in input\n"+
-		"1 broken reference\n", stdout)
+		"  at stdin:35 (shop/templates/ingress.yaml)\n1 broken reference\n", stdout)
 }
 
 // Without -n the Deployment is only a guess, so the test Pod is not blamed.
@@ -160,7 +167,7 @@ spec: {containers: [{name: t}]}
 
 	assert.Equal(t, exitFound, code, stderr)
 	assert.Equal(t, "ERROR shop/Service/web -> shop/Deployment/web (selector): port http not in input\n"+
-		"1 broken reference\n", stdout)
+		"  at stdin:1\n1 broken reference\n", stdout)
 }
 
 // The chart of "helm create" whose Deployment an operator replaces: only the
@@ -256,7 +263,7 @@ func TestCheckCommand_Ports_Exclude(t *testing.T) {
 	code, stdout, stderr := run(t, portShop, "check", "--exclude", "Ingress")
 
 	assert.Equal(t, exitFound, code, stderr)
-	assert.Contains(t, stdout, "port htp not in input\n1 broken reference; 1 skipped (1 excluded)\n")
+	assert.Contains(t, stdout, "port htp not in input\n  at stdin:4 (shop/templates/service.yaml)\n1 broken reference; 1 skipped (1 excluded)\n")
 }
 
 func TestCheckCommand_Ports_Help(t *testing.T) {
