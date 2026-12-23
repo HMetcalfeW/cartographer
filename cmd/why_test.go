@@ -139,7 +139,7 @@ spec:
 // treeNames returns the node of each line of a tree, in order.
 func treeNames(tree string) []string {
 	var names []string
-	for _, line := range strings.Split(tree, "\n") {
+	for line := range strings.SplitSeq(tree, "\n") {
 		fields := strings.Fields(strings.TrimLeft(line, "├└│─ "))
 		if len(fields) > 0 && strings.Contains(fields[0], "/") {
 			names = append(names, fields[0])

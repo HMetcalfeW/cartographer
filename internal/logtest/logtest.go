@@ -55,12 +55,12 @@ func (r *Recorder) Messages(level slog.Level) []string {
 // Capture makes slog's default logger record what is logged at level and worse,
 // and puts back what that changes when the test ends. The logger is global, so
 // a test that calls Capture cannot run in parallel.
-func Capture(t testing.TB, level slog.Level) *Recorder {
-	t.Helper()
+func Capture(tb testing.TB, level slog.Level) *Recorder {
+	tb.Helper()
 	// SetDefault also points the log package at the handler and clears its
 	// flags, and setting the old default again undoes neither.
 	logger, out, flags := slog.Default(), log.Writer(), log.Flags()
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		slog.SetDefault(logger)
 		log.SetOutput(out)
 		log.SetFlags(flags)

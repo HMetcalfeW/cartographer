@@ -1,5 +1,16 @@
 version: "2"
 linters:
+  enable:
+    - modernize
+    - testifylint
+    - thelper
+    - usetesting
+  settings:
+    testifylint:
+      disable:
+        # The tests pin JSON output byte for byte. assert.JSONEq would ignore
+        # the layout, the key order and the final newline.
+        - encoded-compare
   exclusions:
     generated: lax
 formatters:

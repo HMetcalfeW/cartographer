@@ -117,7 +117,7 @@ func TestParseYAML_LostObject(t *testing.T) {
 			objs, _, err := parser.ParseYAML([]byte(tt.input))
 			require.Error(t, err)
 			assert.Nil(t, objs)
-			assert.ErrorContains(t, err, tt.doc)
+			require.ErrorContains(t, err, tt.doc)
 			assert.ErrorContains(t, err, lostMessage)
 		})
 	}

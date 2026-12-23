@@ -209,8 +209,7 @@ func readRefs(file string) ([]dependency.Rule, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		// A PathError would print the path a second time.
-		var pathErr *fs.PathError
-		if errors.As(err, &pathErr) {
+		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 			err = pathErr.Err
 		}
 		return nil, err

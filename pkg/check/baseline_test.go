@@ -73,7 +73,7 @@ func TestReadBaseline(t *testing.T) {
 			got, err := check.ReadBaseline(strings.NewReader(tt.input))
 
 			require.ErrorContains(t, err, "read baseline: ")
-			assert.ErrorContains(t, err, tt.message)
+			require.ErrorContains(t, err, tt.message)
 			assert.Nil(t, got)
 		})
 	}
