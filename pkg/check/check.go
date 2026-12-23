@@ -80,6 +80,10 @@ type Options struct {
 	// Read reports whether the run read the objects of a kind. Nil means every
 	// kind was read.
 	Read func(schema.GroupKind) bool
+	// Complete says that the input holds every object of the kinds that were
+	// read, as the lists of a whole cluster do. A target that is missing from
+	// them does not exist, so none is external.
+	Complete bool
 	// AssumeExists matches targets that exist although the input lacks them.
 	AssumeExists []dependency.Pattern
 	// Baseline lists findings that are already known.
@@ -215,6 +219,9 @@ func (c *checker) excluded(r dependency.Ref) bool {
 // external reports whether the input has nothing that would suggest it is meant
 // to hold r.
 func (c *checker) external(r dependency.Ref) bool {
+	if c.opts.Complete {
+		return false
+	}
 	if r.Namespace == "" {
 		return !c.clusterKinds[r.GroupKind]
 	}

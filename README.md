@@ -169,7 +169,7 @@ The exit code here is 1. When nothing is found and nothing is skipped, `check` p
 | `excluded` | the object, or the one that refers to it, is excluded |
 | `optional` | the reference is optional, or it is the `claimRef` of a PersistentVolume |
 | `unread` | `--cluster` did not read that kind |
-| `external` | it is cluster-scoped and the input has no object of that kind, or the input has nothing in its namespace. A typo in a namespace is skipped too |
+| `external` | it is cluster-scoped and the input has no object of that kind, or the input has nothing in its namespace. A typo in a namespace is skipped too. Never with `--cluster -A`, which lists each kind that it reads in full |
 | `assumed` | a cluster normally has it (such as the `default` ServiceAccount or the `cluster-admin` ClusterRole), or `--assume-exists` names it |
 | `annotated` | the referring object has the annotation below |
 | `baselined` | the `--baseline` report lists it |
