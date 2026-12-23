@@ -19,3 +19,9 @@ nameReference:
       - kind: ScaledObject
         group: keda.sh
         path: spec/triggers/authenticationRef/name
+  - kind: ClusterTriggerAuthentication
+    group: keda.sh
+    fieldSpecs:
+      - kind: ScaledObject
+        group: keda.sh
+        path: spec/triggers/authenticationRef/name

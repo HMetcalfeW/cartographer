@@ -187,7 +187,11 @@ A port is reported when an Ingress, a Gateway API route, a webhook, an APIServic
 - a ServiceMonitor or PodMonitor that names a port nothing it selects has;
 - a route with a `sectionName` that is no listener of its Gateway, when the Gateway is in the input.
 
-These three skip a name with `${...}`, which is filled in later. Probes are also skipped in a container that no file gives an `image`, as in a patch without its base. A patch that does set an `image` is reported when the port is only in the base: read the two together, or render first. Outside the built-in workload kinds, a container that declares no ports is skipped too, because the operator of a custom kind may add them.
+These three leave alone:
+
+- a name with `${...}`, which is filled in later;
+- a probe in a container that no file gives an `image`, as in a patch without its base. For a patch that does set one, read it together with its base;
+- a container of a custom kind that declares no ports: the operator may add them.
 
 Keys, ports and listeners are checked only in the namespace that the reference writes, or else in that of the referring object. If your manifests write the namespace on only some objects, pass it with `-n`.
 
@@ -278,9 +282,9 @@ cartographer diff examples/shop.yaml examples/shop-next.yaml
 
 It always lists the references that the change breaks and fixes, by the rules of `check` without `--images`, `--selectors` or a baseline. The annotation counts.
 
-- `! broken reference`: `check` reports it for the new input, and for the old one neither reports it nor skips it as `external`. A reference to something that the change removes is listed too when nothing else is left in that namespace, or of that cluster-scoped kind, although `check` skips it then.
+- `! broken reference`: `check` reports it for the new input, and for the old one neither reports it nor skips it as `external`. A reference to an object that the change removes is listed too when that was the last one of its namespace or cluster-scoped kind, which `check` alone skips.
 - `* fixed reference`: `check` reports it for the old input, and for the new one neither reports nor skips it.
-- When that is not certain, neither is listed. A missing key is not fixed, for example, when the whole Secret is gone. One exception: a missing port or listener can be listed as fixed although it is not, when the new input has something whose ports or listeners `check` cannot tell, such as a custom workload without declared ports or a name with `${...}`.
+- When it is not certain, neither is listed. A missing key is not fixed, for example, when the whole Secret is gone. A missing port or listener is the exception: it can be listed as fixed when `check` can no longer tell, as with a `${...}` name.
 
 In Markdown the broken ones come first, in a table of at most 20 rows, and the fixed ones are only counted.
 
@@ -378,7 +382,7 @@ The JSON of `analyze` has `schemaVersion` (1), `nodes` and `edges`:
 | `edges[].reason` | See the table of kinds below |
 | `edges[].optional` | `true` when the manifest marks the reference optional |
 
-The JSON of `check` has `schemaVersion`, `findings` (`from`, `to`, `reason`) and `skipped` (the same, and `why`: a skip name). A finding about a key, a port or a listener has `key`, `port` or `section`; then `to` is in the input and lacks it. For a probe or lifecycle hook, `from` and `to` are the same object. For an image, `to` is the image and `reason` is `unpinnedImage`. For a selector, `to` is the selector and `reason` is `emptySelector`. `file`, `line` and `template` say where `from` is declared, when that is known. A baseline ignores them.
+The JSON of `check` has `schemaVersion`, `findings` (`from`, `to`, `reason`) and `skipped` (the same, and `why`: a skip name). A finding about a key, a port or a listener has `key`, `port` or `section`; then `to` is in the input and lacks it. For a probe or lifecycle hook, `from` and `to` are the same object, and `reason` is the field, such as `livenessProbe` or `preStop`. For an image, `to` is the image and `reason` is `unpinnedImage`. For a selector, `to` is the selector and `reason` is `emptySelector`. `file`, `line` and `template` say where `from` is declared, when that is known. A baseline ignores them.
 
 The JSON of `diff` has `schemaVersion`, `resources.added`, `resources.removed`, `resources.changed` (`id`, and `neededBy` with `from`, `reason` and `changed`), `links.added` and `links.removed`. Each link has `from`, `to` and `reason`. `neededBy[].changed` is `true` when its `from` itself changed or is new. A renamed ConfigMap or Secret has `was`, its old ID. `broken` and `fixed` hold findings as `check` writes them; `fixed` ones have no `file` or `line`.
 
@@ -435,9 +439,9 @@ ScaledObject.keda.sh/api
 ```
 
 - The reason is the last part of the field path, or the part before it when the last part is `name`.
-- A file can correct a built-in reference of a custom kind. Its rules are tried first, so a rule for the same path and another target kind decides what a reference without a `kind` means.
+- A file can correct a built-in reference of cert-manager, External Secrets, Flux and prometheus-operator objects. Its rules are tried first, so a rule for the same path and another target kind decides what a reference without a `kind` means.
 - A missing object of a custom cluster-scoped kind, such as KEDA's `ClusterTriggerAuthentication`, is shown with a namespace unless the `nameReference` entry gives the `group` and the scope is known. The scope is known from the CustomResourceDefinition in the input, or from the cluster that `--cluster` reads. For `ClusterIssuer` and `ClusterSecretStore` it is always known.
-- A `--refs` file adds references only. It does not change what selectors match.
+- A `--refs` file does not change what selectors match.
 - A rule adds nothing when a built-in reference of the same object already names the same target. There is one exception. When the built-in reference is optional and the field of the rule is not, the rule adds its reason, so `check` reports a missing target.
 - The file that [Argo Rollouts publishes](https://raw.githubusercontent.com/argoproj/argo-rollouts/master/docs/features/kustomize/rollout-transform-kustomize-v5.yaml) works unchanged.
 - With `--cluster`, each kind that a `--refs` file names, on either side of a reference, is looked up on the server and read like a built-in kind. It is left out when the server does not have it. It is skipped with a warning when you may not list it. A cluster-scoped kind is read only with `-A`. This needs Kubernetes 1.30 or newer.
@@ -504,10 +508,11 @@ nameReference:
 - The `ingress` and `egress` rules of a NetworkPolicy are not read.
 - `check` leaves a numeric `targetPort` alone: a container may listen on a port that it does not declare. It leaves a named one alone for a headless Service, when a selected custom workload declares no ports, and when only Pods, Jobs and CronJobs that declare none are selected.
 - ingress-nginx also accepts the `targetPort` in an Ingress backend. `check` goes by the Kubernetes API, which means the `port`.
-- A monitor that selects nothing is not reported: it often selects what a cluster or an operator provides. Its `targetPort` and `portNumber` are not checked. A PodMonitor port that only an injected sidecar has is reported; the annotation silences it. When several objects that a monitor selects lack a port, the finding names the first that is not excluded, so rewrite the baseline when the exclusions change.
-- Of the custom kinds, only the references in [Supported kinds](#supported-kinds) are built in. A Flux `valuesFrom` or `decryption`, or a Secret that a SecretStore names, is not.
+- A monitor that selects nothing is not reported: it often selects what a cluster or an operator provides. Its `targetPort` and `portNumber` are not checked. A PodMonitor port that only an injected sidecar has is reported; the annotation silences it.
+- When several objects that a monitor selects lack a port, the finding names the first that is not excluded. Rewrite the baseline when the exclusions change.
+- Of the custom kinds, only the references in [Supported kinds](#supported-kinds) are built in. A Flux `valuesFrom` or `decryption`, the `basicAuth` of a monitor, or a Secret that a SecretStore names, is not.
 - `why` and `--focus` do not lead from an Ingress to the Certificate that makes its Secret, because the link runs from the maker to the Secret.
-- Objects and keys that a controller or a hook adds later are not in the input, except the Secrets with a `creates` link. A SealedSecret, for example, makes none.
+- `check` reports a reference to an object or key that a controller or a hook adds later, except to a Secret with a `creates` link. The Secret of a SealedSecret, for example, is reported.
 
 ### Upgrading from v0.6.0
 
