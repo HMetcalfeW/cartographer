@@ -32,6 +32,13 @@ func consumer(name, rest string) string {
 
 func volumeOf(name string) string { return "volumes: [{name: v, configMap: {name: " + name + "}}]" }
 
+// unwrittenNamespace takes the namespace shop out of a manifest.
+func unwrittenNamespace(manifest string) string {
+	return strings.Replace(manifest, ", namespace: shop", "", 1)
+}
+
+func inBlog(manifest string) string { return strings.Replace(manifest, "shop", "blog", 1) }
+
 // ids writes the resources and links of d, one string each.
 func ids(d dependency.Diff) (added, removed, changed, addedLinks, removedLinks []string) {
 	for _, r := range d.AddedNodes {
@@ -91,7 +98,59 @@ func TestCompare_HashedPairs(t *testing.T) {
 			name:   "another hash of the base stays on both sides",
 			before: []string{object("ConfigMap", "cfg-"+oldHash), object("ConfigMap", "cfg-tttttttttt")},
 			after:  []string{object("ConfigMap", "cfg-"+newHash), object("ConfigMap", "cfg-tttttttttt")},
+		},
+		{
+			name:   "another hash of the base stays in another namespace",
+			before: []string{object("ConfigMap", "cfg-"+oldHash), inBlog(object("ConfigMap", "cfg-tttttttttt"))},
+			after:  []string{object("ConfigMap", "cfg-"+newHash), inBlog(object("ConfigMap", "cfg-tttttttttt"))},
 			want:   map[string]string{"shop/ConfigMap/cfg-" + oldHash: "shop/ConfigMap/cfg-" + newHash},
+		},
+		{
+			name: "a hash of another base and of another kind stays",
+			before: []string{object("ConfigMap", "cfg-"+oldHash),
+				object("ConfigMap", "conf-tttttttttt"), object("Secret", "cfg-tttttttttt")},
+			after: []string{object("ConfigMap", "cfg-"+newHash),
+				object("ConfigMap", "conf-tttttttttt"), object("Secret", "cfg-tttttttttt")},
+			want: map[string]string{"shop/ConfigMap/cfg-" + oldHash: "shop/ConfigMap/cfg-" + newHash},
+		},
+		{
+			name: "a user in shop names the old hash of a ConfigMap without a namespace",
+			before: []string{unwrittenNamespace(object("ConfigMap", "cfg-"+oldHash)),
+				consumer("api", volumeOf("cfg-"+oldHash))},
+			after: []string{unwrittenNamespace(object("ConfigMap", "cfg-"+newHash)),
+				consumer("api", volumeOf("cfg-"+oldHash))},
+		},
+		{
+			name: "a user without a namespace names the old hash of a ConfigMap in shop",
+			before: []string{object("ConfigMap", "cfg-"+oldHash),
+				unwrittenNamespace(consumer("api", volumeOf("cfg-"+oldHash)))},
+			after: []string{object("ConfigMap", "cfg-"+newHash),
+				unwrittenNamespace(consumer("api", volumeOf("cfg-"+oldHash)))},
+		},
+		{
+			name: "the old name is declared and used in another namespace",
+			before: []string{object("ConfigMap", "cfg-"+oldHash),
+				inBlog(object("ConfigMap", "cfg-"+oldHash)), inBlog(consumer("api", volumeOf("cfg-"+oldHash)))},
+			after: []string{object("ConfigMap", "cfg-"+newHash),
+				inBlog(object("ConfigMap", "cfg-"+oldHash)), inBlog(consumer("api", volumeOf("cfg-"+oldHash)))},
+			want: map[string]string{"shop/ConfigMap/cfg-" + oldHash: "shop/ConfigMap/cfg-" + newHash},
+		},
+		{
+			name:   "a missing Secret of the old name",
+			before: []string{object("ConfigMap", "cfg-"+oldHash)},
+			after: []string{object("ConfigMap", "cfg-"+newHash),
+				consumer("api", "volumes: [{name: v, secret: {secretName: cfg-"+oldHash+"}}]")},
+			want: map[string]string{"shop/ConfigMap/cfg-" + oldHash: "shop/ConfigMap/cfg-" + newHash},
+		},
+		{
+			name:   "no hyphen before the hash",
+			before: []string{object("ConfigMap", "cfg"+oldHash)},
+			after:  []string{object("ConfigMap", "cfg"+newHash)},
+		},
+		{
+			name:   "a hyphen and a hash without a base",
+			before: []string{object("ConfigMap", "-"+oldHash)},
+			after:  []string{object("ConfigMap", "-"+newHash)},
 		},
 		{
 			name:   "a Deployment is not hashed",

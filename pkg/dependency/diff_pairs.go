@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"regexp"
 	"slices"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 var (
@@ -14,6 +16,12 @@ var (
 
 // hashedBase is what two names of one generated object share.
 type hashedBase struct{ kind, namespace, base string }
+
+// objectName is an object without its namespace.
+type objectName struct {
+	schema.GroupKind
+	name string
+}
 
 // Renamed maps the old ID of each resource that Compare paired to its new ID.
 func (d Diff) Renamed() map[string]string {
@@ -42,25 +50,51 @@ func hashedByBase(refs []Ref) map[hashedBase][]Ref {
 	return byBase
 }
 
-// pairHashed takes each renamed resource out of the added and removed ones, and
-// the links that differ by its old name only out of the links. newLinks are
-// those of the new graph. It returns the old Ref of each pair by the new one.
-func (d *Diff) pairHashed(newLinks map[linkID]Link) map[Ref]Ref {
-	named := make(map[string]bool, len(newLinks))
-	for id := range newLinks {
-		named[id.to] = true
+// missingNames holds what the links of the new graph name and newNodes does not
+// declare. The namespace is left out, because an unwritten one is a guess.
+func missingNames(newNodes map[string]Ref, newLinks map[linkID]Link) map[objectName]bool {
+	missing := make(map[objectName]bool)
+	for id, l := range newLinks {
+		if _, declared := newNodes[id.to]; !declared {
+			missing[objectName{l.To.GroupKind, l.To.Name}] = true
+		}
 	}
+	return missing
+}
 
+// keptByBase groups the hashed names that both graphs declare.
+func keptByBase(oldNodes, newNodes map[string]Ref) map[hashedBase][]Ref {
+	var kept []Ref
+	for id, r := range newNodes {
+		if _, ok := oldNodes[id]; ok {
+			kept = append(kept, r)
+		}
+	}
+	return hashedByBase(kept)
+}
+
+// pairHashed takes each renamed resource out of the added and removed ones, and
+// the links that differ by its old name only out of the links. The nodes are
+// those each graph declares, and newLinks the links of the new one. It returns
+// the old Ref of each pair by the new one.
+func (d *Diff) pairHashed(oldNodes, newNodes map[string]Ref, newLinks map[linkID]Link) map[Ref]Ref {
+	missing := missingNames(newNodes, newLinks)
+	kept := keptByBase(oldNodes, newNodes)
 	was := make(map[Ref]Ref)
 	renamed := make(map[string]string)
 	added := hashedByBase(d.AddedNodes)
 	for base, removed := range hashedByBase(d.RemovedNodes) {
-		// With more than one on a side, nothing says which became which.
-		// A link to the old name is a broken reference, which a rename would hide.
-		if len(removed) == 1 && len(added[base]) == 1 && !named[removed[0].ID()] {
-			was[added[base][0]] = removed[0]
-			renamed[removed[0].ID()] = added[base][0].ID()
+		// With more than one on a side, or another hash that stays, nothing
+		// says which name the new one replaces.
+		if len(removed) != 1 || len(added[base]) != 1 || len(kept[base]) > 0 {
+			continue
 		}
+		// A reference to the old name is broken, and a rename would hide it.
+		if missing[objectName{removed[0].GroupKind, removed[0].Name}] {
+			continue
+		}
+		was[added[base][0]] = removed[0]
+		renamed[removed[0].ID()] = added[base][0].ID()
 	}
 
 	d.AddedNodes = slices.DeleteFunc(d.AddedNodes, func(r Ref) bool {

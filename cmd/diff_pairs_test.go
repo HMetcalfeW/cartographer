@@ -186,6 +186,74 @@ func TestDiffCommand_HashedOldNameStillUsed(t *testing.T) {
 	}
 }
 
+// Only the user writes a namespace, so the old name it keeps is linked in shop
+// while the ConfigMap that had it is in default.
+func TestDiffCommand_HashedOldNameInAnotherNamespace(t *testing.T) {
+	manifest := func(configMap string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + configMap + "}\n" +
+			"---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: api, namespace: shop}\n" +
+			"spec: {template: {spec: {volumes: [{name: v, configMap: {name: cfg-4d7m6k5b42}}]}}}\n"
+	}
+	before := writeTestInput(t, manifest("cfg-4d7m6k5b42"))
+	after := writeTestInput(t, manifest("cfg-db69mc56tf"))
+
+	tests := map[string]string{
+		"text": "+ resource default/ConfigMap/cfg-db69mc56tf\n" +
+			"- resource default/ConfigMap/cfg-4d7m6k5b42\n" +
+			"+ link shop/Deployment/api -> shop/ConfigMap/cfg-4d7m6k5b42 (volume)\n" +
+			"- link shop/Deployment/api -> default/ConfigMap/cfg-4d7m6k5b42 (volume)\n" +
+			"2 resources and 2 links changed\n",
+		"json": `{
+  "schemaVersion": 1,
+  "resources": {
+    "added": [
+      "default/ConfigMap/cfg-db69mc56tf"
+    ],
+    "removed": [
+      "default/ConfigMap/cfg-4d7m6k5b42"
+    ],
+    "changed": []
+  },
+  "links": {
+    "added": [
+      {
+        "from": "shop/Deployment/api",
+        "to": "shop/ConfigMap/cfg-4d7m6k5b42",
+        "reason": "volume"
+      }
+    ],
+    "removed": [
+      {
+        "from": "shop/Deployment/api",
+        "to": "default/ConfigMap/cfg-4d7m6k5b42",
+        "reason": "volume"
+      }
+    ]
+  }
+}
+`,
+		"markdown": "<!-- cartographer-diff -->\n" +
+			"### Resources: 1 added, 1 removed, 0 changed · Links: 1 added, 1 removed\n\n" +
+			"| Change | Resource | Depends on | Reason |\n| --- | --- | --- | --- |\n" +
+			"| + resource | `default/ConfigMap/cfg-db69mc56tf` |  |  |\n" +
+			"| - resource | `default/ConfigMap/cfg-4d7m6k5b42` |  |  |\n" +
+			"| + link | `shop/Deployment/api` | `shop/ConfigMap/cfg-4d7m6k5b42` | `volume` |\n" +
+			"| - link | `shop/Deployment/api` | `default/ConfigMap/cfg-4d7m6k5b42` | `volume` |\n" +
+			"\n<details>\n<summary>Diagram of the changed links</summary>\n\n```mermaid\nflowchart LR\n" +
+			"    n1[\"default/ConfigMap/cfg-4d7m6k5b42\"]\n" +
+			"    n2[\"shop/ConfigMap/cfg-4d7m6k5b42\"]\n" +
+			"    n3[\"shop/Deployment/api\"]\n" +
+			"    n3 --> |\"volume\"| n2\n" +
+			"    n3 -.-> |\"volume\"| n1\n" +
+			"```\n\n</details>\n",
+	}
+	for format, want := range tests {
+		t.Run(format, func(t *testing.T) {
+			assert.Equal(t, want, assertDiff(t, exitFound, "", before, after, "-o", format))
+		})
+	}
+}
+
 // Two names of one base on the new side leave nothing paired, and what is
 // printed is what was printed before there were pairs.
 func TestDiffCommand_HashedWithoutPair(t *testing.T) {

@@ -191,7 +191,7 @@ type linkID struct{ from, to, reason string }
 // groups, so an object that moves between them is neither added nor removed.
 // A ConfigMap or Secret that only its hashed name tells apart from a removed one
 // is one changed resource, and its links are compared under the new ID, unless
-// after still has a link to the old ID.
+// after still refers to the old name or both declare another hash of the base.
 func Compare(before, after *Graph) Diff {
 	oldNodes, newNodes := declaredRefs(before), declaredRefs(after)
 	oldLinks, newLinks := linkSet(before), linkSet(after)
@@ -201,7 +201,7 @@ func Compare(before, after *Graph) Diff {
 		AddedLinks:   onlyIn(newLinks, oldLinks, compareLinks),
 		RemovedLinks: onlyIn(oldLinks, newLinks, compareLinks),
 	}
-	was := d.pairHashed(newLinks)
+	was := d.pairHashed(oldNodes, newNodes, newLinks)
 	changed := changedRefs(before, after, oldNodes, newNodes)
 	for ref := range was {
 		changed[ref.ID()] = ref
