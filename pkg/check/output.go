@@ -27,13 +27,21 @@ func (r Report) Text() string {
 				dependency.PrintableText(f.From), dependency.PrintableText(f.To))
 			continue
 		}
-		fmt.Fprintf(&b, "ERROR %s -> %s (%s): not in input\n",
-			dependency.PrintableText(f.From), dependency.PrintableText(f.To), dependency.PrintableText(f.Reason))
+		fmt.Fprintf(&b, "ERROR %s -> %s (%s): %snot in input\n",
+			dependency.PrintableText(f.From), dependency.PrintableText(f.To), dependency.PrintableText(f.Reason), f.part())
 	}
 	if summary := r.summary(); summary != "" {
 		b.WriteString(summary + "\n")
 	}
 	return b.String()
+}
+
+// part names what To lacks, and is empty when it is To that the input lacks.
+func (f Finding) part() string {
+	if f.Key == "" {
+		return ""
+	}
+	return `key "` + dependency.PrintableText(f.Key) + `" `
 }
 
 func (r Report) summary() string {
