@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -384,6 +385,12 @@ func TestCheckCommand_ClusterRefs_Findings(t *testing.T) {
 			text:     "ERROR " + api + " -> " + public + " (issuerRef): not in input\n1 broken reference\n",
 			findings: []reportEntry{{From: api, To: public, Reason: "issuerRef"}},
 		},
+		{
+			name: "no ClusterIssuer at all", objects: without("clusterissuers", ""), mode: []string{"-A"},
+			code:     exitFound,
+			text:     "ERROR " + api + " -> " + public + " (issuerRef): not in input\n1 broken reference\n",
+			findings: []reportEntry{{From: api, To: public, Reason: "issuerRef"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -546,6 +553,84 @@ func TestCheckCommand_ClusterRefs_KindsOfOneName(t *testing.T) {
 			assert.Equal(t, tt.text, text)
 			assert.Equal(t, tt.findings, decoded.Findings)
 			assert.ElementsMatch(t, tt.skipped, decoded.Skipped)
+		})
+	}
+}
+
+// A rule without a group may mean a kind of any group that serves it, so one of
+// them that was not read leaves the target unread.
+func TestCheckCommand_ClusterRefs_GroupNotRead(t *testing.T) {
+	const (
+		rules = `
+nameReference:
+  - {kind: VirtualService, fieldSpecs: [{kind: Certificate, group: cert-manager.io, path: spec/virtualService}]}
+`
+		certificate = `{"apiVersion":"cert-manager.io/v1","kind":"Certificate",` +
+			`"metadata":{"name":"web","namespace":"shop"},"spec":{"virtualService":"x"}}`
+		from   = "shop/Certificate.cert-manager.io/web"
+		target = "shop/VirtualService/x"
+	)
+	entry := reportEntry{From: from, To: target, Reason: "virtualService"}
+	unread := reportEntry{From: from, To: target, Reason: "virtualService", Why: "unread"}
+	broken := func(status int) map[string]http.HandlerFunc {
+		return map[string]http.HandlerFunc{"/apis/networking.istio.io/v1/virtualservices": answer(status,
+			`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"no","code":`+strconv.Itoa(status)+`}`)}
+	}
+
+	tests := []struct {
+		name    string
+		mode    []string
+		scope   string // of the Istio kind
+		replies map[string]http.HandlerFunc
+		notice  string
+		unread  bool
+	}{
+		{name: "both listed", mode: []string{"-A"}, scope: "Namespaced"},
+		{name: "both listed with one cluster-scoped", mode: []string{"-A"}, scope: "Cluster"},
+		{name: "both listed with one namespace", mode: []string{"-n", "shop"}, scope: "Namespaced"},
+		{
+			name: "one forbidden", mode: []string{"-A"}, scope: "Namespaced", unread: true,
+			replies: broken(http.StatusForbidden),
+			notice:  "warning: virtualservices.networking.istio.io: forbidden",
+		},
+		{
+			name: "one fails", mode: []string{"-A"}, scope: "Namespaced", unread: true,
+			replies: broken(http.StatusInternalServerError),
+			notice:  "warning: virtualservices.networking.istio.io: 500",
+		},
+		{name: "one cluster-scoped and not listed", mode: []string{"-n", "shop"}, scope: "Cluster", unread: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			groups := []string{
+				discoveryGroupOf("cert-manager.io", "certificates", "Certificate", "Namespaced"),
+				discoveryGroupOf("gateway.solo.io", "virtualservices", "VirtualService", "Namespaced"),
+				discoveryGroupOf("networking.istio.io", "virtualservices", "VirtualService", tt.scope),
+			}
+			replies := map[string]http.HandlerFunc{"/apis": answer(http.StatusOK,
+				`{"kind":"APIGroupDiscoveryList","items":[`+strings.Join(groups, ",")+`]}`)}
+			maps.Copy(replies, tt.replies)
+			serveCustom(t, map[string]string{"certificates": certificate}, replies)
+
+			code, text, decoded, stderr := checkBothFormats(t, slices.Concat(tt.mode, []string{"--refs", writeRefs(t, rules)})...)
+
+			if tt.notice == "" {
+				assert.Empty(t, stderr)
+			} else {
+				assert.Contains(t, stderr, tt.notice)
+			}
+			if tt.unread {
+				assert.Equal(t, 0, code, stderr)
+				assert.Equal(t, "0 broken references; 1 skipped (1 unread)\n", text)
+				assert.Empty(t, decoded.Findings)
+				assert.Equal(t, []reportEntry{unread}, decoded.Skipped)
+				return
+			}
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Equal(t, "ERROR "+from+" -> "+target+" (virtualService): not in input\n1 broken reference\n", text)
+			assert.Equal(t, []reportEntry{entry}, decoded.Findings)
+			assert.Empty(t, decoded.Skipped)
 		})
 	}
 }
