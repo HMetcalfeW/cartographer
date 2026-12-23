@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/selection"
 )
 
 // selectorTarget is a selectable pod source: a Pod, or a controller's pod
@@ -19,11 +22,37 @@ type selectorTarget struct {
 	// unwritten is true when the input gave the object no namespace.
 	unwritten bool
 	labels    labels.Set
+	// statefulSet is the name of a StatefulSet, after which it names its pods.
+	statefulSet string
+}
+
+// podQuery is a selector, made ready for the StatefulSets. They label each pod
+// with its name and ordinal, which no template shows.
+type podQuery struct {
+	selector labels.Selector
+	// ordinals are those to try, and empty when selector asks about neither
+	// label. Only when there are some are the other fields set.
+	ordinals []string
+	// template holds the requirements on the labels of the template, and numbered
+	// those on the two labels, which override the template.
+	template, numbered labels.Selector
+	// pod holds the two labels of one pod after another.
+	pod labels.Set
+	// owners are the StatefulSets of the pods that selector asks for by name,
+	// when it does. No other can match, so this saves trying them.
+	owners []string
 }
 
 const (
 	// YAML reads an unquoted number or boolean as one, and a label must be a string.
 	quoteAdvice = "; quote numbers and booleans"
+	// The labels that differ from one pod of a StatefulSet to the next.
+	podNameLabel  = "statefulset.kubernetes.io/pod-name"
+	podIndexLabel = "apps.kubernetes.io/pod-index"
+)
+
+var (
+	jobKind = schema.GroupKind{Group: "batch", Kind: "Job"}
 )
 
 // isBuiltIn reports whether obj belongs to a Kubernetes API group.
@@ -71,11 +100,31 @@ func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
 	if !ok {
 		return
 	}
-	b.targets = append(b.targets, selectorTarget{
+	target := selectorTarget{
 		ref:       ref,
 		unwritten: ref.Namespace != "" && obj.GetNamespace() == "",
 		labels:    podLabels,
-	})
+	}
+	switch gk := obj.GroupVersionKind().GroupKind(); {
+	// The parser writes a generateName as "<prefix>*": the cluster has still to
+	// choose the name, so no label can be told from it.
+	case strings.HasSuffix(obj.GetName(), "*"):
+	case gk == statefulSetKind:
+		target.statefulSet = obj.GetName()
+	case gk == jobKind:
+		target.labels = jobPodLabels(obj, podLabels)
+	}
+	b.targets = append(b.targets, target)
+}
+
+// jobPodLabels adds to the labels of the template of job those that name it,
+// which Kubernetes leaves out when the selector of the Job is written by hand.
+func jobPodLabels(job *unstructured.Unstructured, template labels.Set) labels.Set {
+	if manual, _, _ := unstructured.NestedBool(job.Object, "spec", "manualSelector"); manual {
+		return template
+	}
+	name := job.GetName()
+	return labels.Merge(template, labels.Set{"job-name": name, "batch.kubernetes.io/job-name": name})
 }
 
 // PodSelector returns the selector by which a Service, NetworkPolicy or
@@ -118,12 +167,75 @@ func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
 // An omitted namespace on either side matches any: rendered charts often set it
 // on only some objects, and a lost edge is worse than an uncertain one.
 func (b *builder) linkSelected(src source, selector labels.Selector, reason string) {
+	query := newPodQuery(selector)
 	for _, t := range b.targets {
 		sameNamespace := src.namespace == "" || t.unwritten || t.ref.Namespace == src.ref.Namespace
-		if sameNamespace && selector.Matches(t.labels) {
+		if sameNamespace && query.matches(t) {
 			b.link(src.ref, t.ref, Reason{Name: reason})
 		}
 	}
+}
+
+// newPodQuery tries each ordinal that selector names, and one that it does not,
+// which stands for all others.
+func newPodQuery(selector labels.Selector) podQuery {
+	requirements, _ := selector.Requirements()
+	var template, numbered []labels.Requirement
+	var ordinals, owners []string
+	for _, r := range requirements {
+		if r.Key() != podNameLabel && r.Key() != podIndexLabel {
+			template = append(template, r)
+			continue
+		}
+		numbered = append(numbered, r)
+		asked := r.Operator() == selection.Equals || r.Operator() == selection.In
+		for _, value := range r.ValuesUnsorted() {
+			if r.Key() == podNameLabel {
+				dash := strings.LastIndexByte(value, '-')
+				if asked && dash >= 0 {
+					owners = append(owners, value[:dash])
+				}
+				value = value[dash+1:]
+			}
+			if isOrdinal(value) {
+				ordinals = append(ordinals, value)
+			}
+		}
+	}
+	if len(numbered) == 0 {
+		return podQuery{selector: selector}
+	}
+	other := 0
+	for slices.Contains(ordinals, strconv.Itoa(other)) {
+		other++
+	}
+	return podQuery{
+		selector: selector,
+		ordinals: append(ordinals, strconv.Itoa(other)),
+		template: labels.NewSelector().Add(template...),
+		numbered: labels.NewSelector().Add(numbered...),
+		pod:      labels.Set{},
+		owners:   owners,
+	}
+}
+
+// isOrdinal reports whether s is a decimal number without leading zeros.
+func isOrdinal(s string) bool {
+	return s != "" && (s == "0" || s[0] != '0') && strings.Trim(s, "0123456789") == ""
+}
+
+// matches reports whether the selector matches a pod that t can have.
+func (q podQuery) matches(t selectorTarget) bool {
+	if t.statefulSet == "" || len(q.ordinals) == 0 {
+		return q.selector.Matches(t.labels)
+	}
+	if len(q.owners) > 0 && !slices.Contains(q.owners, t.statefulSet) {
+		return false
+	}
+	return q.template.Matches(t.labels) && slices.ContainsFunc(q.ordinals, func(ordinal string) bool {
+		q.pod[podNameLabel], q.pod[podIndexLabel] = t.statefulSet+"-"+ordinal, ordinal
+		return q.numbered.Matches(q.pod)
+	})
 }
 
 // serviceSelector selects nothing for a Service without a selector, and for an
