@@ -4,8 +4,6 @@ What may come next. There are no dates or versions. What Cartographer does today
 
 ## Ahead
 
-**Custom resources from a cluster.** `--cluster` does not read custom resources today. The idea is to find and list the kinds that a `--refs` file names, so that you do not have to export them first.
-
 **kubectl plugin.** Publish Cartographer in the krew index, so that it can be installed and run as `kubectl cartographer`.
 
 **Pictures without Graphviz.** PNG and SVG need Graphviz today. A renderer inside the binary would remove that need. Its size and license costs are not known yet, so Cartographer keeps using Graphviz for now.
@@ -22,6 +20,6 @@ What may come next. There are no dates or versions. What Cartographer does today
 
 **Built-in Kustomize or Helm.** Pipe the output of `kustomize build` or `helm template` into Cartographer.
 
-**More live cluster features**, apart from fixes and the item above.
+**More live cluster features**, apart from fixes.
 
 **Other export formats** (draw.io, D2, Cypher), view filters, and links guessed from DNS names.

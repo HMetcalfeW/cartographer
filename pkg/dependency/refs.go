@@ -162,6 +162,19 @@ func fieldPath(path string) []string {
 	return segments
 }
 
+// RuleKinds returns the kinds that rules name, as the kind that has a field or
+// the one that it refers to, each once and sorted by group and kind.
+func RuleKinds(rules []Rule) []schema.GroupKind {
+	var kinds []schema.GroupKind
+	for _, r := range rules {
+		kinds = append(kinds, r.source, r.field.target)
+	}
+	slices.SortFunc(kinds, func(a, b schema.GroupKind) int {
+		return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Kind, b.Kind))
+	})
+	return slices.Compact(kinds)
+}
+
 // SourcesOutside returns the source kinds of the rules that apply to none of
 // kinds, each once and sorted.
 func SourcesOutside(rules []Rule, kinds []schema.GroupKind) []string {

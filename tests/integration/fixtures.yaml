@@ -1,5 +1,5 @@
 ## Cartographer integration test fixtures.
-## Exercises: Workloads, Networking, Config, RBAC, Autoscaling.
+## Exercises: Workloads, Networking, Config, RBAC, Autoscaling, custom kinds (crd.yaml).
 ---
 apiVersion: v1
 kind: Secret
@@ -112,3 +112,25 @@ spec:
         target:
           type: Utilization
           averageUtilization: 80
+---
+apiVersion: example.com/v1
+kind: WidgetClass
+metadata:
+  name: standard
+---
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: gear
+  namespace: cartographer-test
+spec:
+  className: standard
+  secretName: db-creds
+---
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: loose
+  namespace: cartographer-test
+spec:
+  className: missing

@@ -9,6 +9,7 @@ NAMESPACE="cartographer-test"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BINARY="$ROOT_DIR/build/integration-test/cartographer"
+REFS="$SCRIPT_DIR/refs.yaml"
 PASS=0
 FAIL=0
 
@@ -192,6 +193,44 @@ else
     red "  FAIL: expected mutually exclusive error"
     FAIL=$((FAIL + 1))
 fi
+
+echo ""
+
+# ---------- test 8: custom kinds that a refs file names ----------
+
+bold "8. Test: --cluster --refs reads custom kinds"
+
+assert_not_contains "no custom kinds in JSON without --refs"    "$JSON_OUT" 'Widget'
+assert_not_contains "no custom kinds in DOT without --refs"     "$DOT_OUT" 'Widget'
+assert_not_contains "no custom kinds in Mermaid without --refs" "$MERMAID_OUT" 'Widget'
+PLAIN_ALL_NS=$("$BINARY" analyze --cluster -A -o json 2>/dev/null | { grep -F 'Widget' || true; })
+assert_not_contains "no custom kinds with -A without --refs"    "$PLAIN_ALL_NS" 'Widget'
+
+ERR_FILE=$(mktemp /tmp/cartographer-stderr-XXXXXX)
+
+REFS_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --refs "$REFS" -o json 2>"$ERR_FILE") ||
+    { cat "$ERR_FILE" >&2; exit 1; }
+REFS_ERR=$(cat "$ERR_FILE")
+
+assert_contains "Widget/gear present"          "$REFS_OUT" "\"$NAMESPACE/Widget.example.com/gear\""
+assert_contains "WidgetClass has no namespace" "$REFS_OUT" '"WidgetClass.example.com/standard"'
+assert_not_contains "no namespaced WidgetClass" "$REFS_OUT" "$NAMESPACE/WidgetClass"
+assert_contains "Widget names its class"       "$REFS_OUT" '"reason": "className"'
+assert_contains "Widget names its Secret"      "$REFS_OUT" '"reason": "secretName"'
+
+# Other findings of the whole cluster are expected, so only the Widget ones are asserted.
+CHECK_RC=0
+CHECK_OUT=$("$BINARY" check --cluster -A --refs "$REFS" 2>"$ERR_FILE") || CHECK_RC=$?
+CHECK_ERR=$(cat "$ERR_FILE")
+rm -f "$ERR_FILE"
+
+assert_contains "check exits 1" "exit $CHECK_RC" "exit 1"
+assert_contains "check finds the missing WidgetClass" "$CHECK_OUT" \
+    "$NAMESPACE/Widget.example.com/loose -> WidgetClass.example.com/missing (className): not in input"
+assert_not_contains "check does not report the existing class" "$CHECK_OUT" 'WidgetClass.example.com/standard'
+
+assert_not_contains "analyze looked the kinds up" "$REFS_ERR" 'discovery:'
+assert_not_contains "check looked the kinds up"   "$CHECK_ERR" 'discovery:'
 
 echo ""
 

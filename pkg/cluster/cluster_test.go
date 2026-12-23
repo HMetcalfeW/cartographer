@@ -173,6 +173,26 @@ func TestSupportedResources_Table(t *testing.T) {
 	}, clusterScoped)
 }
 
+func TestListsBuiltIn(t *testing.T) {
+	tests := []struct {
+		name string
+		kind string
+		want bool
+	}{
+		{name: "a core kind", kind: "Service", want: true},
+		{name: "a kind of a group", kind: "Ingress", want: true},
+		{name: "a custom kind", kind: "ClusterIssuer"},
+		{name: "a built-in kind that is not listed", kind: "Node"},
+		{name: "a resource name", kind: "services"},
+		{name: "no kind", kind: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ListsBuiltIn(tt.kind))
+		})
+	}
+}
+
 func TestConnect(t *testing.T) {
 	contexts := []struct {
 		name          string

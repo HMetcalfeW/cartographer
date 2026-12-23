@@ -24,13 +24,17 @@ type Options struct {
 	// ScopeFrom holds further objects whose CustomResourceDefinitions say which
 	// kinds are cluster-scoped, as those of objs do. They are not drawn.
 	ScopeFrom []*unstructured.Unstructured
+	// ClusterScoped holds kinds that have no namespace, besides those that a
+	// CustomResourceDefinition names, as an API server says of its own.
+	ClusterScoped []schema.GroupKind
 }
 
 type builder struct {
 	defaultNamespace string
 	excluded         map[string]bool
 	rules            []Rule
-	// customCluster holds the kinds that a CRD says are cluster-scoped.
+	// customCluster holds the kinds that a CRD or Options.ClusterScoped says are
+	// cluster-scoped.
 	customCluster map[schema.GroupKind]bool
 	// declared holds the objects in the input. The value is true when no
 	// declaration of the object wrote its namespace.
@@ -73,6 +77,9 @@ type source struct {
 func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 	b := newBuilder(opts)
 	b.customCluster = clusterScopedByCRD(objs, opts.ScopeFrom)
+	for _, gk := range opts.ClusterScoped {
+		b.customCluster[gk] = true
+	}
 	sources := make([]source, len(objs))
 	for i, obj := range objs {
 		sources[i] = b.declare(obj)

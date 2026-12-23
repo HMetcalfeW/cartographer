@@ -740,6 +740,53 @@ func TestRefs_ReasonInEveryFormat(t *testing.T) {
 	})
 }
 
+func TestRuleKinds(t *testing.T) {
+	gk := func(group, kind string) schema.GroupKind { return schema.GroupKind{Group: group, Kind: kind} }
+	tests := []struct {
+		name    string
+		configs []string
+		want    []schema.GroupKind
+	}{
+		{name: "no rules"},
+		{name: "an empty list", configs: []string{"nameReference: []\n"}},
+		{
+			name:    "sources and targets, each once, by group and kind",
+			configs: []string{kustomizeConfig},
+			want: []schema.GroupKind{
+				gk("", "Ingress"), gk("", "Secret"), gk("argoproj.io", "Rollout"),
+				gk("cert-manager.io", "Certificate"), gk("cert-manager.io", "ClusterIssuer"),
+				gk("cert-manager.io", "Issuer"),
+			},
+		},
+		{
+			name: "a kind with and without its group",
+			configs: []string{
+				entry("kind: Issuer", "kind: Certificate, path: spec/a"),
+				entry("kind: Issuer, group: cert-manager.io", "kind: Certificate, group: cert-manager.io, path: spec/b"),
+			},
+			want: []schema.GroupKind{
+				gk("", "Certificate"), gk("", "Issuer"),
+				gk("cert-manager.io", "Certificate"), gk("cert-manager.io", "Issuer"),
+			},
+		},
+		{
+			name:    "a source that is also a target",
+			configs: []string{entry("kind: Widget", "kind: Widget, path: spec/next")},
+			want:    []schema.GroupKind{gk("", "Widget")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var rules []dependency.Rule
+			for _, config := range tt.configs {
+				rules = append(rules, loadRules(t, config)...)
+			}
+
+			assert.Equal(t, tt.want, dependency.RuleKinds(rules))
+		})
+	}
+}
+
 func TestRefs_SourcesOutside(t *testing.T) {
 	rules := loadRules(t, kustomizeConfig)
 	kinds := []schema.GroupKind{

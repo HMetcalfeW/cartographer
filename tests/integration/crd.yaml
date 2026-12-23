@@ -1,0 +1,50 @@
+## The custom kinds of fixtures.yaml: one with a namespace and one without.
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  scope: Namespaced
+  names:
+    kind: Widget
+    listKind: WidgetList
+    plural: widgets
+    singular: widget
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            # A field that the schema does not name is dropped from the object.
+            spec:
+              type: object
+              properties:
+                className:
+                  type: string
+                secretName:
+                  type: string
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgetclasses.example.com
+spec:
+  group: example.com
+  scope: Cluster
+  names:
+    kind: WidgetClass
+    listKind: WidgetClassList
+    plural: widgetclasses
+    singular: widgetclass
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object

@@ -208,6 +208,11 @@ var supportedResources = []resourceType{
 	},
 }
 
+// ListsBuiltIn reports whether Fetch lists a built-in kind of this name.
+func ListsBuiltIn(kind string) bool {
+	return len(outsideTable([]schema.GroupKind{{Kind: kind}})) == 0
+}
+
 // Connect builds a client from a kubeconfig path and a context name. Empty
 // strings use the standard kubeconfig resolution and the current context. A
 // leading ~/ in the path stands for the home directory.

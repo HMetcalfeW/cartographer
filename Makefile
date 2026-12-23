@@ -80,6 +80,8 @@ integration-cluster-up:
 		kind create cluster --name $(INTEGRATION_CLUSTER) --wait 60s; \
 	fi
 	@kubectl create namespace $(INTEGRATION_NS) --dry-run=client -o yaml | kubectl apply -f -
+	@kubectl apply -f tests/integration/crd.yaml
+	@kubectl wait --for=condition=Established --timeout=60s -f tests/integration/crd.yaml
 	@kubectl apply -f tests/integration/fixtures.yaml
 	@kubectl -n $(INTEGRATION_NS) rollout status deployment/web --timeout=60s
 	@echo "Integration environment ready."

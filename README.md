@@ -277,7 +277,7 @@ This needs the `bash-completion` package, and it does not work in the bash 3.2 t
 
 - **A file, a folder or stdin.** `analyze` and `check` take a path, or `-`, or nothing for stdin. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder it is skipped with a warning (such as a Helm values file).
 - **Helm and Kustomize** are not run by Cartographer. Pipe their output in: `helm template ./chart | cartographer analyze -` or `kustomize build overlays/prod | cartographer check -`. A Helm chart folder is an error. In a Kustomize folder, the files are read as they are written.
-- **A live cluster.** `cartographer analyze --cluster -n prod` reads with your kubeconfig. Without `-n`, it uses the namespace of the context. Cluster-scoped objects are listed only with `-A`, except the ClusterRoleBindings that grant to ServiceAccounts of the namespace. A kind that you may not list is skipped with a warning. For ClusterRoleBindings without `-A`, only `-v` shows it. Custom resources are not read.
+- **A live cluster.** `cartographer analyze --cluster -n prod` reads with your kubeconfig. Without `-n`, it uses the namespace of the context. Cluster-scoped objects are listed only with `-A`, except the ClusterRoleBindings that grant to ServiceAccounts of the namespace. A kind that you may not list is skipped with a warning. For ClusterRoleBindings without `-A`, only `-v` shows it. With `--refs`, the kinds that the file names are read too (see [Custom resources](#custom-resources)).
 
 A reference without a namespace means the object in the same namespace. If there is none, it can mean the only object of that kind and name, when it or the referring object has no `metadata.namespace`. An object without a namespace is in `default`, or in the one that `-n` names.
 
@@ -381,10 +381,18 @@ Certificate.cert-manager.io/web
 
 - The reason is the last part of the field path, or the part before it when the last part is `name`.
 - `secretName` is not a reference here: cert-manager creates that Secret. When an Ingress uses it, tell `check` with `--assume-exists` or the annotation.
-- A custom cluster-scoped kind, such as `ClusterIssuer`, gets a namespace unless its CustomResourceDefinition is in the input. Then `check` can report it as missing.
+- A missing object of a custom cluster-scoped kind, such as `ClusterIssuer`, is shown with a namespace unless the `nameReference` entry gives the `group` and the scope is known. The scope is known from the CustomResourceDefinition in the input, or from the cluster that `--cluster` reads.
 - A `--refs` file adds references only. It does not change what selectors match.
 - A rule adds nothing when a built-in reference of the same object already names the same target. There is one exception. When the built-in reference is optional and the field of the rule is not, the rule adds its reason, so `check` reports a missing target.
 - The file that [Argo Rollouts publishes](https://raw.githubusercontent.com/argoproj/argo-rollouts/master/docs/features/kustomize/rollout-transform-kustomize-v5.yaml) works unchanged.
+- With `--cluster`, each kind that a `--refs` file names, on either side of a reference, is looked up on the server and read like a built-in kind. It is left out when the server does not have it. It is skipped with a warning when you may not list it. A cluster-scoped kind is read only with `-A`. This needs Kubernetes 1.30 or newer.
+- A rule that names a built-in kind without a group does not read a custom kind of that name from a cluster. Write the group.
+- A kind that no rule names is not read from a cluster. To read a custom workload, such as an OpenKruise CloneSet, one rule that is true of it is enough:
+
+```yaml
+nameReference:
+  - {kind: ConfigMap, fieldSpecs: [{kind: CloneSet, group: apps.kruise.io, path: spec/template/spec/volumes/configMap/name}]}
+```
 
 ### Supported kinds
 
