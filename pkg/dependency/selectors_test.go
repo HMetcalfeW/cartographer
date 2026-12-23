@@ -57,3 +57,53 @@ func TestPodSelector(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+func TestPodLabels(t *testing.T) {
+	object := func(apiVersion, kind, rest string) string {
+		return "apiVersion: " + apiVersion + "\nkind: " + kind + "\n" + rest + "\n"
+	}
+	named := func(apiVersion, kind, rest string) string {
+		return object(apiVersion, kind, "metadata: {name: x}\n"+rest)
+	}
+	const template = "spec: {template: {metadata: {labels: {app: api}}, spec: {containers: [{name: c}]}}}"
+
+	tests := []struct {
+		name     string
+		manifest string
+		ok       bool
+		labels   map[string]string
+	}{
+		{"Pod", object("v1", "Pod", "metadata: {name: x, labels: {app: api}}"), true, map[string]string{"app": "api"}},
+		{"Deployment", named("apps/v1", "Deployment", template), true, map[string]string{"app": "api"}},
+		{"CronJob", named("batch/v1", "CronJob",
+			"spec: {jobTemplate: {spec: {template: {metadata: {labels: {app: api}}}}}}"), true, map[string]string{"app": "api"}},
+		{"Deployment without a template", named("apps/v1", "Deployment", "spec: {}"), true, nil},
+		{"null labels", object("v1", "Pod", "metadata: {name: x, labels: null}"), true, nil},
+		{"custom workload", named("argoproj.io/v1alpha1", "Rollout", template), true, map[string]string{"app": "api"}},
+
+		{"custom Deployment without a template", named("example.com/v1", "Deployment", "spec: {}"), false, nil},
+		{"ConfigMap", object("v1", "ConfigMap", "metadata: {name: x, labels: {app: api}}"), false, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			podLabels, ok, err := dependency.PodLabels(parseOne(t, tt.manifest))
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.ok, ok)
+			assert.Len(t, podLabels, len(tt.labels))
+			for key, value := range tt.labels {
+				assert.Equal(t, value, podLabels.Get(key))
+			}
+		})
+	}
+
+	t.Run("labels that cannot be read", func(t *testing.T) {
+		podLabels, ok, err := dependency.PodLabels(parseOne(t,
+			object("v1", "Pod", "metadata: {name: x, labels: {app: api, version: 1.2}}")))
+
+		assert.True(t, ok)
+		assert.Nil(t, podLabels)
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "1.2")
+	})
+}

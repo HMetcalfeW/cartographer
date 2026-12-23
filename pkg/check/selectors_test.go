@@ -1,6 +1,7 @@
 package check_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -155,6 +156,7 @@ metadata: {name: api, namespace: shop}
 		{"a Deployment in the namespace", []string{deployment}, selectors, ""},
 		{"a CronJob in the namespace", []string{cronJob}, selectors, ""},
 		{"a custom workload in the namespace", []string{rollout}, selectors, ""},
+		{"a Deployment without a pod template", []string{selecting("apps/v1", "Deployment", "web", "{}")}, selectors, ""},
 		{"an excluded pod source still counts", []string{apiPod},
 			check.Options{Selectors: true, Excluded: only("shop/Pod/api")}, ""},
 
@@ -284,4 +286,144 @@ func TestRun_SelectorStaleEntries(t *testing.T) {
 
 	unread := check.Options{Selectors: true, Baseline: baseline, Read: unreadKind("StatefulSet")}
 	assert.Zero(t, check.Run(broken, unread).Stale)
+}
+
+// No pod template has the labels that Kubernetes sets on running pods, so a
+// selector that asks about one is neither a finding nor a skip.
+func TestRun_SelectorRuntimeLabels(t *testing.T) {
+	equals := func(key string) string { return service(`{selector: {app: apl, "` + key + `": x}}`) }
+	expression := func(operator, values string) string {
+		return "{matchLabels: {app: apl}, matchExpressions: [{key: statefulset.kubernetes.io/pod-name, operator: " +
+			operator + values + "}]}"
+	}
+	runtime := []string{
+		"kubernetes.io/hostname",
+		"k8s.io/x",
+		"statefulset.kubernetes.io/pod-name",
+		"apps.kubernetes.io/pod-index",
+		"batch.kubernetes.io/job-name",
+		"gateway.networking.k8s.io/gateway-name",
+		"job-name",
+		"controller-uid",
+		"pod-template-hash",
+		"controller-revision-hash",
+		"pod-template-generation",
+	}
+	written := []string{
+		"app.kubernetes.io/name",
+		"mykubernetes.io/x",
+		"kubernetes.io.example.com/x",
+		"myk8s.io/x",
+		"kubernetes.io",
+		"my-job-name",
+		"example.com/job-name",
+	}
+
+	for _, key := range runtime {
+		t.Run(key, func(t *testing.T) {
+			report := check.Run(build(t, apiPod, equals(key)), selectors)
+
+			assertFindings(t, report)
+			assertSkips(t, report)
+		})
+	}
+	for _, key := range written {
+		t.Run(key, func(t *testing.T) {
+			report := check.Run(build(t, apiPod, equals(key)), selectors)
+
+			assertFindings(t, report, emptySelector("shop/Service/api", "app=apl,"+key+"=x"))
+		})
+	}
+
+	operators := []struct{ operator, values string }{
+		{"In", ", values: [kafka-0]"},
+		{"NotIn", ", values: [kafka-0]"},
+		{"Exists", ""},
+		{"DoesNotExist", ""},
+	}
+	for _, o := range operators {
+		t.Run(o.operator, func(t *testing.T) {
+			report := check.Run(build(t, apiPod,
+				networkPolicy("{podSelector: "+expression(o.operator, o.values)+"}"),
+				budget("{selector: "+expression(o.operator, o.values)+"}"),
+			), selectors)
+
+			assertFindings(t, report)
+			assertSkips(t, report)
+		})
+	}
+
+	t.Run("no skip in a namespace without pods", func(t *testing.T) {
+		report := check.Run(build(t, equals("job-name")), selectors)
+
+		assertFindings(t, report)
+		assertSkips(t, report)
+	})
+}
+
+// Pods whose labels cannot be read may have any of them.
+func TestRun_SelectorUnreadableLabels(t *testing.T) {
+	const (
+		deployment = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec: {template: {metadata: {labels: {app: api-v2, version: 1.2}}, spec: {containers: [{name: c}]}}}
+`
+		cronJob = `
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: nightly, namespace: shop}
+spec: {jobTemplate: {spec: {template: {metadata: {labels: {on: true}}, spec: {containers: [{name: c}]}}}}}
+`
+		rollout = `
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: {name: web, namespace: shop}
+spec: {template: {metadata: {labels: [app]}, spec: {containers: [{name: c}]}}}
+`
+		pod = `
+apiVersion: v1
+kind: Pod
+metadata: {name: bad, namespace: shop, labels: {version: 2}}
+spec:
+  containers: [{name: c}]
+`
+	)
+	policy := networkPolicy("{podSelector: {matchLabels: {app: apl}}}")
+	disruption := budget("{selector: {matchLabels: {app: apl}}}")
+	elsewhere := strings.Replace(deployment, "namespace: shop", "namespace: monitoring", 1)
+
+	for name, source := range map[string]string{
+		"Deployment": deployment, "CronJob": cronJob, "custom workload": rollout, "Pod": pod,
+	} {
+		t.Run(name, func(t *testing.T) {
+			report := check.Run(build(t, apiPod, source, typoService, policy, disruption), selectors)
+
+			assertFindings(t, report)
+			assertSkips(t, report)
+		})
+	}
+
+	t.Run("the only pod source of the namespace", func(t *testing.T) {
+		report := check.Run(build(t, deployment, typoService), selectors)
+
+		assertFindings(t, report)
+		assertSkips(t, report)
+	})
+
+	t.Run("an excluded one still silences", func(t *testing.T) {
+		report := check.Run(build(t, apiPod, deployment, typoService),
+			check.Options{Selectors: true, Excluded: only("shop/Deployment/web")})
+
+		assertFindings(t, report)
+		assertSkips(t, report)
+	})
+
+	t.Run("in another namespace", func(t *testing.T) {
+		report := check.Run(build(t, apiPod, elsewhere, typoService), selectors)
+
+		assertFindings(t, report, typoFinding)
+		assertSkips(t, report)
+	})
 }

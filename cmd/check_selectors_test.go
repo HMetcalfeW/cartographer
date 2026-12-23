@@ -247,12 +247,71 @@ func TestCheckCommand_Selectors_ClusterWithoutPods(t *testing.T) {
 	}
 }
 
+// The label of a per-pod Service is one that the StatefulSet controller sets.
+func TestCheckCommand_Selectors_PodName(t *testing.T) {
+	const kafka = `
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: kafka}
+spec:
+  serviceName: kafka
+  selector: {matchLabels: {app: kafka}}
+  template:
+    metadata: {labels: {app: kafka}}
+    spec: {containers: [{name: kafka, image: "kafka:1"}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kafka}
+spec: {clusterIP: None, selector: {app: kafka}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kafka-0-external}
+spec:
+  type: LoadBalancer
+  ports: [{port: 9094}]
+  selector: {app: kafka, statefulset.kubernetes.io/pod-name: kafka-0}
+`
+
+	code, stdout, stderr := run(t, kafka, "check", "--selectors")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Empty(t, stdout)
+	assert.Empty(t, stderr)
+}
+
+func TestCheckCommand_Selectors_UnreadableLabels(t *testing.T) {
+	const badLabels = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  template:
+    metadata: {labels: {app: api, version: 1.2}}
+    spec: {containers: [{name: api, image: "api:1"}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api}
+spec: {selector: {app: api}}
+`
+
+	code, stdout, stderr := run(t, badLabels, "check", "--selectors")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Empty(t, stdout)
+	assert.Equal(t, 1, strings.Count(stderr, "Ignoring pod labels that are not a string map"), stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "\n"), stderr)
+}
+
 func TestCheckCommand_Selectors_Help(t *testing.T) {
 	code, stdout, stderr := run(t, "", "check", "--help")
 
 	assert.Equal(t, exitOK, code, stderr)
 	assert.Contains(t, stdout, "With --selectors, it also reports")
 	assert.Contains(t, stdout, "unless --cluster -A read the whole cluster.")
+	assert.Contains(t, stdout, "such as statefulset.kubernetes.io/pod-name, is not\nchecked.")
 	assert.Contains(t, stdout, "cartographer check ./manifests --selectors")
 	assert.Contains(t, stdout, "Also report selectors that match no pods")
 }
