@@ -112,12 +112,13 @@ func newAnalyzeCmd(global *globalOptions) *cobra.Command {
 	opts := &inputOptions{}
 	draw := &drawOptions{}
 	cmd := &cobra.Command{
-		Use:   "analyze [PATH | -]",
+		Use:   "analyze [PATH... | -]",
 		Short: "Analyze Kubernetes manifests and generate a dependency graph",
 		Long: `Show how the resources in Kubernetes manifests depend on each other.
 
 PATH is a manifest file or a directory of them. Without it, or with "-", the
-manifests are read from stdin.
+manifests are read from stdin. Several paths, of which one may be "-", are read
+as one input.
 
 The result is a tree on stdout. Use -o for another format and --out to write a
 file. Without -o, the extension of the file picks the format: .txt (tree),
@@ -134,11 +135,7 @@ namespace/Kind/name. Each part may be a glob.`,
   cartographer analyze --cluster --namespace prod --focus 'Service/*'`,
 		Args: pathArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path := ""
-			if len(args) > 0 {
-				path = args[0]
-			}
-			return runAnalyze(cmd, global, opts, draw, path)
+			return runAnalyze(cmd, global, opts, draw, args)
 		},
 	}
 
@@ -147,20 +144,19 @@ namespace/Kind/name. Each part may be a glob.`,
 	return cmd
 }
 
-func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, draw *drawOptions, path string) error {
-	if err := opts.validate(path); err != nil {
+func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, draw *drawOptions, paths []string) error {
+	if err := opts.validate(paths...); err != nil {
 		return err
 	}
 	if err := draw.validate(cmd); err != nil {
 		return err
 	}
 
-	inputs, err := opts.read(cmd, global, path)
+	in, err := opts.readAll(cmd, global, paths)
 	if err != nil {
 		return err
 	}
 
-	in := inputs[0]
 	g := in.graph()
 	if draw.pattern != nil {
 		roots, err := mustMatch(in, g, *draw.pattern, "--focus ")

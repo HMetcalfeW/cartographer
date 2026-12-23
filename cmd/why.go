@@ -17,7 +17,7 @@ const (
 
 type whyOptions struct {
 	input inputOptions
-	file  string
+	files []string
 }
 
 func newWhyCmd(global *globalOptions) *cobra.Command {
@@ -38,7 +38,7 @@ one resource: the one that it names in full, or else the only one it matches.
 Excluded resources, by default Pods and ReplicaSets that belong to another
 object, are not shown.
 
-The manifests are read from stdin, from the file or directory that --file
+The manifests are read from stdin, from the files and directories that --file
 names, or from a cluster with --cluster.
 
 The exit code is 0 on an answer, 1 when no path leads from SOURCE to TARGET,
@@ -53,8 +53,8 @@ and 2 on an error, such as a pattern that matches nothing.`,
 	}
 
 	opts.input.addFlags(cmd)
-	cmd.Flags().StringVarP(&opts.file, "file", "f", "",
-		"Manifest file or directory to read, or - for stdin (default: stdin)")
+	cmd.Flags().StringArrayVarP(&opts.files, "file", "f", nil,
+		"Manifest `file` or directory to read, or - for stdin; repeatable (default: stdin)")
 	return cmd
 }
 
@@ -63,12 +63,11 @@ func runWhy(cmd *cobra.Command, global *globalOptions, opts *whyOptions, args []
 	if err != nil {
 		return err
 	}
-	inputs, err := opts.input.read(cmd, global, opts.file)
+	in, err := opts.input.readAll(cmd, global, opts.files)
 	if err != nil {
 		return err
 	}
 
-	in := inputs[0]
 	g := in.graph()
 	if len(patterns) == 1 {
 		return writeDependents(cmd.OutOrStdout(), in, g, patterns[0])
@@ -82,14 +81,14 @@ func (o *whyOptions) validate(cmd *cobra.Command, args []string) ([]dependency.P
 	switch {
 	case o.input.cluster && named:
 		return nil, usagef("--cluster and --file are mutually exclusive")
-	case named && o.file == "":
+	case slices.Contains(o.files, ""):
 		return nil, usagef("--file is empty")
 	}
-	if err := o.input.validate(o.file); err != nil {
+	if err := o.input.validate(o.files...); err != nil {
 		return nil, err
 	}
 	// Ahead of load, whose message is about a PATH.
-	if !o.input.cluster && o.file == "" && isTerminal(cmd.InOrStdin()) {
+	if !o.input.cluster && !named && isTerminal(cmd.InOrStdin()) {
 		return nil, usagef(noInputForWhy)
 	}
 	patterns, err := parsePatterns(args)

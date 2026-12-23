@@ -20,7 +20,7 @@ const (
 	symlinkDirReason = "symlink to a directory"
 )
 
-// Skipped is a file, document or link that ParseDir found and did not read
+// Skipped is a file, document or link that ParseDir or ParseFile did not read
 // objects from.
 type Skipped struct {
 	Path, Reason string
@@ -77,6 +77,16 @@ func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, error) {
 	return p.objs, p.skipped, nil
 }
 
+// ParseFile reads one file as ParseDir reads a manifest that it finds, whatever
+// the name of the file ends in. A file without any object is not an error.
+func ParseFile(path string) ([]*unstructured.Unstructured, []Skipped, error) {
+	var p dirParser
+	if err := p.readManifest(path, path); err != nil {
+		return nil, nil, err
+	}
+	return p.objs, p.skipped, nil
+}
+
 // dirRoot rejects what ParseDir cannot take and resolves dir, because WalkDir
 // does not follow a root that is a symlink.
 func dirRoot(dir string) (string, error) {
@@ -109,14 +119,15 @@ func (p *dirParser) visit(path, name string, d fs.DirEntry) error {
 	if !isManifest(path) {
 		return nil
 	}
-	if d.Name() == "kustomization.yaml" || d.Name() == "kustomization.yml" {
+	return p.readManifest(path, name)
+}
+
+// readManifest reads path and reports it as name, as visit does.
+func (p *dirParser) readManifest(path, name string) error {
+	if base := filepath.Base(path); base == "kustomization.yaml" || base == "kustomization.yml" {
 		p.skip(name, kustomizeReason)
 		return nil
 	}
-	return p.readFile(path, name)
-}
-
-func (p *dirParser) readFile(path, name string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
