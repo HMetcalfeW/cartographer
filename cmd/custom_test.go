@@ -156,7 +156,7 @@ func TestAnalyzeCommand_CustomWorkloads_Tree(t *testing.T) {
 
 func TestCheckCommand_CustomWorkloads(t *testing.T) {
 	const from = "shop/Rollout.argoproj.io/checkout -> "
-	want := "ERROR " + from + "shop/ConfigMap/settings (envFrom): not in input\n" +
+	want := "ERROR " + from + "shop/ConfigMap/settings (envFrom): not in input\n  at stdin:2\n" +
 		"1 broken reference; 1 skipped (1 optional)\n"
 	refs := writeRefs(t, customRefs)
 
@@ -204,7 +204,7 @@ spec:
 	code, stdout, stderr := run(t, manifest, "check", "--refs", refs)
 
 	assert.Equal(t, exitFound, code, stderr)
-	assert.Equal(t, "ERROR shop/Rollout.argoproj.io/web -> shop/Secret/creds (secretName): not in input\n"+
+	assert.Equal(t, "ERROR shop/Rollout.argoproj.io/web -> shop/Secret/creds (secretName): not in input\n  at stdin:2\n"+
 		"1 broken reference; 1 skipped (1 optional)\n", stdout)
 }
 

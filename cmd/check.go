@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	formatText = "text"
-	formatJSON = "json"
+	formatText   = "text"
+	formatJSON   = "json"
+	formatGitHub = "github"
 )
 
-var reportFormats = []string{formatText, formatJSON}
+var reportFormats = []string{formatText, formatJSON, formatGitHub}
 
 type checkOptions struct {
 	input                 inputOptions
@@ -65,6 +66,12 @@ these too, and the annotation does not. A selector with a label that Kubernetes
 sets on running pods, such as statefulset.kubernetes.io/pod-name, is not
 checked.
 
+Each finding names the file and line where the object that it is about begins,
+and the Helm template if the manifest names one. What --cluster read has no
+file. With -o github, each finding is a GitHub workflow command, which marks
+that line of a pull request. Paths are written as given, so run it from the root
+of the repository.
+
 The exit code is 0 when nothing is found, 1 when something is, and 2 on an
 error.`,
 		Example: `  cartographer check ./manifests
@@ -76,6 +83,9 @@ error.`,
 
   # Also report a selector with a typo in a label.
   cartographer check ./manifests --selectors
+
+  # In a GitHub workflow, mark each finding on its line.
+  cartographer check ./manifests -o github
 
   # Accept what is missing today, then fail only on what is new.
   cartographer check ./manifests -o json --out baseline.json
@@ -94,7 +104,7 @@ error.`,
 	flags.BoolVar(&opts.images, "images", false, "Also report images that have no digest and either no tag or the tag latest")
 	flags.BoolVar(&opts.selectors, "selectors", false, "Also report selectors that match no pods")
 	flags.StringVar(&opts.baseline, "baseline", "", "Earlier JSON report whose findings are not reported again")
-	flags.StringVarP(&opts.format, "output", "o", formatText, "Report format: text or json")
+	flags.StringVarP(&opts.format, "output", "o", formatText, "Report format: text, json or github")
 	flags.StringVar(&opts.out, "out", "", "File to write the report to instead of stdout")
 	return cmd
 }
@@ -127,14 +137,20 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 		Baseline:     baseline,
 		Images:       opts.images,
 		Selectors:    opts.selectors,
+		Sources:      in.sources,
 	})
 	if !global.quiet {
 		printNotices(cmd.ErrOrStderr(), report.Warnings)
 	}
 
-	data := report.Text()
-	if opts.format == formatJSON {
+	var data string
+	switch opts.format {
+	case formatJSON:
 		data = report.JSON()
+	case formatGitHub:
+		data = report.GitHub()
+	default:
+		data = report.Text()
 	}
 	if err := writeOutput(cmd.OutOrStdout(), opts.out, []byte(data)); err != nil {
 		return err

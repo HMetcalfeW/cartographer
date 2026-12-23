@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -86,11 +87,25 @@ spec:
 `
 )
 
+// foundAt is the line where the From of a finding is declared, in the manifests
+// of these tests. A cluster has no lines, and its findings are not here.
+var foundAt = map[string]int{
+	missingCreds:   2,
+	missingService: 15,
+	"default/Pod/once -> default/Secret/gone (env)":                           2,
+	"shop/Pod/once -> shop/Secret/gone (env)":                                 2,
+	"default/Pod/web-1 -> default/Secret/gone (envFrom)":                      2,
+	"shop/PersistentVolumeClaim/logs -> PersistentVolume/absent (volumeName)": 20,
+}
+
 // wantReport is what check is to say. found holds "FROM -> TO (REASON)" lines,
-// skipped the same followed by why, and summary the last line of the text.
+// skipped the same followed by why, and summary the last line of the text. file
+// is where the text says that each finding is, and empty for stdin, and line is
+// that of a finding which foundAt lacks, when it has one.
 type wantReport struct {
 	found, skipped []string
-	summary        string
+	summary, file  string
+	line           int
 }
 
 func (w wantReport) code() int {
@@ -104,6 +119,9 @@ func (w wantReport) text() string {
 	var b strings.Builder
 	for _, line := range w.found {
 		b.WriteString("ERROR " + line + ": not in input\n")
+		if n := cmp.Or(foundAt[line], w.line); n > 0 {
+			fmt.Fprintf(&b, "  at %s:%d\n", cmp.Or(w.file, "stdin"), n)
+		}
 	}
 	if w.summary != "" {
 		b.WriteString(w.summary + "\n")
@@ -188,15 +206,18 @@ func TestCheckCommand_Sources(t *testing.T) {
 		name  string
 		stdin string
 		args  []string
+		at    string
 	}{
-		{name: "file", args: []string{file}},
-		{name: "directory", args: []string{dir}},
+		{name: "file", args: []string{file}, at: file},
+		{name: "directory", args: []string{dir}, at: filepath.Join(dir, "shop.yaml")},
 		{name: "stdin as -", stdin: brokenShop, args: []string{"-"}},
 		{name: "stdin without PATH", stdin: brokenShop},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertCheck(t, tt.stdin, shopBroken(), tt.args...)
+			want := shopBroken()
+			want.file = tt.at
+			assertCheck(t, tt.stdin, want, tt.args...)
 		})
 	}
 
@@ -211,8 +232,8 @@ func TestCheckCommand_Sources(t *testing.T) {
 
 func TestCheckCommand_ReportDocuments(t *testing.T) {
 	_, text, _ := run(t, brokenShop, "check")
-	assert.Equal(t, "ERROR "+missingCreds+": not in input\n"+
-		"ERROR "+missingService+": not in input\n"+
+	assert.Equal(t, "ERROR "+missingCreds+": not in input\n  at stdin:2\n"+
+		"ERROR "+missingService+": not in input\n  at stdin:15\n"+
 		"2 broken references; 1 skipped (1 optional)\n", text)
 
 	_, asText, _ := run(t, brokenShop, "check", "--output", "text")
@@ -222,11 +243,12 @@ func TestCheckCommand_ReportDocuments(t *testing.T) {
 	assert.JSONEq(t, `{
 		"schemaVersion": 1,
 		"findings": [
-			{"from": "shop/Deployment/api", "to": "shop/Secret/api-creds", "reason": "envFrom"},
-			{"from": "shop/Ingress/web", "to": "shop/Service/web-svc", "reason": "ingressBackend"}
+			{"from": "shop/Deployment/api", "to": "shop/Secret/api-creds", "reason": "envFrom", "line": 2},
+			{"from": "shop/Ingress/web", "to": "shop/Service/web-svc", "reason": "ingressBackend", "line": 15}
 		],
 		"skipped": [
-			{"from": "shop/Deployment/api", "to": "shop/ConfigMap/flags", "reason": "envFrom", "why": "optional"}
+			{"from": "shop/Deployment/api", "to": "shop/ConfigMap/flags", "reason": "envFrom", "why": "optional",
+				"line": 2}
 		]
 	}`, document)
 }
@@ -280,7 +302,7 @@ func TestCheckCommand_FlagsAreValidatedFirst(t *testing.T) {
 		{name: "assume-exists parts", args: []string{"--cluster", "--assume-exists", "a/b/c/d"}, want: []string{"--assume-exists: invalid pattern", usage}},
 		{name: "assume-exists glob", args: []string{"--cluster", "--assume-exists", "Secret/["}, want: []string{"--assume-exists: invalid pattern", usage}},
 		{name: "assume-exists empty part", args: []string{"--cluster", "--assume-exists", "Secret/"}, want: []string{"empty part", usage}},
-		{name: "format", args: []string{"--cluster", "-o", "yaml"}, want: []string{`unknown output format "yaml": use text or json`, usage}},
+		{name: "format", args: []string{"--cluster", "-o", "yaml"}, want: []string{`unknown output format "yaml": use text, json or github`, usage}},
 		{name: "empty file name", args: []string{"--cluster", "--out", ""}, want: []string{"--out is empty", usage}},
 		{name: "baseline from stdin", args: []string{"--cluster", "--baseline", "-"}, want: []string{"--baseline takes a file", usage}},
 		{name: "baseline that is absent", args: []string{"--cluster", "--baseline", absent}, want: []string{noBaseline}},
@@ -941,9 +963,9 @@ const (
 	imageNginx   = "shop/Deployment/web -> nginx:latest (unpinnedImage)"
 	imageOwned   = "shop/Pod/web-1 -> nginx:latest (unpinnedImage)"
 
-	errorGone   = "ERROR " + missingGone + ": not in input\n"
-	warnBusybox = "WARN shop/Deployment/web -> busybox: image has no fixed tag or digest\n"
-	warnNginx   = "WARN shop/Deployment/web -> nginx:latest: image has no fixed tag or digest\n"
+	errorGone   = "ERROR " + missingGone + ": not in input\n  at stdin:2\n"
+	warnBusybox = "WARN shop/Deployment/web -> busybox: image has no fixed tag or digest\n  at stdin:2\n"
+	warnNginx   = "WARN shop/Deployment/web -> nginx:latest: image has no fixed tag or digest\n  at stdin:2\n"
 )
 
 // assertImages runs "check --images args" in text and in JSON, on stdout and in
@@ -1008,7 +1030,7 @@ func TestCheckCommand_Images(t *testing.T) {
 	t.Run("an owned Pod that is not excluded", func(t *testing.T) {
 		assertImages(t, floating,
 			errorGone+warnBusybox+warnNginx+
-				"WARN shop/Pod/web-1 -> nginx:latest: image has no fixed tag or digest\n"+
+				"WARN shop/Pod/web-1 -> nginx:latest: image has no fixed tag or digest\n  at stdin:14\n"+
 				"1 broken reference; 3 unpinned images\n",
 			wantReport{found: []string{missingGone, imageBusybox, imageNginx, imageOwned}}, "--exclude", "")
 	})
@@ -1041,7 +1063,8 @@ func TestCheckCommand_Images(t *testing.T) {
     {
       "from": "shop/Deployment/web",
       "to": "shop/Secret/gone",
-      "reason": "envFrom"
+      "reason": "envFrom",
+      "line": 2
     }
   ],
   "skipped": []

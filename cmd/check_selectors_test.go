@@ -60,10 +60,14 @@ spec:
 
 func TestCheckCommand_Selectors_Text(t *testing.T) {
 	t.Run("two", func(t *testing.T) {
-		code, stdout, stderr := run(t, "", "check", writeTestInput(t, selectorShop), "--selectors")
+		file := writeTestInput(t, selectorShop)
+
+		code, stdout, stderr := run(t, "", "check", file, "--selectors")
 
 		assert.Equal(t, exitFound, code)
-		assert.Equal(t, policyWarn+serviceWarn+"0 broken references; 2 empty selectors\n", stdout)
+		assert.Equal(t, policyWarn+"  at "+file+":13 (shop/templates/networkpolicy.yaml)\n"+
+			serviceWarn+"  at "+file+":4 (shop/templates/service.yaml)\n"+
+			"0 broken references; 2 empty selectors\n", stdout)
 		assert.Empty(t, stderr)
 	})
 
@@ -71,7 +75,8 @@ func TestCheckCommand_Selectors_Text(t *testing.T) {
 		code, stdout, stderr := run(t, selectorShop, "check", "-", "--selectors", "--exclude", "NetworkPolicy")
 
 		assert.Equal(t, exitFound, code, stderr)
-		assert.Equal(t, serviceWarn+"0 broken references; 1 empty selector; 1 skipped (1 excluded)\n", stdout)
+		assert.Equal(t, serviceWarn+"  at stdin:4 (shop/templates/service.yaml)\n"+
+			"0 broken references; 1 empty selector; 1 skipped (1 excluded)\n", stdout)
 	})
 
 	t.Run("none", func(t *testing.T) {
@@ -105,12 +110,37 @@ func TestCheckCommand_Selectors_JSON(t *testing.T) {
 	assert.JSONEq(t, `{
 		"schemaVersion": 1,
 		"findings": [
-			{"from": "default/NetworkPolicy/shop-api", "to": "app.kubernetes.io/name=apl", "reason": "emptySelector"},
+			{"from": "default/NetworkPolicy/shop-api", "to": "app.kubernetes.io/name=apl", "reason": "emptySelector",
+				"line": 13, "template": "shop/templates/networkpolicy.yaml"},
 			{"from": "default/Service/shop-api", "to": "app.kubernetes.io/instance=shop,app.kubernetes.io/name=apl",
-				"reason": "emptySelector"}
+				"reason": "emptySelector", "line": 4, "template": "shop/templates/service.yaml"}
 		],
 		"skipped": []
 	}`, stdout)
+}
+
+func TestCheckCommand_Selectors_GitHub(t *testing.T) {
+	const (
+		policy = "selects no pods in the input; at shop.yaml:13 (shop/templates/networkpolicy.yaml)\n"
+		svc    = "selects no pods in the input; at shop.yaml:4 (shop/templates/service.yaml)\n"
+	)
+	t.Chdir(t.TempDir())
+	writeFile(t, "shop.yaml", selectorShop)
+
+	code, stdout, stderr := run(t, "", "check", "shop.yaml", "--selectors", "-o", "github")
+
+	assert.Equal(t, exitFound, code, stderr)
+	assert.Equal(t, "::warning file=shop.yaml,line=13,title=cartographer::"+
+		"default/NetworkPolicy/shop-api -> app.kubernetes.io/name=apl: "+policy+
+		"::warning file=shop.yaml,line=4,title=cartographer::"+
+		"default/Service/shop-api -> app.kubernetes.io/instance=shop,app.kubernetes.io/name=apl: "+svc+
+		"0 broken references; 2 empty selectors\n", stdout)
+	assert.Empty(t, stderr)
+
+	code, stdout, stderr = run(t, strings.ReplaceAll(selectorShop, "apl", "api"), "check", "--selectors", "-o", "github")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Empty(t, stdout)
 }
 
 func TestCheckCommand_Selectors_Baseline(t *testing.T) {

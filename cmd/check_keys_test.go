@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,7 +59,9 @@ spec:
         - {name: config, configMap: {name: shop-api}}
 `
 	keyFindings = `ERROR default/Deployment/shop-api -> default/ConfigMap/shop-api (volume): key "ap.yaml" not in input
+  at %[1]s:23 (shop/templates/deployment.yaml)
 ERROR default/Deployment/shop-api -> default/Secret/shop-api (env): key "passwrd" not in input
+  at %[1]s:23 (shop/templates/deployment.yaml)
 2 broken references
 `
 	secretMarker = "marker-value-7f3a"
@@ -70,10 +73,12 @@ func wholeKeyShop() string {
 }
 
 func TestCheckCommand_Keys_Text(t *testing.T) {
-	code, stdout, stderr := run(t, "", "check", writeTestInput(t, keyShop))
+	file := writeTestInput(t, keyShop)
+
+	code, stdout, stderr := run(t, "", "check", file)
 
 	assert.Equal(t, exitFound, code)
-	assert.Equal(t, keyFindings, stdout)
+	assert.Equal(t, fmt.Sprintf(keyFindings, file), stdout)
 	assert.Empty(t, stderr)
 }
 
@@ -92,8 +97,10 @@ func TestCheckCommand_Keys_JSON(t *testing.T) {
 	assert.JSONEq(t, `{
 		"schemaVersion": 1,
 		"findings": [
-			{"from": "default/Deployment/shop-api", "to": "default/ConfigMap/shop-api", "reason": "volume", "key": "ap.yaml"},
-			{"from": "default/Deployment/shop-api", "to": "default/Secret/shop-api", "reason": "env", "key": "passwrd"}
+			{"from": "default/Deployment/shop-api", "to": "default/ConfigMap/shop-api", "reason": "volume", "key": "ap.yaml",
+				"line": 23, "template": "shop/templates/deployment.yaml"},
+			{"from": "default/Deployment/shop-api", "to": "default/Secret/shop-api", "reason": "env", "key": "passwrd",
+				"line": 23, "template": "shop/templates/deployment.yaml"}
 		],
 		"skipped": []
 	}`, stdout)
@@ -142,7 +149,7 @@ data: {token: eA==}
 		{name: "without -n", code: exitOK},
 		{name: "-n of another namespace", args: []string{"-n", "shop"}, code: exitOK},
 		{name: "-n of the Secret", args: []string{"-n", "monitoring"}, code: exitFound,
-			want: "ERROR monitoring/Deployment/api -> monitoring/Secret/db-creds (env): key \"password\" not in input\n" +
+			want: "ERROR monitoring/Deployment/api -> monitoring/Secret/db-creds (env): key \"password\" not in input\n  at stdin:2\n" +
 				"1 broken reference\n"},
 	}
 	for _, tt := range tests {

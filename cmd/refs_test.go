@@ -305,7 +305,7 @@ func TestCheckCommand_Refs(t *testing.T) {
 		code, stdout, stderr := run(t, broken, "check", "--refs", refs)
 
 		assert.Equal(t, exitFound, code, stderr)
-		assert.Equal(t, "ERROR "+finding+": not in input\n1 broken reference\n", stdout)
+		assert.Equal(t, "ERROR "+finding+": not in input\n  at stdin:2\n1 broken reference\n", stdout)
 	})
 
 	t.Run("as JSON", func(t *testing.T) {

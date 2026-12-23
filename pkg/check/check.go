@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+	"github.com/HMetcalfeW/cartographer/pkg/parser"
 )
 
 // The values of Skip.Why.
@@ -91,6 +92,9 @@ type Report struct {
 	Warnings []string
 	// Stale counts the baseline entries that no broken reference matches.
 	Stale int
+	// Sources says, by ID, where objects are first declared. The outputs give a
+	// finding and a skip the location of its From.
+	Sources map[string]parser.Source
 }
 
 // Options adjusts Run.
@@ -116,6 +120,9 @@ type Options struct {
 	// whose selector matches no pods in the input. Without it, Baseline entries
 	// about selectors are neither used nor counted as stale.
 	Selectors bool
+	// Sources says where the objects of the graph are declared. It only adds to
+	// the outputs, and no escape or baseline depends on it.
+	Sources parser.Sources
 }
 
 // candidate is one reason of an edge whose To is not declared.
@@ -152,7 +159,8 @@ type checker struct {
 // not modify g.
 func Run(g *dependency.Graph, opts Options) Report {
 	c := newChecker(g, opts)
-	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g)}
+	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
+		Sources: sourcesByID(g, opts.Sources)}
 
 	matched := make(map[Finding]bool)
 	for _, x := range c.candidates(g) {
@@ -180,6 +188,17 @@ func Run(g *dependency.Graph, opts Options) Report {
 	}
 
 	return report
+}
+
+// sourcesByID takes the source of the first declaration of each object of g.
+func sourcesByID(g *dependency.Graph, sources parser.Sources) map[string]parser.Source {
+	byID := make(map[string]parser.Source, len(sources))
+	for _, n := range g.Nodes {
+		if source, ok := sources[g.Object(n.Ref)]; ok {
+			byID[n.ID()] = source
+		}
+	}
+	return byID
 }
 
 // add files f under the findings, or under the skips when why names an escape.

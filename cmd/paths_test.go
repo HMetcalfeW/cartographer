@@ -89,7 +89,8 @@ func TestPaths_Check(t *testing.T) {
 		args  []string
 		want  wantReport
 	}{
-		{name: "one path alone", args: []string{app}, want: brokenPaths()},
+		{name: "one path alone", args: []string{app},
+			want: wantReport{found: brokenPaths().found, summary: brokenPaths().summary, file: app, line: 2}},
 		{name: "two files", args: []string{app, base}, want: whole},
 		{name: "in the other order", args: []string{base, app}, want: whole},
 		{name: "a file and a folder", args: []string{app, folder}, want: whole},
