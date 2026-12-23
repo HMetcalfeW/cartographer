@@ -133,6 +133,36 @@ func TestCheckCommand_Ports_Namespace(t *testing.T) {
 		"1 broken reference\n", stdout)
 }
 
+// Without -n the Deployment is only a guess, so the test Pod is not blamed.
+func TestCheckCommand_Ports_GuessedSource(t *testing.T) {
+	const input = `apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: web}, ports: [{port: 80, targetPort: http}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec: {template: {metadata: {labels: {app: web}}, spec: {containers: [{name: c, ports: [{name: web, containerPort: 80}]}]}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: test, namespace: shop, labels: {app: web}}
+spec: {containers: [{name: t}]}
+`
+
+	code, stdout, stderr := run(t, input, "check")
+
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Empty(t, stdout)
+
+	code, stdout, stderr = run(t, input, "check", "-n", "shop")
+
+	assert.Equal(t, exitFound, code, stderr)
+	assert.Equal(t, "ERROR shop/Service/web -> shop/Deployment/web (selector): port http not in input\n"+
+		"1 broken reference\n", stdout)
+}
+
 func TestCheckCommand_Ports_Exclude(t *testing.T) {
 	code, stdout, stderr := run(t, portShop, "check", "--exclude", "Ingress")
 

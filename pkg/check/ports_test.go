@@ -406,12 +406,17 @@ func TestRun_TargetPortsOfWorkloads(t *testing.T) {
 }
 
 // A Service selects pods of its own namespace only. The graph also guesses those
-// elsewhere when one side writes none.
+// elsewhere when one side writes none, and then nothing is said of the Service.
 func TestRun_TargetPortsNamespaces(t *testing.T) {
 	unwritten := func(manifest string) string { return strings.Replace(manifest, ", namespace: shop", "", 1) }
 	service := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
 	lacks := portPod("one", listening("web"))
 	finding := []check.Finding{targetFinding("one", "http")}
+	deployment := func(name string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n" +
+			"spec: {template: {metadata: {labels: {app: web}}, spec: " + listening(name) + "}}"
+	}
+	testPod := portPod("test", "{containers: [{name: t}]}")
 
 	tests := []struct {
 		name string
@@ -423,9 +428,13 @@ func TestRun_TargetPortsNamespaces(t *testing.T) {
 		{"pod without a namespace", build(t, service, unwritten(lacks)), nil},
 		{"neither writes one", build(t, unwritten(service), unwritten(lacks)),
 			[]check.Finding{{From: "default/Service/web", To: "default/Pod/one", Reason: "selector", Port: "http"}}},
-		{"a guessed pod is not blamed", build(t, service, lacks, unwritten(portPod("two", listening("web")))), finding},
-		{"a guessed pod supplies no name", build(t, service, lacks, unwritten(portPod("two", listening("http")))), finding},
-		{"a guessed pod that cannot be read", build(t, service, lacks, unwritten(portPod("two", "[a]"))), finding},
+		{"a guessed pod is not blamed", build(t, service, lacks, unwritten(portPod("two", listening("web")))), nil},
+		{"a guessed pod may have the name", build(t, service, lacks, unwritten(portPod("two", listening("http")))), nil},
+		{"a guessed Deployment has the name", build(t, service, deployment("http"), testPod), nil},
+		{"the Deployment with the name is in the namespace", buildIn(t, "shop", service, deployment("http"), testPod), nil},
+		{"a guessed Deployment lacks the name", build(t, service, deployment("web"), testPod), nil},
+		{"the Deployment without the name is in the namespace", buildIn(t, "shop", service, deployment("web"), testPod),
+			[]check.Finding{{From: "shop/Service/web", To: "shop/Deployment/web", Reason: "selector", Port: "http"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

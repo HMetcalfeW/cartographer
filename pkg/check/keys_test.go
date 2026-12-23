@@ -98,12 +98,20 @@ func TestRun_Keys(t *testing.T) {
 
 // The key that a subPath takes is the path after cleaning.
 func TestRun_KeysSubPathIsCleaned(t *testing.T) {
-	pod := keyPod("{volumes: [{name: v, secret: {secretName: cfg}}]," +
-		" containers: [{volumeMounts: [{name: v, mountPath: /m, subPath: ./dir/../K}]}]}")
+	tests := []struct{ name, subPath, key string }{
+		{"a path that cleans to the key", "./dir/../K", "K"},
+		{"a key that starts with a dot", ".dockerconfigjson", ".dockerconfigjson"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := keyPod("{volumes: [{name: v, secret: {secretName: cfg}}]," +
+				" containers: [{volumeMounts: [{name: v, mountPath: /m, subPath: " + tt.subPath + "}]}]}")
 
-	report := check.Run(build(t, pod, object("Secret", "data: {a: eA==}")), check.Options{})
+			report := check.Run(build(t, pod, object("Secret", "data: {a: eA==}")), check.Options{})
 
-	assertOutcome(t, report, missingKey("volume", "Secret", "K"), "")
+			assertOutcome(t, report, missingKey("volume", "Secret", tt.key), "")
+		})
+	}
 }
 
 func TestRun_KeysOfWorkloads(t *testing.T) {

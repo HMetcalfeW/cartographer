@@ -326,12 +326,18 @@ func missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if !ok || s.external || s.headless || len(s.targets) == 0 {
 			continue
 		}
-		pods, ok := readSources(g, selected[n.Ref])
+		sources := selected[n.Ref]
+		// A Service selects pods of its own namespace only. The graph also guesses
+		// sources elsewhere, and one of those may be the one that has the name.
+		if slices.ContainsFunc(sources, func(r dependency.Ref) bool { return r.Namespace != n.Namespace }) {
+			continue
+		}
+		pods, ok := readSources(g, sources)
 		if !ok {
 			continue
 		}
 		for _, name := range s.targets {
-			for _, to := range sourcesWithout(selected[n.Ref], pods, name) {
+			for _, to := range sourcesWithout(sources, pods, name) {
 				f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: name}
 				found = append(found, partCandidate{from: n.Ref, to: to, finding: f})
 			}
@@ -340,12 +346,12 @@ func missingTargetPorts(g *dependency.Graph) []partCandidate {
 	return found
 }
 
-// selectedSources returns the pod sources that each object selects in its own
-// namespace. Those that the graph guesses elsewhere say nothing about it.
+// selectedSources returns the pod sources that the graph links to each object
+// by its selector.
 func selectedSources(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
 	selected := make(map[dependency.Ref][]dependency.Ref)
 	for _, e := range g.Edges {
-		if e.From.Namespace == e.To.Namespace && slices.ContainsFunc(e.Reasons, func(r dependency.Reason) bool { return r.Name == reasonSelector }) {
+		if slices.ContainsFunc(e.Reasons, func(r dependency.Reason) bool { return r.Name == reasonSelector }) {
 			selected[e.From] = append(selected[e.From], e.To)
 		}
 	}
