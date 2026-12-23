@@ -65,17 +65,23 @@ func BuiltInGroup(group string) bool {
 }
 
 // Node is one object in a Graph. Declared is false when the object is only
-// known because something refers to it.
+// known because something refers to it. Created is true for such an object when
+// something in the input makes it, and false for all of them when the input was
+// read from a cluster.
 type Node struct {
 	Ref
 	Declared bool
+	Created  bool
 }
 
 // Reason is one way an edge's From depends on its To, such as "envFrom".
-// Optional is true only if every such reference is marked optional.
+// Optional is true only if every such reference is marked optional. Creates is
+// true when From makes To and no reference of this Name needs it. The Name
+// cannot tell: a refs file names a reason after its field.
 type Reason struct {
 	Name     string
 	Optional bool
+	Creates  bool
 }
 
 // Edge joins two nodes once, however many reasons there are for it.

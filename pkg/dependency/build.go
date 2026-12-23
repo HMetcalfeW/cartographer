@@ -27,6 +27,10 @@ type Options struct {
 	// ClusterScoped holds kinds that have no namespace, besides those that a
 	// CustomResourceDefinition names, as an API server says of its own.
 	ClusterScoped []schema.GroupKind
+	// FromCluster says that objects were read from a cluster, where what is not
+	// among them does not exist, whatever was meant to make it. No Node is then
+	// Created.
+	FromCluster bool
 }
 
 type builder struct {
@@ -44,6 +48,10 @@ type builder struct {
 	byName       map[nameKey][]Ref // declared, whatever the API group and namespace
 	targets      []selectorTarget
 	edges        map[edgeKey][]Reason
+	// made holds what a maker makes, which edges cannot say once a reference of
+	// the same name has joined the maker's link.
+	made        map[Ref]bool
+	fromCluster bool
 	// builtIn holds the links of the built-in references, each with whether one
 	// of its reasons is required. The rules of refs files mostly do not repeat
 	// them.
@@ -111,6 +119,8 @@ func newBuilder(opts Options) *builder {
 		generated:        make(map[string]int),
 		byName:           make(map[nameKey][]Ref),
 		edges:            make(map[edgeKey][]Reason),
+		made:             make(map[Ref]bool),
+		fromCluster:      opts.FromCluster,
 		grouped:          make(map[schema.GroupKind][]pathRules),
 	}
 	for _, kind := range opts.ExcludeKinds {
@@ -169,25 +179,33 @@ func (b *builder) link(from, to Ref, reason Reason) {
 	}
 	k := edgeKey{from, to}
 	b.edges[k] = addReason(b.edges[k], reason)
+	if reason.Creates {
+		b.made[to] = true
+	}
 }
 
-// links returns the links made so far, each with whether a reason of it is
-// required.
+// links returns the pairs that the references so far link, each with whether one
+// of them is required. What a maker makes is no reference.
 func (b *builder) links() map[idPair]bool {
-	required := func(r Reason) bool { return !r.Optional }
 	pairs := make(map[idPair]bool, len(b.edges))
 	for k, reasons := range b.edges {
 		pair := idPair{k.from.ID(), k.to.ID()}
-		pairs[pair] = pairs[pair] || slices.ContainsFunc(reasons, required)
+		for _, r := range reasons {
+			if !r.Creates {
+				pairs[pair] = pairs[pair] || !r.Optional
+			}
+		}
 	}
 	return pairs
 }
 
-// addReason merges reasons of one name. One required use makes it required.
+// addReason merges reasons of one name. One required use makes it required, and
+// one reference makes it a reference rather than a maker's link.
 func addReason(reasons []Reason, reason Reason) []Reason {
 	for i, r := range reasons {
 		if r.Name == reason.Name {
 			reasons[i].Optional = r.Optional && reason.Optional
+			reasons[i].Creates = r.Creates && reason.Creates
 			return reasons
 		}
 	}
@@ -211,9 +229,14 @@ func (b *builder) graph() *Graph {
 		declared[one[r]] = declared[one[r]] || isDeclared
 	}
 
+	made := make(map[Ref]bool, len(b.made))
+	for r := range b.made {
+		made[one[r]] = !b.fromCluster
+	}
+
 	g := &Graph{Nodes: make([]Node, 0, len(declared)), Edges: make([]Edge, 0, len(edges))}
 	for r, isDeclared := range declared {
-		g.Nodes = append(g.Nodes, Node{Ref: r, Declared: isDeclared})
+		g.Nodes = append(g.Nodes, Node{Ref: r, Declared: isDeclared, Created: !isDeclared && made[r]})
 	}
 	for k, reasons := range edges {
 		g.Edges = append(g.Edges, Edge{From: k.from, To: k.to, Reasons: reasons})

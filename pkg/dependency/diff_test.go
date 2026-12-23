@@ -1269,12 +1269,12 @@ func TestDiff_ChangedHostileNames(t *testing.T) {
 func TestCompare_ChangedOwner(t *testing.T) {
 	secret := func(value string) string {
 		return "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: s, ownerReferences: " +
-			"[{apiVersion: external-secrets.io/v1, kind: ExternalSecret, name: db, uid: u}]}\n" +
+			"[{apiVersion: bitnami.com/v1alpha1, kind: SealedSecret, name: db, uid: u}]}\n" +
 			"data: {k: " + value + "}\n"
 	}
 	const (
-		owner = "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: s}\n"
-		id    = "s/ExternalSecret.external-secrets.io/db"
+		owner = "apiVersion: bitnami.com/v1alpha1\nkind: SealedSecret\nmetadata: {name: db, namespace: s}\n"
+		id    = "s/SealedSecret.bitnami.com/db"
 	)
 	before, after := secret("b25l"), secret("dHdv")
 

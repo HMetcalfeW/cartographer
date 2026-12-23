@@ -788,3 +788,30 @@ spec: {serviceAccountName: "sa\u202E"}
 			dependency.GenerateTree(g, dependency.TreeOptions{Bare: true}))
 	})
 }
+
+func TestGenerateTree_Created(t *testing.T) {
+	g := buildYAML(t, `
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: web}
+spec: {secretName: web-tls}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  volumes:
+    - {name: tls, secret: {secretName: web-tls}}
+    - {name: other, secret: {secretName: absent}}
+`, dependency.Options{})
+
+	assert.Equal(t, lines(
+		"Certificate.cert-manager.io/web",
+		"└─ Secret/web-tls (created)      creates",
+		"Pod/web",
+		"├─ Secret/absent (not in input)  volume",
+		"└─ Secret/web-tls (created) (*)  volume",
+		"",
+		"(*) shown above",
+	), dependency.GenerateTree(g, dependency.TreeOptions{Bare: true}))
+}
