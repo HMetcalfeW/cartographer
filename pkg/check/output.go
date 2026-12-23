@@ -94,6 +94,11 @@ func (f Finding) message() string {
 	case reasonEmptySelector:
 		return fmt.Sprintf("%s -> %s: selects no pods in the input", from, to)
 	}
+	// Only a probe or lifecycle hook names a port of its own object.
+	if f.From == f.To && f.Port != "" {
+		return fmt.Sprintf(`%s (%s): port "%s" not in its container`,
+			from, dependency.PrintableText(f.Reason), dependency.PrintableText(f.Port))
+	}
 	return fmt.Sprintf("%s -> %s (%s): %snot in input", from, to, dependency.PrintableText(f.Reason), f.part())
 }
 
@@ -104,6 +109,8 @@ func (f Finding) part() string {
 		return `key "` + dependency.PrintableText(f.Key) + `" `
 	case f.Port != "":
 		return "port " + dependency.PrintableText(f.Port) + " "
+	case f.Section != "":
+		return `section "` + dependency.PrintableText(f.Section) + `" `
 	}
 	return ""
 }
