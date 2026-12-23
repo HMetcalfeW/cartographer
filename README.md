@@ -237,7 +237,7 @@ cartographer diff examples/shop.yaml examples/shop-next.yaml
 
 ### version and completion
 
-`cartographer version` prints the version, commit and build date. A binary from `go install` prints `dev` and `unknown`.
+`cartographer version` prints the version, commit and build date. A binary from `go install` prints its version, and `unknown` for the commit and date.
 
 `cartographer completion` writes a completion script for bash, zsh, fish or PowerShell. To load it in the current bash session:
 
