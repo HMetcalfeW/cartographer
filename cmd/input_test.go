@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -358,8 +360,87 @@ func TestInputOptions_ReadAll(t *testing.T) {
 	t.Run("no object in any", func(t *testing.T) {
 		in, _, err := read(t, "", file("empty.yaml"), file("values.yaml"))
 
-		require.EqualError(t, err, "no Kubernetes objects in any PATH")
+		require.EqualError(t, err, "no Kubernetes objects in any input")
 		assert.Nil(t, in)
+	})
+}
+
+// sourceLines are the file and line of each object of in, in their order.
+func sourceLines(t *testing.T, in *input) []string {
+	t.Helper()
+	require.Len(t, in.sources, len(in.objs))
+	var found []string
+	for _, obj := range in.objs {
+		source, known := in.sources[obj]
+		require.True(t, known)
+		found = append(found, fmt.Sprintf("%s %s:%d %s", obj.GetName(), source.File, source.Line, source.Template))
+	}
+	return found
+}
+
+func TestInput_Sources(t *testing.T) {
+	object := func(name string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + "}\n"
+	}
+	dir := writeDir(t, map[string]string{
+		"a.yaml": "# c\n" + object("a") + "---\n# Source: c/b.yaml\n" + object("b"),
+		"c.yaml": object("c"),
+	})
+	a, c := filepath.Join(dir, "a.yaml"), filepath.Join(dir, "c.yaml")
+	ofA := []string{"a " + a + ":2 ", "b " + a + ":7 c/b.yaml"}
+	ofC := "c " + c + ":1 "
+
+	// read runs readAll for paths, with stdin as given.
+	read := func(t *testing.T, stdin string, paths ...string) *input {
+		t.Helper()
+		isolate(t)
+		cmd := &cobra.Command{}
+		cmd.SetContext(t.Context())
+		cmd.SetIn(strings.NewReader(stdin))
+		cmd.SetErr(io.Discard)
+		in, err := (&inputOptions{}).readAll(cmd, &globalOptions{}, paths)
+		require.NoError(t, err)
+		return in
+	}
+
+	tests := []struct {
+		name  string
+		stdin string
+		paths []string
+		want  []string
+	}{
+		{name: "a file", paths: []string{a}, want: ofA},
+		{name: "a folder", paths: []string{dir}, want: append(slices.Clone(ofA), ofC)},
+		{name: "stdin has no file", stdin: "\n" + object("in"), want: []string{"in :2 "}},
+		{name: "stdin by name", stdin: object("in"), paths: []string{"-"}, want: []string{"in :1 "}},
+		{name: "several paths", stdin: object("in"), paths: []string{c, "-", a},
+			want: append([]string{ofC, "in :1 "}, ofA...)},
+		{name: "one file twice", paths: []string{c, c}, want: []string{ofC, ofC}},
+		{name: "a folder and a file of it", paths: []string{dir, c}, want: append(slices.Clone(ofA), ofC, ofC)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sourceLines(t, read(t, tt.stdin, tt.paths...)))
+		})
+	}
+
+	t.Run("the path as given", func(t *testing.T) {
+		t.Chdir(dir)
+
+		in := loadInput(t, config{}, "", "./c.yaml")
+
+		assert.Equal(t, []string{"c ./c.yaml:1 "}, sourceLines(t, in))
+	})
+
+	t.Run("a cluster has none", func(t *testing.T) {
+		isolate(t)
+		serveCluster(t, func(string) int { return 200 })
+
+		in := loadInput(t, config{}, "", "", "--cluster")
+
+		assert.NotEmpty(t, in.objs)
+		assert.Empty(t, in.sources)
 	})
 }
 

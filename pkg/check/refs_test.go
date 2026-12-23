@@ -27,7 +27,7 @@ func TestRun_ReasonFromARefsFile(t *testing.T) {
 	)
 	rules, err := dependency.LoadRules(strings.NewReader(refs))
 	require.NoError(t, err)
-	objs, err := parser.ParseYAML([]byte(widget))
+	objs, _, err := parser.ParseYAML([]byte(widget))
 	require.NoError(t, err)
 
 	report := check.Run(dependency.Build(objs, dependency.Options{Rules: rules}), check.Options{})
@@ -88,7 +88,7 @@ metadata: {name: other}
 	require.NoError(t, err)
 	run := func(t *testing.T, optional string) check.Report {
 		t.Helper()
-		objs, err := parser.ParseYAML([]byte(strings.ReplaceAll(rollout, "OPTIONAL", optional)))
+		objs, _, err := parser.ParseYAML([]byte(strings.ReplaceAll(rollout, "OPTIONAL", optional)))
 		require.NoError(t, err)
 		return check.Run(dependency.Build(objs, dependency.Options{Rules: rules}), check.Options{})
 	}

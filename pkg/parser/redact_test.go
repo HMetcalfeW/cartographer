@@ -226,12 +226,12 @@ func TestParseYAML_ErrorsQuoteNoValue(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := parser.ParseYAML([]byte(tt.input))
+			_, _, err := parser.ParseYAML([]byte(tt.input))
 			require.EqualError(t, err, tt.want)
 
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{"a.yaml": tt.input})
-			_, skipped, dirErr := parser.ParseDir(dir)
+			_, skipped, _, dirErr := parser.ParseDir(dir)
 			require.ErrorContains(t, dirErr, filepath.Join(dir, "a.yaml")+": "+tt.want)
 			assert.Empty(t, skipped)
 
@@ -272,8 +272,8 @@ func TestParseDir_SkipReasonsQuoteNoValue(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{"a.yaml": tt.content})
 
-			_, skipped, err := parser.ParseDir(dir)
-			_, parseErr := parser.ParseYAML([]byte(tt.content))
+			_, skipped, _, err := parser.ParseDir(dir)
+			_, _, parseErr := parser.ParseYAML([]byte(tt.content))
 
 			require.EqualError(t, parseErr, tt.reason)
 			require.Error(t, err)
@@ -287,7 +287,7 @@ func TestParseDir_HintStaysOnARedactedError(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"a.yaml": secretHead + "  a: {{ .Values.a }}\n  password: *" + marker + "\n"})
 
-	_, _, err := parser.ParseDir(dir)
+	_, _, _, err := parser.ParseDir(dir)
 
 	assert.EqualError(t, err, filepath.Join(dir, "a.yaml")+": "+yamlError+
 		"yaml: unknown anchor; quote a value that starts with `*`"+helmHint)
@@ -295,7 +295,7 @@ func TestParseDir_HintStaysOnARedactedError(t *testing.T) {
 
 // The library's error quotes the input, so it must not be reachable.
 func TestParseYAML_DecoderErrorIsNotWrapped(t *testing.T) {
-	_, err := parser.ParseYAML([]byte("kind: [\n"))
+	_, _, err := parser.ParseYAML([]byte("kind: [\n"))
 
 	var syntax yaml.YAMLSyntaxError
 	require.Error(t, err)
@@ -310,7 +310,7 @@ func FuzzParseYAML_ErrorsQuoteNoValue(f *testing.F) {
 	f.Add("a\n---\nkind: ", "")
 	f.Add("a\n---\napiVersion: v1\nkind: Secret\n  ", "")
 	f.Fuzz(func(t *testing.T, before, after string) {
-		_, err := parser.ParseYAML([]byte(secretHead + "  password: " + before + fuzzMarker + after + "\n"))
+		_, _, err := parser.ParseYAML([]byte(secretHead + "  password: " + before + fuzzMarker + after + "\n"))
 
 		for _, message := range messages(err) {
 			assert.NotContains(t, message, fuzzMarker)

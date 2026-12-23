@@ -613,7 +613,7 @@ func TestAnalyzeCommand_UsageErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "stdin twice", args: []string{"-", missing, "-"}, want: "only one PATH can be stdin"},
+		{name: "stdin twice", args: []string{"-", missing, "-"}, want: "only one input can be stdin"},
 		{name: "empty second PATH", args: []string{missing, ""}, want: "PATH is empty"},
 		{name: "empty PATH", args: []string{""}, want: "PATH is empty"},
 		{name: "cluster with a PATH", args: []string{"--cluster", missing}, want: "--cluster and PATH are mutually exclusive"},

@@ -115,7 +115,7 @@ func docs(manifests ...string) string { return strings.Join(manifests, "\n---\n"
 
 func build(t *testing.T, manifests ...string) *dependency.Graph {
 	t.Helper()
-	objs, err := parser.ParseYAML([]byte(docs(manifests...)))
+	objs, _, err := parser.ParseYAML([]byte(docs(manifests...)))
 	require.NoError(t, err)
 	return dependency.Build(objs, dependency.Options{})
 }

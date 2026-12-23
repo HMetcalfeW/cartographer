@@ -386,7 +386,7 @@ spec:
               app: web
 `
 
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 	require.Len(t, objs, 10, "expected 10 resources in manifest")
 
@@ -528,7 +528,7 @@ spec:
         operator: Exists
 `
 
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 	require.Len(t, objs, 6)
 
@@ -640,7 +640,7 @@ spec:
         values: [postgres]
 `
 
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 	require.Len(t, objs, 6)
 
@@ -745,7 +745,7 @@ spec:
     name: web
 `
 
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 
 	assertInEveryFormat(t, build(objs...), "Deployment/web", "Service/web-svc", "Secret/db-creds",
@@ -803,7 +803,7 @@ spec:
           image: nginx
 `
 
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 	require.Len(t, objs, 4)
 
@@ -875,7 +875,7 @@ subjects:
     name: system:monitoring
 `
 
-	objs, err := parser.ParseYAML([]byte(manifest))
+	objs, _, err := parser.ParseYAML([]byte(manifest))
 	require.NoError(t, err)
 	require.Len(t, objs, 4)
 
@@ -994,7 +994,7 @@ spec:
 `
 
 func TestBuildDependencies_PodTemplateSelectors_AllFormats(t *testing.T) {
-	objs, err := parser.ParseYAML([]byte(selectorFormatsYAML))
+	objs, _, err := parser.ParseYAML([]byte(selectorFormatsYAML))
 	require.NoError(t, err)
 	require.Len(t, objs, 7)
 
