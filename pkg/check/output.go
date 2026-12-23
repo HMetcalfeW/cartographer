@@ -48,6 +48,19 @@ func (r Report) location(from string) location {
 	return location(source)
 }
 
+// String says where l is, as one printable line, and is empty when that is not
+// known.
+func (l location) String() string {
+	if l.Line == 0 {
+		return ""
+	}
+	at := fmt.Sprintf("at %s:%d", dependency.PrintableText(cmp.Or(l.File, stdinName)), l.Line)
+	if l.Template != "" {
+		at += " (" + dependency.PrintableText(l.Template) + ")"
+	}
+	return at
+}
+
 // Text returns one line for each finding, a second one that says where it is if
 // that is known, and then a summary line. It is empty when there is nothing to
 // say. A manifest cannot add lines or control sequences to it.
@@ -59,16 +72,9 @@ func (r Report) Text() string {
 			level = "WARN"
 		}
 		fmt.Fprintf(&b, "%s %s\n", level, f.message())
-
-		at := r.location(f.From)
-		if at.Line == 0 {
-			continue
+		if at := r.location(f.From).String(); at != "" {
+			fmt.Fprintf(&b, "  %s\n", at)
 		}
-		fmt.Fprintf(&b, "  at %s:%d", dependency.PrintableText(cmp.Or(at.File, stdinName)), at.Line)
-		if at.Template != "" {
-			fmt.Fprintf(&b, " (%s)", dependency.PrintableText(at.Template))
-		}
-		b.WriteString("\n")
 	}
 	b.WriteString(r.summaryLine())
 	return b.String()

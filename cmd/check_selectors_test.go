@@ -121,8 +121,8 @@ func TestCheckCommand_Selectors_JSON(t *testing.T) {
 
 func TestCheckCommand_Selectors_GitHub(t *testing.T) {
 	const (
-		policy = "selects no pods in the input (from shop/templates/networkpolicy.yaml)\n"
-		svc    = "selects no pods in the input (from shop/templates/service.yaml)\n"
+		policy = "selects no pods in the input; at shop.yaml:13 (shop/templates/networkpolicy.yaml)\n"
+		svc    = "selects no pods in the input; at shop.yaml:4 (shop/templates/service.yaml)\n"
 	)
 	t.Chdir(t.TempDir())
 	writeFile(t, "shop.yaml", selectorShop)
