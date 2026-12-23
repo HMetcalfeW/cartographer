@@ -26,20 +26,27 @@ func newDiffCmd(global *globalOptions) *cobra.Command {
 	opts := &diffOptions{}
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",
-		Short: "Show which resources and links a change adds and removes",
-		Long: `Show which resources and links a change adds and removes.
+		Short: "Show which resources and links a change adds, removes or changes",
+		Long: `Show which resources and links a change adds and removes, and which resources
+it changes.
 
 OLD and NEW are each a manifest file or a directory of them. One of the two may
 be "-" for stdin.
 
 A link is one reason that a resource depends on another. Resources are matched
-by namespace, kind and name, so a change inside a resource shows only when it
-changes a link.
+by namespace, kind and name. A resource has changed when anything outside its
+metadata and status differs, or its annotations do; its own labels do not count.
+Each changed resource is listed with the resources of NEW that need it, but not
+with the fields that changed.
+
+Compare rendered manifests on both sides: objects read from a cluster have
+fields that the server added, so they show as changed.
 
 The exit code is 0 when nothing changed, 1 when something did, and 2 on an
 error. --out writes its file whether or not something changed.`,
 		Example: `  cartographer diff ./main ./branch
-  helm template ./chart | cartographer diff live.yaml -
+  helm get manifest shop > old.yaml
+  helm template shop ./chart -f values.yaml --no-hooks | cartographer diff old.yaml -
   cartographer diff old.yaml new.yaml -o markdown --out comment.md`,
 		Args: diffArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

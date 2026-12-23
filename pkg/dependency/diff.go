@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 const (
@@ -15,6 +19,9 @@ const (
 	diffSchemaVersion   = 1
 	diffMaxTableRows    = 20
 	diffMaxDiagramLinks = 40
+	// diffMaxDependents bounds the table rows of the dependents of one changed
+	// resource.
+	diffMaxDependents = 5
 	// diffMaxSectionBytes bounds the table and the diagram each, because
 	// GitHub rejects a comment over 65,536 characters and nothing bounds the
 	// length of a name.
@@ -22,6 +29,7 @@ const (
 	diffTableHeader       = "| Change | Resource | Depends on | Reason |\n| --- | --- | --- | --- |\n"
 	diffAdded             = "+"
 	diffRemoved           = "-"
+	diffChanged           = "~"
 	diffMermaidSolidArrow = "-->"
 	diffMermaidDotArrow   = "-.->"
 )
@@ -41,22 +49,88 @@ type Link struct {
 // Diff is what changed from one graph to another. Compare sorts each list by ID.
 type Diff struct {
 	AddedNodes, RemovedNodes []Ref
+	ChangedNodes             []ChangedNode
 	AddedLinks, RemovedLinks []Link
 }
 
-// diffChange is one added or removed resource or link, safe to print.
+// ChangedNode is a resource that both graphs declare, with different content.
+type ChangedNode struct {
+	Ref
+	// NeededBy holds the links of the new graph that end at the resource.
+	NeededBy []Dependent
+}
+
+// Dependent is one reason that From needs a changed resource.
+type Dependent struct {
+	From   Ref
+	Reason string
+	// Changed says that From is itself changed or added, and Added which.
+	Changed, Added bool
+}
+
+func (d Dependent) mark() string {
+	switch {
+	case d.Added:
+		return ", added"
+	case d.Changed:
+		return ", also changed"
+	}
+	return ""
+}
+
+// diffChange is one row of the output, safe to print: an added, removed or
+// changed resource, an added or removed link, or a dependent.
 type diffChange struct {
+	// sign is empty for a dependent, whose to is the resource that changed.
 	sign string
 	from string
 	// to and reason are empty for a resource.
 	to, reason string
+	// mark says that a dependent is itself changed or added.
+	mark string
+	// neededBy holds the dependents of a changed resource.
+	neededBy []diffChange
 }
 
-func (c diffChange) noun() string {
-	if c.to == "" {
-		return "resource"
+func (c diffChange) label() string {
+	switch {
+	case c.sign == "":
+		return "needs it"
+	case c.to == "":
+		return c.sign + " resource"
 	}
-	return "link"
+	return c.sign + " link"
+}
+
+// line is the row as Text writes it.
+func (c diffChange) line() string {
+	switch {
+	case c.sign == "":
+		return fmt.Sprintf("    needed by %s (%s)%s", c.from, c.reason, c.mark)
+	case c.to == "":
+		return c.label() + " " + c.from
+	}
+	return fmt.Sprintf("%s %s -> %s (%s)", c.label(), c.from, c.to, c.reason)
+}
+
+func (c diffChange) tableRow() string {
+	return fmt.Sprintf("| %s | %s | %s | %s |\n",
+		c.label(), diffCell(c.from), diffCell(c.to), diffCell(c.reason))
+}
+
+// tableRows is the row of a change, followed by those of its first dependents
+// and, if it has more, one that says how many.
+func (c diffChange) tableRows() string {
+	var sb strings.Builder
+	sb.WriteString(c.tableRow())
+	shown := min(len(c.neededBy), diffMaxDependents)
+	for _, dep := range c.neededBy[:shown] {
+		sb.WriteString(dep.tableRow())
+	}
+	if more := len(c.neededBy) - shown; more > 0 {
+		fmt.Fprintf(&sb, "| needs it | and %d more | %s |  |\n", more, diffCell(c.from))
+	}
+	return sb.String()
 }
 
 type diffSides[T any] struct {
@@ -71,9 +145,25 @@ type diffLink struct {
 	Reason string `json:"reason"`
 }
 
+type diffResources struct {
+	diffSides[string]
+	Changed []diffChangedResource `json:"changed"`
+}
+
+type diffChangedResource struct {
+	ID       string          `json:"id"`
+	NeededBy []diffDependent `json:"neededBy"`
+}
+
+type diffDependent struct {
+	From    string `json:"from"`
+	Reason  string `json:"reason"`
+	Changed bool   `json:"changed"`
+}
+
 type diffDocument struct {
 	SchemaVersion int                 `json:"schemaVersion"`
-	Resources     diffSides[string]   `json:"resources"`
+	Resources     diffResources       `json:"resources"`
 	Links         diffSides[diffLink] `json:"links"`
 }
 
@@ -81,9 +171,10 @@ type diffDocument struct {
 type linkID struct{ from, to, reason string }
 
 // Compare reports the declared resources and the links that only one of before
-// and after has. Either may be nil, which is the same as empty. They are matched
-// by ID and not by Ref: an ID is what is printed, and it leaves out built-in API
-// groups, so an object that moves between them is no change.
+// and after has, and the declared resources that both have with different
+// content. Either may be nil, which is the same as empty. They are matched by ID
+// and not by Ref: an ID is what is printed, and it leaves out built-in API
+// groups, so an object that moves between them is neither added nor removed.
 func Compare(before, after *Graph) Diff {
 	oldNodes, newNodes := declaredRefs(before), declaredRefs(after)
 	oldLinks, newLinks := linkSet(before), linkSet(after)
@@ -93,9 +184,11 @@ func Compare(before, after *Graph) Diff {
 		AddedLinks:   onlyIn(newLinks, oldLinks, compareLinks),
 		RemovedLinks: onlyIn(oldLinks, newLinks, compareLinks),
 	}
+	changed := changedRefs(before, after, oldNodes, newNodes)
+	d.ChangedNodes = withDependents(changed, oldNodes, newNodes, newLinks)
 
 	slog.Debug("Compared graphs",
-		"resources", len(d.AddedNodes)+len(d.RemovedNodes),
+		"resources", len(d.AddedNodes)+len(d.RemovedNodes)+len(d.ChangedNodes),
 		"links", len(d.AddedLinks)+len(d.RemovedLinks))
 
 	return d
@@ -129,6 +222,80 @@ func linkSet(g *Graph) map[linkID]Link {
 	return links
 }
 
+// changedRefs returns, by ID, the resources that both graphs declare with
+// different content. The Refs are those of after.
+func changedRefs(before, after *Graph, oldNodes, newNodes map[string]Ref) map[string]Ref {
+	changed := make(map[string]Ref)
+	for id, ref := range newNodes {
+		old, ok := oldNodes[id]
+		if ok && !slices.EqualFunc(before.Objects(old), after.Objects(ref), sameContent) {
+			changed[id] = ref
+		}
+	}
+	return changed
+}
+
+// sameContent compares all but metadata and status, and of the metadata the
+// annotations, which can hold settings such as the IAM role of a ServiceAccount.
+// Labels alone, such as a new chart version, would mark most of an upgrade.
+func sameContent(a, b *unstructured.Unstructured) bool {
+	return sameBody(a.Object, b.Object) && reflect.DeepEqual(annotationsOf(a), annotationsOf(b))
+}
+
+func sameBody(a, b map[string]any) bool {
+	ignored := func(key string) bool { return key == "metadata" || key == "status" }
+	for key, value := range a {
+		if other, ok := b[key]; !ignored(key) && (!ok || !reflect.DeepEqual(value, other)) {
+			return false
+		}
+	}
+	for key := range b {
+		if _, ok := a[key]; !ignored(key) && !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// annotationsOf returns nil for no annotations, however that is written. Not
+// GetAnnotations, which drops them all if one value is not a string.
+func annotationsOf(obj *unstructured.Unstructured) any {
+	value, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "metadata", "annotations")
+	if m, ok := value.(map[string]any); ok && len(m) == 0 {
+		return nil
+	}
+	return value
+}
+
+// withDependents returns the changed resources sorted by ID, each with the links
+// of the new graph that end at it.
+func withDependents(changed, oldNodes, newNodes map[string]Ref, newLinks map[linkID]Link) []ChangedNode {
+	neededBy := make(map[string][]Dependent)
+	for id, l := range newLinks {
+		if _, ok := changed[id.to]; !ok {
+			continue
+		}
+		// An owner that no input declares has a link too, and is not added.
+		_, declared := newNodes[id.from]
+		_, existed := oldNodes[id.from]
+		_, isChanged := changed[id.from]
+		added := declared && !existed
+		neededBy[id.to] = append(neededBy[id.to],
+			Dependent{From: l.From, Reason: l.Reason, Changed: isChanged || added, Added: added})
+	}
+
+	var nodes []ChangedNode
+	for _, id := range slices.Sorted(maps.Keys(changed)) {
+		slices.SortFunc(neededBy[id], compareDependents)
+		nodes = append(nodes, ChangedNode{Ref: changed[id], NeededBy: neededBy[id]})
+	}
+	return nodes
+}
+
+func compareDependents(a, b Dependent) int {
+	return cmp.Or(compareRefs(a.From, b.From), strings.Compare(a.Reason, b.Reason))
+}
+
 // onlyIn returns the values of a whose keys b lacks, sorted.
 func onlyIn[K comparable, V any](a, b map[K]V, compare func(V, V) int) []V {
 	var only []V
@@ -147,7 +314,11 @@ func compareLinks(a, b Link) int {
 
 // Empty reports whether nothing changed.
 func (d Diff) Empty() bool {
-	return len(d.AddedNodes)+len(d.RemovedNodes)+len(d.AddedLinks)+len(d.RemovedLinks) == 0
+	return d.resourceCount()+len(d.AddedLinks)+len(d.RemovedLinks) == 0
+}
+
+func (d Diff) resourceCount() int {
+	return len(d.AddedNodes) + len(d.RemovedNodes) + len(d.ChangedNodes)
 }
 
 // Text writes one line for each change, resources first, and then a summary.
@@ -158,11 +329,10 @@ func (d Diff) Text() string {
 	}
 	var sb strings.Builder
 	for _, c := range append(d.resourceChanges(), d.linkChanges()...) {
-		fmt.Fprintf(&sb, "%s %s %s", c.sign, c.noun(), c.from)
-		if c.to != "" {
-			fmt.Fprintf(&sb, " -> %s (%s)", c.to, c.reason)
+		sb.WriteString(c.line() + "\n")
+		for _, dep := range c.neededBy {
+			sb.WriteString(dep.line() + "\n")
 		}
-		sb.WriteByte('\n')
 	}
 	sb.WriteString(d.summary() + "\n")
 	return sb.String()
@@ -170,7 +340,7 @@ func (d Diff) Text() string {
 
 func (d Diff) summary() string {
 	var parts []string
-	if n := len(d.AddedNodes) + len(d.RemovedNodes); n > 0 {
+	if n := d.resourceCount(); n > 0 {
 		parts = append(parts, countOf(n, "resource"))
 	}
 	if n := len(d.AddedLinks) + len(d.RemovedLinks); n > 0 {
@@ -188,6 +358,23 @@ func (d Diff) resourceChanges() []diffChange {
 	}
 	add(diffAdded, d.AddedNodes)
 	add(diffRemoved, d.RemovedNodes)
+	return append(changes, d.changedResources()...)
+}
+
+func (d Diff) changedResources() []diffChange {
+	changes := make([]diffChange, len(d.ChangedNodes))
+	for i, n := range d.ChangedNodes {
+		c := diffChange{sign: diffChanged, from: PrintableText(n.ID())}
+		for _, dep := range n.NeededBy {
+			c.neededBy = append(c.neededBy, diffChange{
+				from:   PrintableText(dep.From.ID()),
+				to:     c.from,
+				reason: PrintableText(dep.Reason),
+				mark:   dep.mark(),
+			})
+		}
+		changes[i] = c
+	}
 	return changes
 }
 
@@ -213,8 +400,11 @@ func (d Diff) linkChanges() []diffChange {
 func (d Diff) JSON() string {
 	data, _ := json.MarshalIndent(diffDocument{
 		SchemaVersion: diffSchemaVersion,
-		Resources:     diffSides[string]{Added: refIDs(d.AddedNodes), Removed: refIDs(d.RemovedNodes)},
-		Links:         diffSides[diffLink]{Added: jsonLinks(d.AddedLinks), Removed: jsonLinks(d.RemovedLinks)},
+		Resources: diffResources{
+			diffSides: diffSides[string]{Added: refIDs(d.AddedNodes), Removed: refIDs(d.RemovedNodes)},
+			Changed:   jsonChanged(d.ChangedNodes),
+		},
+		Links: diffSides[diffLink]{Added: jsonLinks(d.AddedLinks), Removed: jsonLinks(d.RemovedLinks)},
 	}, "", "  ")
 	return PrintableJSON(string(data))
 }
@@ -225,6 +415,18 @@ func refIDs(refs []Ref) []string {
 		ids[i] = r.ID()
 	}
 	return ids
+}
+
+func jsonChanged(nodes []ChangedNode) []diffChangedResource {
+	out := make([]diffChangedResource, len(nodes))
+	for i, n := range nodes {
+		neededBy := make([]diffDependent, len(n.NeededBy))
+		for j, d := range n.NeededBy {
+			neededBy[j] = diffDependent{From: d.From.ID(), Reason: d.Reason, Changed: d.Changed}
+		}
+		out[i] = diffChangedResource{ID: n.ID(), NeededBy: neededBy}
+	}
+	return out
 }
 
 func jsonLinks(links []Link) []diffLink {
@@ -244,8 +446,8 @@ func (d Diff) Markdown() string {
 		sb.WriteString("No dependency changes.\n")
 		return sb.String()
 	}
-	fmt.Fprintf(&sb, "### Resources: %d added, %d removed · Links: %d added, %d removed\n\n",
-		len(d.AddedNodes), len(d.RemovedNodes), len(d.AddedLinks), len(d.RemovedLinks))
+	fmt.Fprintf(&sb, "### Resources: %d added, %d removed, %d changed · Links: %d added, %d removed\n\n",
+		len(d.AddedNodes), len(d.RemovedNodes), len(d.ChangedNodes), len(d.AddedLinks), len(d.RemovedLinks))
 	writeDiffTable(&sb, append(d.resourceChanges(), d.linkChanges()...))
 	writeDiffDiagram(&sb, d.AddedLinks, d.RemovedLinks)
 	return sb.String()
@@ -254,19 +456,18 @@ func (d Diff) Markdown() string {
 func writeDiffTable(sb *strings.Builder, changes []diffChange) {
 	var table strings.Builder
 	table.WriteString(diffTableHeader)
-	rows := 0
+	shown := 0
 	for _, c := range changes[:min(len(changes), diffMaxTableRows)] {
-		row := fmt.Sprintf("| %s %s | %s | %s | %s |\n",
-			c.sign, c.noun(), diffCell(c.from), diffCell(c.to), diffCell(c.reason))
-		if table.Len()+len(row) > diffMaxSectionBytes {
+		rows := c.tableRows()
+		if table.Len()+len(rows) > diffMaxSectionBytes {
 			break
 		}
-		table.WriteString(row)
-		rows++
+		table.WriteString(rows)
+		shown++
 	}
 	sb.WriteString(table.String())
 	// The blank line keeps GitHub from reading this as one more row.
-	if more := len(changes) - rows; more > 0 {
+	if more := len(changes) - shown; more > 0 {
 		fmt.Fprintf(sb, "\nand %d more\n", more)
 	}
 }
