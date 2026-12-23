@@ -87,19 +87,38 @@ func (f Finding) warns() bool {
 
 // message says what f found, without its level, as one printable line.
 func (f Finding) message() string {
-	from, to := dependency.PrintableText(f.From), dependency.PrintableText(f.To)
-	switch f.Reason {
-	case reasonUnpinnedImage:
-		return fmt.Sprintf("%s -> %s: image has no fixed tag or digest", from, to)
-	case reasonEmptySelector:
-		return fmt.Sprintf("%s -> %s: selects no pods in the input", from, to)
+	return f.reference() + ": " + f.problem()
+}
+
+// reference names the reference that f is about, as one printable line.
+func (f Finding) reference() string {
+	from := dependency.PrintableText(f.From)
+	switch {
+	case f.warns():
+		return from + " -> " + dependency.PrintableText(f.To)
+	case f.ofOwnPort():
+		return fmt.Sprintf("%s (%s)", from, dependency.PrintableText(f.Reason))
 	}
-	// Only a probe or lifecycle hook names a port of its own object.
-	if f.From == f.To && f.Port != "" {
-		return fmt.Sprintf(`%s (%s): port "%s" not in its container`,
-			from, dependency.PrintableText(f.Reason), dependency.PrintableText(f.Port))
+	return fmt.Sprintf("%s -> %s (%s)", from, dependency.PrintableText(f.To), dependency.PrintableText(f.Reason))
+}
+
+// problem says what is wrong with the reference, as one printable line.
+func (f Finding) problem() string {
+	switch {
+	case f.Reason == reasonUnpinnedImage:
+		return "image has no fixed tag or digest"
+	case f.Reason == reasonEmptySelector:
+		return "selects no pods in the input"
+	case f.ofOwnPort():
+		return fmt.Sprintf(`port "%s" not in its container`, dependency.PrintableText(f.Port))
 	}
-	return fmt.Sprintf("%s -> %s (%s): %snot in input", from, to, dependency.PrintableText(f.Reason), f.part())
+	return f.part() + "not in input"
+}
+
+// ofOwnPort reports whether f is about a port that a probe or lifecycle hook
+// names: only those name a port of their own object.
+func (f Finding) ofOwnPort() bool {
+	return f.From == f.To && f.Port != ""
 }
 
 // part names what To lacks, and is empty when it is To that the input lacks.

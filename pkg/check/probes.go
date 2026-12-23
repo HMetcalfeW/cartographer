@@ -50,7 +50,9 @@ func missingProbePorts(g *dependency.Graph) []partCandidate {
 		containers, asked := readContainers(g.Objects(n.Ref))
 		for _, a := range asked {
 			c := containers[a.container]
-			if !c.whole || c.unread || slices.Contains(c.ports, a.port) {
+			// The operator of a custom kind may add the port, as for a targetPort.
+			added := len(c.ports) == 0 && !slices.Contains(workloadGroups, n.Group)
+			if !c.whole || c.unread || added || slices.Contains(c.ports, a.port) {
 				continue
 			}
 			f := Finding{From: n.ID(), To: n.ID(), Reason: a.reason, Port: a.port}

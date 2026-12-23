@@ -92,6 +92,25 @@ func TestRun_ProbePortOfAnInitContainer(t *testing.T) {
 	assertNothing(t, check.Run(build(t, sidecar("http")), check.Options{}))
 }
 
+// The operator of a custom kind may add the port where none is written, as the
+// one of a Kubeflow Notebook does.
+func TestRun_ProbePortOfACustomWorkload(t *testing.T) {
+	const probe = "readinessProbe: {httpGet: {port: notebook-port}}"
+	notebook := func(list, more string) string {
+		return inShop("kubeflow.org/v1", "Notebook",
+			"{template: {spec: {"+list+": [{name: nb, image: nb:1, "+more+probe+"}]}}}")
+	}
+
+	for _, list := range []string{"containers", "initContainers"} {
+		assertNothing(t, check.Run(build(t, notebook(list, "")), check.Options{}))
+		assertNothing(t, check.Run(build(t, notebook(list, "ports: [], ")), check.Options{}))
+	}
+	assertOutcome(t, check.Run(build(t, notebook("containers", "ports: [{containerPort: 80}], ")), check.Options{}),
+		probeFinding("shop/Notebook.kubeflow.org/in", "readinessProbe", "notebook-port"), "")
+	assertOutcome(t, check.Run(build(t, deploymentWith("{name: nb, image: nb:1, "+probe+"}")), check.Options{}),
+		probeFinding("shop/Deployment/in", "readinessProbe", "notebook-port"), "")
+}
+
 // A patch is read with the ports of the object that it patches.
 func TestRun_ProbePortInAPatch(t *testing.T) {
 	patch := deploymentWith("{name: app, livenessProbe: {httpGet: {port: http}}}")

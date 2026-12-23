@@ -88,10 +88,13 @@ func customShop() map[string]string {
 
 // groupList answers /apis as a server with Argo Rollouts and these resources of
 // a PKI operator does.
-func groupList(pki ...string) http.HandlerFunc {
+func groupList(pki ...string) http.HandlerFunc { return groupListOf("pki.example.com", pki...) }
+
+// groupListOf is groupList for an operator of another group.
+func groupListOf(group string, resources ...string) http.HandlerFunc {
 	return answer(http.StatusOK, `{"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","items":[`+
-		`{"metadata":{"name":"pki.example.com"},"versions":[{"version":"v1","resources":[`+
-		strings.Join(pki, ",")+`]}]},`+
+		`{"metadata":{"name":"`+group+`"},"versions":[{"version":"v1","resources":[`+
+		strings.Join(resources, ",")+`]}]},`+
 		`{"metadata":{"name":"argoproj.io"},"versions":[{"version":"v1alpha1","resources":[`+
 		`{"resource":"rollouts","responseKind":{"kind":"Rollout"},"scope":"Namespaced","verbs":["get","list"]}]}]}]}`)
 }
