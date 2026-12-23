@@ -94,8 +94,8 @@ type backendRule struct {
 	port       func(map[string]any) (port, bool)
 }
 
-// serviceLink finds the Services of one name among the links of the graph.
-type serviceLink struct {
+// namedLink finds the targets of one name among the links of the graph.
+type namedLink struct {
 	from         dependency.Ref
 	reason, name string
 }
@@ -130,7 +130,7 @@ func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
 // missingBackendPorts returns the ports that an object names and the Service it
 // names does not have.
 func missingBackendPorts(g *dependency.Graph) []partCandidate {
-	services := serviceTargets(g)
+	services := linkedTargets(g, serviceKind)
 	var found []partCandidate
 	for _, n := range g.Nodes {
 		rule, ok := backendRules[n.GroupKind]
@@ -145,7 +145,7 @@ func missingBackendPorts(g *dependency.Graph) []partCandidate {
 				if !known || !ok {
 					continue
 				}
-				to, lacks := lackingService(g, services[serviceLink{n.Ref, rule.reason, name}], namespace, want)
+				to, lacks := lackingService(g, services[namedLink{n.Ref, rule.reason, name}], namespace, want)
 				if !lacks {
 					continue
 				}
@@ -197,14 +197,15 @@ func mappingsAt(v any, path []string) []map[string]any {
 	return mappingsAt(m[path[0]], path[1:])
 }
 
-func serviceTargets(g *dependency.Graph) map[serviceLink][]dependency.Ref {
-	targets := make(map[serviceLink][]dependency.Ref)
+// linkedTargets returns the links of the graph to objects of kind.
+func linkedTargets(g *dependency.Graph, kind schema.GroupKind) map[namedLink][]dependency.Ref {
+	targets := make(map[namedLink][]dependency.Ref)
 	for _, e := range g.Edges {
-		if e.To.GroupKind != serviceKind {
+		if e.To.GroupKind != kind {
 			continue
 		}
 		for _, r := range e.Reasons {
-			link := serviceLink{e.From, r.Name, e.To.Name}
+			link := namedLink{e.From, r.Name, e.To.Name}
 			targets[link] = append(targets[link], e.To)
 		}
 	}
