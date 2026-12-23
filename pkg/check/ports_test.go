@@ -483,6 +483,88 @@ func TestRun_TargetPortsBlame(t *testing.T) {
 	}
 }
 
+// ownedBy is manifest with an owner reference, without the UID that a manifest
+// cannot know.
+func ownedBy(apiVersion, kind, name, manifest string) string {
+	owner := "namespace: shop, ownerReferences: [{apiVersion: " + apiVersion + ", kind: " + kind + ", name: " + name + "}]"
+	return strings.Replace(manifest, "namespace: shop", owner, 1)
+}
+
+// A source that another source owns is not blamed, but its names count.
+func TestRun_TargetPortsOfOwnedSources(t *testing.T) {
+	const none = "{containers: [{name: c}]}"
+	ports := listening("web")
+	deployment := workload("apps/v1", "Deployment", "api", none)
+	replicaSet := func(pod string) string { return workload("apps/v1", "ReplicaSet", "api-1", pod) }
+	owned := ownedBy("apps/v1", "Deployment", "api", replicaSet(ports))
+	rollout := func(pod string) string { return workload("argoproj.io/v1alpha1", "Rollout", "api", pod) }
+	rolled := ownedBy("argoproj.io/v1alpha1", "Rollout", "api", replicaSet(ports))
+	cronJob := workload("batch/v1", "CronJob", "nightly", none)
+	run := ownedBy("batch/v1", "CronJob", "nightly", workload("batch/v1", "Job", "nightly-1", ports))
+
+	tests := []struct {
+		name    string
+		sources []string
+		want    []string
+	}{
+		{"old ReplicaSet with ports", []string{deployment, owned}, []string{"Deployment/api"}},
+		{"Pod of the ReplicaSet", []string{deployment, owned,
+			ownedBy("apps/v1", "ReplicaSet", "api-1", portPod("api-1-x", ports))}, []string{"Deployment/api"}},
+		{"owner that is not selected", []string{owned}, []string{"ReplicaSet/api-1"}},
+		{"owner of another name", []string{deployment, ownedBy("apps/v1", "Deployment", "web", replicaSet(ports))},
+			[]string{"ReplicaSet/api-1"}},
+		{"owner of another kind", []string{deployment, ownedBy("apps/v1", "StatefulSet", "api", replicaSet(ports))},
+			[]string{"ReplicaSet/api-1"}},
+		{"owned source that has the name", []string{deployment,
+			ownedBy("apps/v1", "Deployment", "api", replicaSet(listening("http")))}, nil},
+		{"custom owner without ports", []string{rollout(none), rolled}, nil},
+		{"custom owner with ports", []string{rollout(ports), rolled}, []string{"Rollout.argoproj.io/api"}},
+		{"Job of a CronJob without ports", []string{cronJob, run}, nil},
+	}
+	service := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
+	finding := func(to string) check.Finding {
+		return check.Finding{From: "shop/Service/web", To: "shop/" + to, Reason: "selector", Port: "http"}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var want []check.Finding
+			for _, to := range tt.want {
+				want = append(want, finding(to))
+			}
+
+			report := check.Run(build(t, append([]string{service}, tt.sources...)...), check.Options{})
+
+			assertFindings(t, report, want...)
+			assertSkips(t, report)
+		})
+	}
+
+	t.Run("a link that is not ownership", func(t *testing.T) {
+		rules, err := dependency.LoadRules(strings.NewReader("nameReference: [{kind: Deployment, group: apps, " +
+			"fieldSpecs: [{kind: Deployment, group: apps, path: metadata/annotations/after}]}]"))
+		require.NoError(t, err)
+		after := strings.Replace(deployment, "namespace: shop", "namespace: shop, annotations: {after: web}", 1)
+		var objs []*unstructured.Unstructured
+		linked := build(t, service, after, workload("apps/v1", "Deployment", "web", ports))
+		for _, n := range linked.Nodes {
+			objs = append(objs, linked.Objects(n.Ref)...)
+		}
+
+		report := check.Run(dependency.Build(objs, dependency.Options{Rules: rules}), check.Options{})
+
+		assertFindings(t, report, finding("Deployment/web"))
+	})
+
+	t.Run("an excluded owner keeps the blame", func(t *testing.T) {
+		job := workload("batch/v1", "Job", "load", ports)
+
+		report := check.Run(build(t, service, deployment, owned, job),
+			check.Options{Excluded: only("shop/Deployment/api")})
+
+		assertOutcome(t, report, finding("Deployment/api"), "excluded")
+	})
+}
+
 // A workload of a kind that was not read may have the name.
 func TestRun_TargetPortsUnreadKinds(t *testing.T) {
 	g := build(t, portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}"),
