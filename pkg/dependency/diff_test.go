@@ -304,7 +304,9 @@ func TestDiff_JSON(t *testing.T) {
 			"links": {
 				"added": [{"from": "shop/Deployment/api", "to": "shop/ConfigMap/api-flags", "reason": "envFrom"}],
 				"removed": [{"from": "shop/Deployment/api", "to": "shop/Secret/api-legacy", "reason": "env"}]
-			}
+			},
+			"broken": [],
+			"fixed": []
 		}`, sampleDiff(t).JSON())
 	})
 
@@ -314,7 +316,9 @@ func TestDiff_JSON(t *testing.T) {
 		assert.JSONEq(t, `{
 			"schemaVersion": 1,
 			"resources": {"added": [], "removed": [], "changed": []},
-			"links": {"added": [], "removed": []}
+			"links": {"added": [], "removed": []},
+			"broken": [],
+			"fixed": []
 		}`, dependency.Compare(g, g).JSON())
 	})
 }
@@ -642,8 +646,13 @@ func TestDiff_MarkdownTableBytes(t *testing.T) {
 }
 
 func TestDiff_MarkdownDiagramBytes(t *testing.T) {
+	// Twenty resources fill the table, so the name is in the diagram only.
+	short := make([]dependency.Ref, 20)
+	for i := range short {
+		short[i] = shopRef("ConfigMap", fmt.Sprintf("c%02d", i))
+	}
 	linkTo := func(length int) dependency.Diff {
-		return dependency.Diff{AddedLinks: []dependency.Link{
+		return dependency.Diff{AddedNodes: short, AddedLinks: []dependency.Link{
 			{From: shopRef("Deployment", "api"), To: shopRef("Secret", strings.Repeat("x", length)), Reason: "env"},
 		}}
 	}
@@ -1052,7 +1061,9 @@ func TestDiff_ChangedFormats(t *testing.T) {
 			"links": {
 				"added": [{"from": "shop/Deployment/new", "to": "shop/ConfigMap/cfg", "reason": "envFrom"}],
 				"removed": [{"from": "shop/Deployment/gone", "to": "shop/ConfigMap/cfg", "reason": "envFrom"}]
-			}
+			},
+			"broken": [],
+			"fixed": []
 		}`, d.JSON())
 	})
 
