@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -13,6 +14,10 @@ const (
 	reasonEmptySelector = "emptySelector"
 	// appDomain is the one reserved label prefix that people write themselves.
 	appDomain = "app.kubernetes.io"
+	// Under appsDomain Kubernetes sets podIndex only, so another name there is a
+	// typo of one that people write.
+	appsDomain = "apps.kubernetes.io"
+	podIndex   = "pod-index"
 )
 
 var (
@@ -45,27 +50,42 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 			linked[selecting{e.From, r.Name}] = true
 		}
 	}
-	// unreadable holds the namespaces where some pods may have any label.
-	podNamespaces, unreadable := make(map[string]bool), make(map[string]bool)
+	// unreadable holds the namespaces where some pods may have any label, and
+	// anywhere says that one of them writes no namespace.
+	podNamespaces, unreadable, anywhere := make(map[string]bool), make(map[string]bool), false
 	for _, n := range g.Nodes {
 		for _, obj := range g.Objects(n.Ref) {
 			// Build has already warned about labels that cannot be read.
 			if _, ok, err := dependency.PodLabels(obj); ok {
 				podNamespaces[n.Namespace] = true
-				unreadable[n.Namespace] = unreadable[n.Namespace] || err != nil
+				if err != nil {
+					unreadable[n.Namespace] = true
+					anywhere = anywhere || writesNoNamespace(n.Ref, obj)
+				}
 			}
 		}
 	}
 	for _, n := range g.Nodes {
-		if unreadable[n.Namespace] {
-			continue
-		}
+		// linkSelected would compare these selectors with pods whose labels cannot
+		// be read, which they may therefore match.
+		silenced := anywhere || unreadable[n.Namespace] || len(unreadable) > 0 &&
+			slices.ContainsFunc(g.Objects(n.Ref), func(obj *unstructured.Unstructured) bool {
+				return writesNoNamespace(n.Ref, obj)
+			})
 		for _, selector := range unmatchedSelectors(g, n.Ref, linked) {
 			f := Finding{From: n.ID(), To: selector, Reason: reasonEmptySelector}
 			matched[f] = true
-			report.add(f, c.selectorEscape(n.Ref, f, podNamespaces))
+			if !silenced {
+				report.add(f, c.selectorEscape(n.Ref, f, podNamespaces))
+			}
 		}
 	}
+}
+
+// writesNoNamespace reports whether the input gave obj, which is r, no namespace
+// although its kind has one.
+func writesNoNamespace(r dependency.Ref, obj *unstructured.Unstructured) bool {
+	return r.Namespace != "" && obj.GetNamespace() == ""
 }
 
 // unmatchedSelectors returns the selectors of from as text, sorted and each
@@ -94,12 +114,14 @@ func unmatchedSelectors(g *dependency.Graph, from dependency.Ref, linked map[sel
 // onRuntimeLabel reports whether r is about a label that Kubernetes or a
 // controller sets on running pods.
 func onRuntimeLabel(r labels.Requirement) bool {
-	prefix, _, prefixed := strings.Cut(r.Key(), "/")
-	if !prefixed {
+	prefix, name, prefixed := strings.Cut(r.Key(), "/")
+	switch {
+	case !prefixed:
 		return slices.Contains(runtimeKeys, r.Key())
-	}
-	if prefix == appDomain {
+	case prefix == appDomain:
 		return false
+	case prefix == appsDomain:
+		return name == podIndex
 	}
 	// The dot before each makes the domain itself match as its subdomains do.
 	dotted := "." + prefix

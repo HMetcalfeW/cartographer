@@ -259,6 +259,29 @@ func TestCheckCommand_Ports_ClusterUnread(t *testing.T) {
 	}
 }
 
+// A cluster read leaves out an owned ReplicaSet, so the finding must name the
+// Deployment, whose ports were removed.
+func TestCheckCommand_Ports_OldReplicaSet(t *testing.T) {
+	const template = `"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c"`
+	cluster := map[string]string{
+		"services": `{"apiVersion":"v1","kind":"Service","metadata":{"name":"web","namespace":"default"},` +
+			`"spec":{"selector":{"app":"web"},"ports":[{"port":80,"targetPort":"http"}]}}`,
+		"deployments": `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"default"},` +
+			`"spec":{` + template + `}]}}}}`,
+		"replicasets": `{"apiVersion":"apps/v1","kind":"ReplicaSet","metadata":{"name":"web-1","namespace":"default",` +
+			`"ownerReferences":[{"apiVersion":"apps/v1","kind":"Deployment","name":"web","uid":"1"}]},` +
+			`"spec":{"replicas":0,` + template + `,"ports":[{"name":"web","containerPort":80}]}]}}}}`,
+	}
+	isolate(t)
+	serveLists(t, cluster)
+
+	code, stdout, stderr := call("", "check", "--cluster")
+
+	assert.Equal(t, exitFound, code, stderr)
+	assert.Equal(t, "ERROR default/Service/web -> default/Deployment/web (selector): port http not in input\n"+
+		"1 broken reference\n", stdout)
+}
+
 func TestCheckCommand_Ports_Exclude(t *testing.T) {
 	code, stdout, stderr := run(t, portShop, "check", "--exclude", "Ingress")
 
