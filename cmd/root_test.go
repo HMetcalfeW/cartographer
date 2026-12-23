@@ -36,7 +36,7 @@ func TestMain_Success(t *testing.T) {
 		{name: "a valid manifest", args: []string{"analyze", manifest, "-o", "dot"}, wantStdout: []string{"digraph"}},
 		{name: "version", args: []string{"version"}, wantStdout: []string{"cartographer dev", "commit:", "built:"}},
 		{name: "no command prints help", wantStdout: []string{"Usage:", "Examples:"}},
-		{name: "help flag", args: []string{"analyze", "--help"}, wantStdout: []string{"Examples:", "[PATH | -]", "--exclude"}},
+		{name: "help flag", args: []string{"analyze", "--help"}, wantStdout: []string{"Examples:", "[PATH... | -]", "--exclude"}},
 		{name: "quiet and verbose help", args: []string{"--help", "-q", "-v"}, wantStdout: []string{"Usage:"}},
 	}
 

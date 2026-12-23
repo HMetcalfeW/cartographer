@@ -3,6 +3,7 @@ package parser_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
@@ -351,6 +352,78 @@ func TestParseDir_NoObjects(t *testing.T) {
 			assert.Equal(t, under(dir, tt.skipped...), skipped)
 		})
 	}
+}
+
+func TestParseFile(t *testing.T) {
+	tests := []struct {
+		name, file, content string
+		want                []string
+		skipped             string
+	}{
+		{name: "objects", file: "a.yaml", content: configMap("a") + "---\n" + configMap("b"), want: []string{"a", "b"}},
+		{name: "any extension", file: "a.txt", content: configMap("a"), want: []string{"a"}},
+		{name: "a dot file", file: ".a.yaml", content: configMap("a"), want: []string{"a"}},
+		{
+			name: "a document that is not an object", file: "a.yaml", content: valuesYAML + "---\n" + configMap("kept"),
+			want: []string{"kept"}, skipped: "document 1: missing kind",
+		},
+		{name: "kustomization.yaml", file: "kustomization.yaml", content: configMap("a"), skipped: kustomizeSkip},
+		{name: "kustomization.yml", file: "kustomization.yml", content: "invalid: [", skipped: kustomizeSkip},
+		{name: "comments only", file: "a.yaml", content: "# nothing\n"},
+		{name: "empty", file: "a.yaml", content: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{tt.file: tt.content})
+			path := filepath.Join(dir, tt.file)
+
+			objs, skipped, err := parser.ParseFile(path)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, objectNames(objs))
+			var want []parser.Skipped
+			if tt.skipped != "" {
+				want = []parser.Skipped{{Path: path, Reason: tt.skipped}}
+			}
+			assert.Equal(t, want, skipped)
+		})
+	}
+}
+
+func TestParseFile_Errors(t *testing.T) {
+	tests := []struct {
+		name, content string
+		hint          bool
+	}{
+		{name: "invalid YAML", content: "kind: [\n"},
+		{name: "template", content: "metadata:\n  name: {{ .Release.Name }}\n", hint: true},
+		{name: "object lost to a missing separator", content: configMap("a") + configMap("b")},
+		{name: "bad List item", content: "apiVersion: v1\nkind: List\nitems:\n- kind: Pod\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"a.yaml": tt.content})
+			path := filepath.Join(dir, "a.yaml")
+
+			objs, skipped, err := parser.ParseFile(path)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), path+": document ")
+			assert.Equal(t, tt.hint, strings.Contains(err.Error(), helmHint))
+			assert.Nil(t, objs)
+			assert.Nil(t, skipped)
+		})
+	}
+
+	t.Run("absent", func(t *testing.T) {
+		_, _, err := parser.ParseFile(filepath.Join(t.TempDir(), "absent.yaml"))
+
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
 }
 
 func TestParseDir_HelmChart(t *testing.T) {
