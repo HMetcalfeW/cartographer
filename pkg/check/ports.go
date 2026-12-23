@@ -24,6 +24,15 @@ const (
 var (
 	serviceKind = schema.GroupKind{Kind: "Service"}
 
+	// workloadGroups are the groups of the built-in kinds that have pods.
+	workloadGroups = []string{"", "apps", "batch"}
+	// runOnce holds the kinds whose pods are not kept running.
+	runOnce = map[schema.GroupKind]bool{
+		{Kind: "Pod"}:                     true,
+		{Group: "batch", Kind: "Job"}:     true,
+		{Group: "batch", Kind: "CronJob"}: true,
+	}
+
 	routeBackends = backendRule{
 		reason:     "backendRef",
 		paths:      [][]string{{"spec", "rules", "backendRefs"}},
@@ -106,8 +115,14 @@ type podPorts struct {
 }
 
 // missingPorts returns the ports that are named and not there.
-func missingPorts(g *dependency.Graph) []partCandidate {
-	return append(missingBackendPorts(g), missingTargetPorts(g)...)
+func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
+	found := missingBackendPorts(g)
+	unread := !c.readsPodSources()
+	for _, x := range missingTargetPorts(g) {
+		x.unread = unread
+		found = append(found, x)
+	}
+	return found
 }
 
 // missingBackendPorts returns the ports that an object names and the Service it
@@ -401,20 +416,40 @@ func (p *podPorts) add(obj *unstructured.Unstructured) bool {
 }
 
 // sourcesWithout returns the sources to report when none of them has the port
-// name: those that declare ports, as a test Pod with the labels of the app
-// declares none, or else all of them.
+// name: those of the highest blameRank above zero.
 func sourcesWithout(sources []dependency.Ref, pods []podPorts, name string) []dependency.Ref {
-	var declaring []dependency.Ref
+	var blamed []dependency.Ref
+	highest := 1
 	for i, p := range pods {
-		if slices.Contains(p.names, name) {
+		// The operator of a custom kind may add the port.
+		custom := !slices.Contains(workloadGroups, sources[i].Group)
+		if slices.Contains(p.names, name) || custom && !p.declares {
 			return nil
 		}
-		if p.declares {
-			declaring = append(declaring, sources[i])
+		rank := blameRank(sources[i].GroupKind, p.declares)
+		if rank < highest {
+			continue
 		}
+		if rank > highest {
+			blamed, highest = nil, rank
+		}
+		blamed = append(blamed, sources[i])
 	}
-	if len(declaring) == 0 {
-		return sources
+	return blamed
+}
+
+// blameRank says how surely a source should have had a port that it lacks. A
+// workload that is kept running comes before a Pod, Job or CronJob. One of those
+// without ports ranks zero and is never blamed: the test Pod of a chart has the
+// labels of the app, which an operator may run.
+func blameRank(gk schema.GroupKind, declares bool) int {
+	switch {
+	case !runOnce[gk] && declares:
+		return 3
+	case !runOnce[gk]:
+		return 2
+	case declares:
+		return 1
 	}
-	return declaring
+	return 0
 }
