@@ -326,6 +326,12 @@ func TestBuild_Resolve_LooseGroup(t *testing.T) {
 			want:     []string{"default/Widget.a.example.com/w -ownerRef-> default/ConfigMap/c"},
 		},
 		{
+			name: "an owner without apiVersion",
+			manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n" +
+				"  ownerReferences: [{kind: Widget, name: w}]\n---\n" + widget("a.example.com"),
+			want: []string{"default/Widget.a.example.com/w -ownerRef-> default/ConfigMap/c"},
+		},
+		{
 			name: "a roleRef without apiGroup",
 			manifest: object("rbac.authorization.k8s.io/v1", "RoleBinding", "rb", "",
 				"roleRef: {kind: Role, name: r}") +

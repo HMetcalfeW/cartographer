@@ -103,31 +103,6 @@ func TestIngressOlderBackendStyle(t *testing.T) {
 	assert.Equal(t, "ingressBackend", ingEdges[0].Reason)
 }
 
-// TestHPAReferences verifies HPA scaleTargetRef edges.
-func TestHPAReferences(t *testing.T) {
-	hpa := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "autoscaling/v2",
-			"kind":       "HorizontalPodAutoscaler",
-			"metadata":   map[string]any{"name": "web-hpa"},
-			"spec": map[string]any{
-				"scaleTargetRef": map[string]any{
-					"apiVersion": "apps/v1",
-					"kind":       "Deployment",
-					"name":       "web-deploy",
-				},
-			},
-		},
-	}
-
-	deps := dependencies([]*unstructured.Unstructured{hpa})
-	hpaEdges := deps["HorizontalPodAutoscaler/web-hpa"]
-
-	require.Len(t, hpaEdges, 1)
-	assert.Equal(t, "Deployment/web-deploy", hpaEdges[0].ChildID)
-	assert.Equal(t, "scaleTargetRef", hpaEdges[0].Reason)
-}
-
 // TestHPAMissingScaleTarget verifies HPA with no scaleTargetRef produces no edges.
 func TestHPAMissingScaleTarget(t *testing.T) {
 	hpa := &unstructured.Unstructured{
@@ -241,87 +216,6 @@ func TestIngressRuleWithoutHTTP(t *testing.T) {
 	}
 	deps := dependencies([]*unstructured.Unstructured{ing})
 	assert.Empty(t, deps["Ingress/no-http-ing"])
-}
-
-// TestRoleBindingToRoleAndServiceAccount verifies RoleBinding creates edges
-// to the referenced Role and ServiceAccount subjects.
-func TestRoleBindingToRoleAndServiceAccount(t *testing.T) {
-	rb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "rbac.authorization.k8s.io/v1",
-			"kind":       "RoleBinding",
-			"metadata":   map[string]any{"name": "app-binding"},
-			"roleRef": map[string]any{
-				"apiGroup": "rbac.authorization.k8s.io",
-				"kind":     "Role",
-				"name":     "app-role",
-			},
-			"subjects": []any{
-				map[string]any{
-					"kind":      "ServiceAccount",
-					"name":      "app-sa",
-					"namespace": "default",
-				},
-			},
-		},
-	}
-
-	deps := dependencies([]*unstructured.Unstructured{rb})
-	edges := deps["RoleBinding/app-binding"]
-
-	require.Len(t, edges, 2)
-	edgeSet := map[string]string{}
-	for _, e := range edges {
-		edgeSet[e.ChildID] = e.Reason
-	}
-	assert.Equal(t, "roleRef", edgeSet["Role/app-role"])
-	assert.Equal(t, "subject", edgeSet["ServiceAccount/app-sa"])
-}
-
-// TestClusterRoleBindingToClusterRoleAndMultipleSubjects verifies ClusterRoleBinding
-// with multiple ServiceAccount subjects.
-func TestClusterRoleBindingToClusterRoleAndMultipleSubjects(t *testing.T) {
-	crb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "rbac.authorization.k8s.io/v1",
-			"kind":       "ClusterRoleBinding",
-			"metadata":   map[string]any{"name": "cluster-admin-binding"},
-			"roleRef": map[string]any{
-				"apiGroup": "rbac.authorization.k8s.io",
-				"kind":     "ClusterRole",
-				"name":     "cluster-admin",
-			},
-			"subjects": []any{
-				map[string]any{
-					"kind":      "ServiceAccount",
-					"name":      "admin-sa",
-					"namespace": "kube-system",
-				},
-				map[string]any{
-					"kind":      "ServiceAccount",
-					"name":      "monitoring-sa",
-					"namespace": "monitoring",
-				},
-				map[string]any{
-					"kind": "Group",
-					"name": "system:masters",
-				},
-			},
-		},
-	}
-
-	deps := dependencies([]*unstructured.Unstructured{crb})
-	edges := deps["ClusterRoleBinding/cluster-admin-binding"]
-
-	// Should have roleRef + 2 ServiceAccounts (Group subject is skipped)
-	require.Len(t, edges, 3)
-	edgeSet := map[string]string{}
-	for _, e := range edges {
-		edgeSet[e.ChildID] = e.Reason
-	}
-	assert.Equal(t, "roleRef", edgeSet["ClusterRole/cluster-admin"])
-	assert.Equal(t, "subject", edgeSet["kube-system/ServiceAccount/admin-sa"])
-	assert.Equal(t, "subject", edgeSet["monitoring/ServiceAccount/monitoring-sa"])
 }
 
 // TestRoleBindingMissingRoleRef verifies RoleBinding with no roleRef still

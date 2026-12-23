@@ -299,6 +299,19 @@ nameReference:
 				"spec: {secretName: s}\n---\n" + rollout("a", "", "{secretRef: {name: s}}"),
 			want: []string{from("a") + "-envFrom-> shop/Secret/s"},
 		},
+		{
+			name: "an optional volume beside a required envFrom",
+			manifest: "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata: {name: a, namespace: shop}\n" +
+				"spec: {secretName: s, template: {spec: {volumes: [{secret: {secretName: s, optional: true}}], " +
+				"containers: [{name: c, envFrom: [{secretRef: {name: s}}]}]}}}\n",
+			want: []string{from("a") + "-envFrom-> shop/Secret/s", from("a") + "-volume?-> shop/Secret/s"},
+		},
+		{
+			name: "one kind declared under two built-in groups",
+			manifest: "apiVersion: extensions/v1beta1\nkind: Deployment\nmetadata: {name: d, namespace: shop}\n" +
+				"spec: {secretName: s}\n---\n" + deployment("", "{secretRef: {name: s}}"),
+			want: []string{"shop/Deployment/d -envFrom-> shop/Secret/s"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

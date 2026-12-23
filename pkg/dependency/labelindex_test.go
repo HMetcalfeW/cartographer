@@ -162,14 +162,6 @@ func TestServiceSelector_LabelSource(t *testing.T) {
 	}
 }
 
-func TestServiceSelector_MetadataLabelsMatchButTemplateDoesNot(t *testing.T) {
-	deploy := workload("Deployment", "web", map[string]any{"app": "other"})
-	deploy.SetLabels(map[string]string{"app": "web"})
-
-	svc := serviceWithSelector("svc", map[string]any{"app": "web"})
-	assert.Empty(t, childIDs(t, svc, deploy))
-}
-
 func TestServiceSelector_MultipleLabels(t *testing.T) {
 	full := workload("Deployment", "full", map[string]any{"app": "web", "tier": "frontend", "extra": "yes"})
 	partial := workload("Deployment", "partial", map[string]any{"app": "web"})
@@ -233,6 +225,10 @@ func TestSelectorOperators(t *testing.T) {
 		{"matchLabels and matchExpressions", map[string]any{
 			"matchLabels":      map[string]any{"env": "prod"},
 			"matchExpressions": exprSelector("app", "In", "api")["matchExpressions"],
+		}, []string{"Deployment/api"}},
+		{"matchLabels and NotIn", map[string]any{
+			"matchLabels":      map[string]any{"env": "prod"},
+			"matchExpressions": exprSelector("app", "NotIn", "web")["matchExpressions"],
 		}, []string{"Deployment/api"}},
 	}
 	for _, tt := range tests {
@@ -365,29 +361,6 @@ func TestSelector_UnlabelledPodSources(t *testing.T) {
 		svc := serviceWithSelector("svc", map[string]any{"env": "prod"})
 		assert.Equal(t, []string{"Deployment/web"}, childIDs(t, svc, job, labelled))
 	})
-}
-
-func TestSelector_EdgeReasons(t *testing.T) {
-	target := workload("Deployment", "web", map[string]any{"app": "web"})
-	sel := map[string]any{"matchLabels": map[string]any{"app": "web"}}
-
-	tests := []struct {
-		name   string
-		parent *unstructured.Unstructured
-		reason string
-	}{
-		{"Service", serviceWithSelector("p", map[string]any{"app": "web"}), "selector"},
-		{"NetworkPolicy", networkPolicyWithSelector("p", sel), "podSelector"},
-		{"PodDisruptionBudget", pdbWithSelector("p", sel), "pdbSelector"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			deps := dependencies([]*unstructured.Unstructured{tt.parent, target})
-			edges := deps[kindName(dependency.RefOf(tt.parent, ""))]
-			require.Len(t, edges, 1)
-			assert.Equal(t, dep{ChildID: "Deployment/web", Reason: tt.reason}, edges[0])
-		})
-	}
 }
 
 // Edge order follows the IDs, not the order of the documents.

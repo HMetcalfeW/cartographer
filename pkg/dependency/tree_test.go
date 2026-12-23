@@ -526,7 +526,8 @@ func TestGenerateTree_Negative(t *testing.T) {
 	})
 
 	t.Run("excluded kind does not appear", func(t *testing.T) {
-		g := buildYAML(t, shopYAML, dependency.Options{ExcludeKinds: []string{"secret"}})
+		g := buildYAML(t, shopYAML, dependency.Options{}).
+			Without(func(n dependency.Node) bool { return n.Kind == "Secret" })
 		out := dependency.GenerateTree(g, dependency.TreeOptions{})
 
 		assert.NotContains(t, out, "Secret/")

@@ -264,13 +264,6 @@ func TestBuild_Creates_NodeIsCreated(t *testing.T) {
 		assert.Equal(t, []string{"a/Secret/web-tls"}, createdIDs(g))
 		assert.Contains(t, nodeIDs(g, false), "b/Secret/web-tls")
 	})
-
-	t.Run("the maker is excluded from the build", func(t *testing.T) {
-		g := buildYAML(t, manifests(webCertificate, reader),
-			dependency.Options{ExcludeKinds: []string{"Certificate"}})
-
-		assert.Empty(t, createdIDs(g))
-	})
 }
 
 func TestBuild_Creates_InDerivedGraphs(t *testing.T) {

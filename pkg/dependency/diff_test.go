@@ -448,7 +448,7 @@ func TestDiff_HostileNames(t *testing.T) {
 		), d.Text())
 	})
 
-	t.Run("JSON keeps the raw text", func(t *testing.T) {
+	t.Run("JSON escapes unprintable runes and decodes to the names", func(t *testing.T) {
 		type link struct{ From, To, Reason string }
 		var doc struct {
 			Resources struct{ Added []string }
