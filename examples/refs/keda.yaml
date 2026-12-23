@@ -1,0 +1,21 @@
+# References of KEDA's ScaledObject, for --refs.
+# Of two targets of one path, the first is what a reference without a kind means.
+nameReference:
+  - kind: Deployment
+    group: apps
+    fieldSpecs:
+      - kind: ScaledObject
+        group: keda.sh
+        path: spec/scaleTargetRef/name
+  - kind: StatefulSet
+    group: apps
+    fieldSpecs:
+      - kind: ScaledObject
+        group: keda.sh
+        path: spec/scaleTargetRef/name
+  - kind: TriggerAuthentication
+    group: keda.sh
+    fieldSpecs:
+      - kind: ScaledObject
+        group: keda.sh
+        path: spec/triggers/authenticationRef/name

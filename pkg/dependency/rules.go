@@ -27,8 +27,9 @@ type rule struct {
 	// anyKind is set where the reference chooses the kind. target is then the
 	// field's default kind and group, and zero where it has none.
 	anyKind bool
-	// fromFile is set for a rule of a refs file. A "kind" or group that walkNames
-	// hands on with the name must agree with target.
+	// fromFile is set for a rule in the format of a refs file, which known.yaml
+	// uses too. A "kind" or group that walkNames hands on with the name must
+	// agree with target.
 	fromFile bool
 }
 
