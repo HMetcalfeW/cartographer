@@ -70,7 +70,9 @@ func (c *checker) selectorEscape(from dependency.Ref, f Finding, podNamespaces m
 	switch {
 	case c.excluded(from):
 		return whyExcluded
-	case !podNamespaces[from.Namespace]:
+	case !c.readsPodSources():
+		return whyUnread
+	case !c.opts.Complete && !podNamespaces[from.Namespace]:
 		return whyExternal
 	case c.baseline[f]:
 		return whyBaselined

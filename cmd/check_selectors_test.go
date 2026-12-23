@@ -135,11 +135,94 @@ func TestCheckCommand_Selectors_Baseline(t *testing.T) {
 	assert.Equal(t, "2 baseline entries no longer apply\n", stdout)
 }
 
+// clusterSelector is a Service that selects no pod of a list.
+const clusterSelector = `{"apiVersion":"v1","kind":"Service","metadata":{"name":"db","namespace":"default"},` +
+	`"spec":{"selector":{"app":"db"}}}`
+
+// A StatefulSet that could not be listed may have the label.
+func TestCheckCommand_Selectors_ClusterUnread(t *testing.T) {
+	cluster := map[string]string{
+		"services": clusterSelector,
+		"deployments": `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"default"},` +
+			`"spec":{"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c"}]}}}}`,
+	}
+	tests := []struct {
+		name    string
+		refused []string
+		code    int
+		stdout  string
+		stderr  string
+	}{
+		{
+			name: "all kinds read",
+			code: exitFound,
+			stdout: "WARN default/Service/db -> app=db: selects no pods in the input\n" +
+				"0 broken references; 1 empty selector\n",
+		},
+		{
+			name:    "StatefulSets refused",
+			refused: []string{"statefulsets"},
+			code:    exitOK,
+			stdout:  "0 broken references; 1 skipped (1 unread)\n",
+			stderr:  "warning: statefulsets.apps: forbidden\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			serveLists(t, cluster, tt.refused...)
+
+			code, stdout, stderr := call("", "check", "--cluster", "--selectors")
+
+			assert.Equal(t, tt.code, code, stderr)
+			assert.Equal(t, tt.stdout, stdout)
+			assert.Equal(t, tt.stderr, stderr)
+		})
+	}
+}
+
+// Only a read of the whole cluster says that a namespace has no pods.
+func TestCheckCommand_Selectors_ClusterWithoutPods(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   []string
+		code   int
+		stdout string
+	}{
+		{
+			name: "all namespaces",
+			args: []string{"--cluster", "-A"},
+			code: exitFound,
+			stdout: "WARN default/Service/db -> app=db: selects no pods in the input\n" +
+				"0 broken references; 1 empty selector\n",
+		},
+		{
+			name:   "one namespace",
+			args:   []string{"--cluster"},
+			code:   exitOK,
+			stdout: "0 broken references; 1 skipped (1 external)\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			serveLists(t, map[string]string{"services": clusterSelector})
+
+			code, stdout, stderr := call("", append([]string{"check", "--selectors"}, tt.args...)...)
+
+			assert.Equal(t, tt.code, code, stderr)
+			assert.Equal(t, tt.stdout, stdout)
+			assert.Empty(t, stderr)
+		})
+	}
+}
+
 func TestCheckCommand_Selectors_Help(t *testing.T) {
 	code, stdout, stderr := run(t, "", "check", "--help")
 
 	assert.Equal(t, exitOK, code, stderr)
 	assert.Contains(t, stdout, "With --selectors, it also reports")
+	assert.Contains(t, stdout, "unless --cluster -A read the whole cluster.")
 	assert.Contains(t, stdout, "cartographer check ./manifests --selectors")
 	assert.Contains(t, stdout, "Also report selectors that match no pods")
 }

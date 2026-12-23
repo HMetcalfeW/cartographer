@@ -59,8 +59,9 @@ apply to these too.
 With --selectors, it also reports a Service, PodDisruptionBudget or
 NetworkPolicy whose selector matches no pods in the input. It is off by default
 because operators often start the pods later. A selector is skipped as external
-when the input has no pods or pod templates in the namespace of its object.
---exclude and --baseline apply to these too, and the annotation does not.
+when the input has no pods or pod templates in the namespace of its object,
+unless --cluster -A read the whole cluster. --exclude and --baseline apply to
+these too, and the annotation does not.
 
 The exit code is 0 when nothing is found, 1 when something is, and 2 on an
 error.`,

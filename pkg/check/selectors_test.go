@@ -161,10 +161,29 @@ metadata: {name: api, namespace: shop}
 		{"no pod source at all", []string{config}, selectors, "external"},
 		{"pod sources in another namespace only", []string{config, elsewhere}, selectors, "external"},
 		{"a complete input without pod sources", []string{config},
-			check.Options{Selectors: true, Complete: true}, "external"},
+			check.Options{Selectors: true, Complete: true}, ""},
+		{"a complete input with pod sources elsewhere", []string{config, elsewhere},
+			check.Options{Selectors: true, Complete: true}, ""},
+
+		{"Pods unread", []string{apiPod}, check.Options{Selectors: true, Read: unreadKind("Pod")}, "unread"},
+		{"StatefulSets unread", []string{apiPod},
+			check.Options{Selectors: true, Read: unreadKind("StatefulSet")}, "unread"},
+		{"CronJobs unread", []string{apiPod}, check.Options{Selectors: true, Read: unreadKind("CronJob")}, "unread"},
+		{"a kind without pods unread", []string{apiPod},
+			check.Options{Selectors: true, Read: unreadKind("ConfigMap")}, ""},
 
 		{"excluded", []string{apiPod}, excludedService, "excluded"},
 		{"excluded before external", []string{config}, excludedService, "excluded"},
+		{"excluded before unread", []string{apiPod},
+			check.Options{Selectors: true, Excluded: only("shop/Service/api"), Read: unreadKind("Job")}, "excluded"},
+		{"unread before external", []string{config},
+			check.Options{Selectors: true, Read: unreadKind("Job")}, "unread"},
+		{"unread before baselined", []string{apiPod},
+			check.Options{Selectors: true, Read: unreadKind("Job"), Baseline: known}, "unread"},
+		{"unread in a complete input", []string{config},
+			check.Options{Selectors: true, Read: unreadKind("Job"), Complete: true}, "unread"},
+		{"baselined in a complete input", []string{config},
+			check.Options{Selectors: true, Complete: true, Baseline: known}, "baselined"},
 		{"external before baselined", []string{config},
 			check.Options{Selectors: true, Baseline: known}, "external"},
 		{"baselined", []string{apiPod}, check.Options{Selectors: true, Baseline: known}, "baselined"},
@@ -178,6 +197,15 @@ metadata: {name: api, namespace: shop}
 			assertOutcome(t, report, typoFinding, tt.why)
 		})
 	}
+}
+
+func TestRun_SelectorThatMatchesWhileUnread(t *testing.T) {
+	g := build(t, apiPod, service("{selector: {app: api}}"))
+
+	report := check.Run(g, check.Options{Selectors: true, Read: unreadKind("StatefulSet")})
+
+	assertFindings(t, report)
+	assertSkips(t, report)
 }
 
 // The graph links an object without a namespace to pods in any namespace, and
@@ -253,4 +281,7 @@ func TestRun_SelectorStaleEntries(t *testing.T) {
 	assertSkips(t, report)
 	assert.Zero(t, report.Stale)
 	assert.Zero(t, check.Run(broken, check.Options{Selectors: true, Baseline: baseline}).Stale)
+
+	unread := check.Options{Selectors: true, Baseline: baseline, Read: unreadKind("StatefulSet")}
+	assert.Zero(t, check.Run(broken, unread).Stale)
 }
