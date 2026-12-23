@@ -115,6 +115,47 @@ func TestCheckCommand_Keys_Baseline(t *testing.T) {
 	assert.Equal(t, "2 baseline entries no longer apply\n", stdout)
 }
 
+// A Deployment without a namespace is not said to read a Secret of another one,
+// until -n says that it is there.
+func TestCheckCommand_Keys_OwnNamespace(t *testing.T) {
+	const input = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  template:
+    spec:
+      containers:
+        - env: [{name: P, valueFrom: {secretKeyRef: {name: db-creds, key: password}}}]
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: db-creds, namespace: monitoring}
+data: {token: eA==}
+`
+	tests := []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{name: "without -n", code: exitOK},
+		{name: "-n of another namespace", args: []string{"-n", "shop"}, code: exitOK},
+		{name: "-n of the Secret", args: []string{"-n", "monitoring"}, code: exitFound,
+			want: "ERROR monitoring/Deployment/api -> monitoring/Secret/db-creds (env): key \"password\" not in input\n" +
+				"1 broken reference\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := run(t, input, append([]string{"check"}, tt.args...)...)
+
+			assert.Equal(t, tt.code, code, stderr)
+			assert.Equal(t, tt.want, stdout)
+			assert.Empty(t, stderr)
+		})
+	}
+}
+
 // A value of a Secret or ConfigMap is in no output, as text or as base64.
 func TestCheckCommand_Keys_NoValues(t *testing.T) {
 	const encoded = "bWFya2VyLXZhbHVlLTdmM2E"
