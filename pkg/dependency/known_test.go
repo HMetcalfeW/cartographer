@@ -30,9 +30,10 @@ var knownRows = []knownRow{
 	{"Issuer.cert-manager.io", "spec/ca/secretName", "Secret",
 		"{ca: {secretName: x}}", "secretName-> shop/Secret/x"},
 	{"ExternalSecret.external-secrets.io", "spec/secretStoreRef/name", "SecretStore.external-secrets.io",
-		"{secretStoreRef: {name: x}}", "secretStoreRef-> shop/SecretStore.external-secrets.io/x"},
+		"{secretStoreRef: {name: x}, target: {creationPolicy: None}}",
+		"secretStoreRef-> shop/SecretStore.external-secrets.io/x"},
 	{"ExternalSecret.external-secrets.io", "spec/secretStoreRef/name", "ClusterSecretStore.external-secrets.io",
-		"{secretStoreRef: {name: x, kind: ClusterSecretStore}}",
+		"{secretStoreRef: {name: x, kind: ClusterSecretStore}, target: {creationPolicy: None}}",
 		"secretStoreRef-> ClusterSecretStore.external-secrets.io/x"},
 	{"PushSecret.external-secrets.io", "spec/secretStoreRefs/name", "SecretStore.external-secrets.io",
 		"{secretStoreRefs: [{name: x}]}", "secretStoreRefs-> shop/SecretStore.external-secrets.io/x"},
@@ -163,7 +164,7 @@ func TestKnown_IssuerRef(t *testing.T) {
 		{name: "the group", spec: "{issuerRef: {name: a, group: cert-manager.io}}", want: []string{from + issuer}},
 		{name: "an external issuer kind", spec: "{issuerRef: {name: a, kind: AWSPCAIssuer}}"},
 		{name: "an external issuer group", spec: "{issuerRef: {name: a, kind: Issuer, group: awspca.cert-manager.io}}"},
-		{name: "no issuerRef", spec: "{secretName: web-tls}"},
+		{name: "no issuerRef", spec: "{dnsNames: [web.example.com]}"},
 		{name: "a Certificate of another group", source: "Certificate.example.com", spec: "{issuerRef: {name: a}}"},
 		{name: "a ClusterIssuer's CA Secret", source: "ClusterIssuer.cert-manager.io", spec: "{ca: {secretName: a}}"},
 		{name: "an Issuer of another group", source: "Issuer.example.com", spec: "{ca: {secretName: a}}"},
@@ -212,7 +213,7 @@ func TestKnown_ClusterScope(t *testing.T) {
 
 	t.Run("a declared store is the target", func(t *testing.T) {
 		g := buildYAML(t, customObject("ExternalSecret.external-secrets.io", "db",
-			"{secretStoreRef: {name: vault, kind: ClusterSecretStore}}")+"---\n"+
+			"{secretStoreRef: {name: vault, kind: ClusterSecretStore}, target: {creationPolicy: None}}")+"---\n"+
 			object("external-secrets.io/v1", "ClusterSecretStore", "{name: vault}"), dependency.Options{})
 
 		assert.Equal(t, []string{"shop/ExternalSecret.external-secrets.io/db -secretStoreRef-> " +
@@ -319,6 +320,27 @@ func TestKnown_RefsFileFirst(t *testing.T) {
 	}
 }
 
+// A --refs file with only the ClusterIssuer row of the known rules comes first,
+// so it decides the kind of a reference that has none.
+func TestKnown_RefsFileSetsTheDefaultKind(t *testing.T) {
+	const from = "shop/Certificate.cert-manager.io/web -issuerRef-> "
+	config := entry("kind: ClusterIssuer, group: cert-manager.io",
+		"kind: Certificate, group: cert-manager.io, path: spec/issuerRef/name")
+	tests := []struct {
+		name, ref, want string
+	}{
+		{name: "no kind", ref: "{name: ca}", want: "ClusterIssuer.cert-manager.io/ca"},
+		{name: "a written kind stays", ref: "{name: ca, kind: Issuer}", want: "shop/Issuer.cert-manager.io/ca"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			certificate := customObject("Certificate.cert-manager.io", "web", "{issuerRef: "+tt.ref+"}")
+
+			assert.Equal(t, []string{from + tt.want}, refsEdges(t, certificate, config))
+		})
+	}
+}
+
 // Known rules are not those of Options.Rules, from which a cluster read learns
 // which kinds to ask for and which it did not.
 func TestKnown_NotAmongTheRulesOfTheRun(t *testing.T) {
@@ -375,7 +397,9 @@ spec: {serviceAccountName: prometheus-k8s, secrets: [etcd]}
 
 	assert.ElementsMatch(t, []string{
 		"apps/Certificate.cert-manager.io/podinfo-tls -issuerRef-> ClusterIssuer.cert-manager.io/letsencrypt",
+		"apps/Certificate.cert-manager.io/podinfo-tls -creates-> apps/Secret/podinfo-tls",
 		"apps/ExternalSecret.external-secrets.io/db -secretStoreRef-> ClusterSecretStore.external-secrets.io/aws",
+		"apps/ExternalSecret.external-secrets.io/db -creates-> apps/Secret/db",
 		"apps/HelmRelease.helm.toolkit.fluxcd.io/podinfo -sourceRef-> " +
 			"flux-system/HelmRepository.source.toolkit.fluxcd.io/podinfo",
 		"flux-system/HelmRepository.source.toolkit.fluxcd.io/podinfo -secretRef-> flux-system/Secret/charts-auth",

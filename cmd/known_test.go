@@ -31,7 +31,10 @@ metadata: {name: letsencrypt}
 // Each format shows the link of issuerRef, and none shows one to an issuer of
 // another kind.
 func TestAnalyzeCommand_Known_IssuerRefEveryFormat(t *testing.T) {
-	linked := knownCertificate + "---" + knownClusterIssuer
+	// Without secretName, so that issuerRef is the only link there can be.
+	certificate := strings.Replace(knownCertificate, "secretName: web-tls, ", "", 1)
+	require.NotEqual(t, knownCertificate, certificate)
+	linked := certificate + "---" + knownClusterIssuer
 	unknown := strings.Replace(linked, "kind: ClusterIssuer}}", "kind: AWSPCAClusterIssuer}}", 1)
 	require.NotEqual(t, linked, unknown)
 
@@ -175,6 +178,48 @@ metadata: {name: c, namespace: shop}
 			require.NoError(t, json.Unmarshal([]byte(stdout), &got))
 			assert.ElementsMatch(t, tt.findings, got.Findings)
 			assert.ElementsMatch(t, tt.skipped, got.Skipped)
+		})
+	}
+}
+
+// The usual way to make a CA of its own: a self-signed Issuer, a Certificate
+// from it and an Issuer that signs with the Secret of that Certificate.
+func TestCheckCommand_Known_SelfSignedCA(t *testing.T) {
+	const manifest = `apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: selfsigned, namespace: shop}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: root, namespace: shop}
+spec: {isCA: true, secretName: root-secret, issuerRef: {name: selfsigned}}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: ca, namespace: shop}
+spec: {ca: {secretName: root-secret}}
+`
+	const from = "shop/Issuer.cert-manager.io/ca -> shop/Secret/"
+	mistyped := strings.Replace(manifest, "ca: {secretName: root-secret}", "ca: {secretName: other-secret}", 1)
+	require.NotEqual(t, manifest, mistyped)
+
+	for name, tt := range map[string]struct {
+		manifest string
+		want     wantReport
+	}{
+		"the Certificate makes the Secret": {manifest: manifest, want: wantReport{
+			skipped: []string{from + "root-secret (secretName) created"},
+			summary: "0 broken references; 1 skipped (1 created)",
+		}},
+		"another name in the CA": {manifest: mistyped, want: wantReport{
+			found:   []string{from + "other-secret (secretName)"},
+			summary: "1 broken reference",
+			line:    11,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertCheck(t, tt.manifest, tt.want)
 		})
 	}
 }
