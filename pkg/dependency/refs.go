@@ -1,14 +1,17 @@
 package dependency
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
+	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
@@ -46,14 +49,18 @@ type fieldSpec struct {
 
 // LoadRules reads the nameReference list of a Kustomize configuration and
 // returns one Rule for each field spec, in file order. Other keys are ignored.
-// It reads the first YAML document only.
+// It reads the first YAML document that is not empty, and no other.
 func LoadRules(r io.Reader) ([]Rule, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
 	}
 	var file refsFile
-	if err := yaml.Unmarshal(data, &file); err != nil {
+	data, err = fromFirstDocument(data)
+	if err == nil {
+		err = yaml.Unmarshal(data, &file)
+	}
+	if err != nil {
 		return nil, decodeError(err)
 	}
 	if file.NameReference == nil {
@@ -77,6 +84,30 @@ func LoadRules(r io.Reader) ([]Rule, error) {
 		}
 	}
 	return rules, nil
+}
+
+// fromFirstDocument returns what yaml.Unmarshal, which reads one document, is to
+// read: data, unless empty documents come first, and then the one after them
+// written out again. A fault in the first document is left for Unmarshal to
+// report, and only one that it would not reach is returned.
+func fromFirstDocument(data []byte) ([]byte, error) {
+	decoder := yamlv3.NewDecoder(bytes.NewReader(data))
+	for n := 1; ; n++ {
+		var doc yamlv3.Node
+		if err := decoder.Decode(&doc); err != nil {
+			if n == 1 || errors.Is(err, io.EOF) {
+				return data, nil
+			}
+			return nil, err
+		}
+		if doc.Content[0].ShortTag() == "!!null" {
+			continue
+		}
+		if n == 1 {
+			return data, nil
+		}
+		return yamlv3.Marshal(&doc)
+	}
 }
 
 // decodeError words a YAML error. Its text may quote the file, and for a value
@@ -144,13 +175,25 @@ func SourcesOutside(rules []Rule, kinds []schema.GroupKind) []string {
 	return slices.Compact(outside)
 }
 
+// pathRules are the rules that read the names at one field.
+type pathRules struct {
+	path  []string
+	rules []rule // in file order
+}
+
 // addFileReferences links src to everything that the rules of refs files find in
 // obj. A name means what the first rule for its path that agrees with what is
 // written next to it says.
 func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) {
-	for _, rules := range b.rulesByPath(obj.GroupVersionKind().GroupKind()) {
-		walkNames(obj.Object, rules[0].path, func(holder map[string]any, name string) {
-			for _, r := range rules {
+	for _, group := range b.rulesByPath(obj.GroupVersionKind().GroupKind()) {
+		walkNames(obj.Object, group.path, func(holder map[string]any, name string) {
+			// Only a mapping has a "name", so without one the string is at the
+			// walked path itself, where a rule written as "X/name" reads nothing.
+			_, inMapping := holder["name"]
+			for _, r := range group.rules {
+				if !inMapping && len(r.path) > len(group.path) {
+					continue
+				}
 				if ref, ok := r.reference(src, holder, name); ok {
 					b.linkReference(src, r, holder, ref)
 					return
@@ -160,19 +203,36 @@ func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) 
 	}
 }
 
-// rulesByPath groups the rules for gk by their path, each group in file order.
-func (b *builder) rulesByPath(gk schema.GroupKind) [][]rule {
-	var groups [][]rule
+// rulesByPath groups the rules for gk by their path. "X" and "X/name" are one
+// path, because both reach the name in X, and then "X" is the one to walk: it
+// finds a string there as well as a mapping.
+func (b *builder) rulesByPath(gk schema.GroupKind) []pathRules {
+	if groups, ok := b.grouped[gk]; ok {
+		return groups
+	}
+	var groups []pathRules
+	index := make(map[string]int)
 	for _, r := range b.rules {
 		if !r.appliesTo(gk) {
 			continue
 		}
-		i := slices.IndexFunc(groups, func(g []rule) bool { return slices.Equal(g[0].path, r.field.path) })
-		if i < 0 {
-			i, groups = len(groups), append(groups, nil)
+		path := r.field.path
+		if len(path) > 1 && path[len(path)-1] == "name" {
+			path = path[:len(path)-1]
 		}
-		groups[i] = append(groups[i], r.field)
+		// Quoted, because a segment may hold a slash.
+		key := fmt.Sprintf("%q", path)
+		i, ok := index[key]
+		if !ok {
+			i, groups = len(groups), append(groups, pathRules{path: r.field.path})
+			index[key] = i
+		}
+		if len(r.field.path) < len(groups[i].path) {
+			groups[i].path = r.field.path
+		}
+		groups[i].rules = append(groups[i].rules, r.field)
 	}
+	b.grouped[gk] = groups
 	return groups
 }
 
@@ -182,6 +242,12 @@ func (b *builder) rulesByPath(gk schema.GroupKind) [][]rule {
 func agreedKind(ref map[string]any, target schema.GroupKind) (gk schema.GroupKind, loose, ok bool) {
 	if kind := ref["kind"]; kind != nil && kind != "" && kind != target.Kind {
 		return target, false, false
+	}
+	// cert-manager and others fill in an empty "group", so next to a target in a
+	// named group it counts as not written.
+	if target.Group != "" && ref["group"] == "" {
+		ref = maps.Clone(ref)
+		delete(ref, "group")
 	}
 	group, written, ok := writtenGroup(ref)
 	switch {

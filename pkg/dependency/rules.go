@@ -71,6 +71,10 @@ var (
 // Copyright 2019 The Kubernetes Authors.
 // SPDX-License-Identifier: Apache-2.0
 var (
+	// templateSpecPath is where a kind without a row in podSpecPaths keeps a pod
+	// spec, if it has one.
+	templateSpecPath = []string{"spec", "template", "spec"}
+
 	// podSpecPaths is keyed by kind alone, because other API groups reuse the
 	// workload kinds with a real pod template (OpenKruise StatefulSet).
 	podSpecPaths = map[string][]string{
@@ -233,10 +237,22 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 	b.applyRules(src, spec, podSpecRules)
 }
 
-// PodSpec returns what obj holds where its kind keeps a pod spec, and nil if
-// there is nothing there or the kind has none. The error quotes no value.
+// podSpecPath returns where obj keeps a pod spec, and false if it has none.
+func podSpecPath(obj *unstructured.Unstructured) ([]string, bool) {
+	if path, ok := podSpecPaths[obj.GetKind()]; ok {
+		return path, true
+	}
+	// Only containers tell a pod template from another "template", such as that
+	// of a Karpenter NodePool.
+	raw, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "template", "spec", "containers")
+	containers, _ := raw.([]any)
+	return templateSpecPath, len(containers) > 0
+}
+
+// PodSpec returns what obj holds where it keeps a pod spec, and nil if there is
+// nothing there or it has none. The error quotes no value.
 func PodSpec(obj *unstructured.Unstructured) (any, error) {
-	path, ok := podSpecPaths[obj.GetKind()]
+	path, ok := podSpecPath(obj)
 	if !ok {
 		return nil, nil
 	}
@@ -259,8 +275,16 @@ func (b *builder) applyRules(src source, root any, rules []rule) {
 
 // linkReference records that src depends on ref, which r found in holder.
 func (b *builder) linkReference(src source, r rule, holder map[string]any, ref reference) {
+	to := b.resolve(ref)
 	optional, _ := holder["optional"].(bool)
-	b.link(src.ref, b.resolve(ref), Reason{Name: r.reason, Optional: r.canBeOptional && optional})
+	optional = optional && r.canBeOptional
+	// A file that repeats a built-in rule would list a missing object twice. It
+	// adds only that a target is needed where the built-in rules say optional.
+	required, linked := b.builtIn[idPair{src.ref.ID(), to.ID()}]
+	if r.fromFile && linked && (required || optional) {
+		return
+	}
+	b.link(src.ref, to, Reason{Name: r.reason, Optional: optional})
 }
 
 // reference returns what the name in holder means under r, and false if it

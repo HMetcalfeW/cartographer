@@ -83,7 +83,7 @@ Where you cannot use a pipe, write the chart to a file first, then run `cartogra
 
 ### Show what a pull request changes
 
-This GitHub workflow compares the manifests in `k8s/` before and after a pull request, and keeps one comment up to date:
+This GitHub workflow compares the manifests in `k8s/` before and after a pull request, and keeps one comment up to date. The base branch must already have a `k8s/` folder.
 
 ```yaml
 name: dependency diff
@@ -160,7 +160,7 @@ WARN shop/CronJob/backup -> postgres:latest: image has no fixed tag or digest
 
 The exit code here is 1. When nothing is found and nothing is skipped, `check` prints nothing.
 
-`--images` also reports images that have no digest and either no tag or the tag `latest`. It reads containers and init containers of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. It does not read custom kinds such as Rollout. By default, Pods and ReplicaSets that belong to another object are left out.
+`--images` also reports images that have no digest and either no tag or the tag `latest`. It reads containers and init containers of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. It also reads other objects with a pod template, such as an Argo Rollout (see [Supported kinds](#supported-kinds)). By default, Pods and ReplicaSets that belong to another object are left out.
 
 `check` skips a missing object, and counts it in the summary, when:
 
@@ -347,14 +347,14 @@ exclude:
 
 - An unknown key or a file that cannot be parsed is an error. When the file in the working directory is used, this also applies to the one in `$HOME`.
 - `cluster` settings in any other file are ignored with a warning, because a kubeconfig can run a command.
-- Each part of a pattern may use `*`, `?` and `[a-z]`. `\` escapes one of these. Quote a YAML entry that starts with `*` or `[`.
+- Each part of a pattern may use `*`, `?` and `[a-z]`. `\` escapes one of these. Quote a YAML entry that starts with `*` or `[`. Put a pattern that has a `\` in single quotes: in double quotes, `"mig-\*"` is a YAML error.
 - An object with `generateName: mig-` is called `mig-*`, and the next ones `mig-*(2)` and so on. The pattern `mig-*` matches all of them, and `mig-\*` only the first.
 - Kinds ignore case. Names and namespaces do not. A three-part pattern matches a cluster-scoped object only if its namespace part is `*`.
 - An excluded object is not drawn, also when another object refers to it.
 
 ### Custom resources
 
-Cartographer does not know the references inside custom resources. `--refs` reads them from a file with a `nameReference` list, the format of Kustomize's configuration. It may be repeated. [`examples/refs/cert-manager.yaml`](examples/refs/cert-manager.yaml) says where a Certificate names its Issuer:
+A custom resource with a pod template, such as an Argo Rollout, is linked through that template without any file (see [Supported kinds](#supported-kinds)). Cartographer does not know the other references inside custom resources. `--refs` reads them from a file with a `nameReference` list, the format of Kustomize's configuration. It may be repeated. [`examples/refs/cert-manager.yaml`](examples/refs/cert-manager.yaml) says where a Certificate names its Issuer:
 
 ```bash
 cartographer analyze - --refs examples/refs/cert-manager.yaml <<'EOF'
@@ -382,7 +382,8 @@ Certificate.cert-manager.io/web
 - The reason is the last part of the field path, or the part before it when the last part is `name`.
 - `secretName` is not a reference here: cert-manager creates that Secret. When an Ingress uses it, tell `check` with `--assume-exists` or the annotation.
 - A custom cluster-scoped kind, such as `ClusterIssuer`, gets a namespace unless its CustomResourceDefinition is in the input. Then `check` can report it as missing.
-- A `--refs` file adds references only. It does not make selectors match the pods of a custom kind.
+- A `--refs` file adds references only. It does not change what selectors match.
+- A rule adds nothing when a built-in reference of the same object already names the same target. There is one exception. When the built-in reference is optional and the field of the rule is not, the rule adds its reason, so `check` reports a missing target.
 - The file that [Argo Rollouts publishes](https://raw.githubusercontent.com/argoproj/argo-rollouts/master/docs/features/kustomize/rollout-transform-kustomize-v5.yaml) works unchanged.
 
 ### Supported kinds
@@ -395,6 +396,7 @@ Certificate.cert-manager.io/web
 | Object | What it refers to | Reasons |
 |---|---|---|
 | Pod, Deployment, DaemonSet, StatefulSet, ReplicaSet, Job, CronJob | Secrets, ConfigMaps (also projected), PVCs, CSI Secrets, ServiceAccount, pull Secrets, PriorityClass, RuntimeClass †, StorageClass of ephemeral volumes | `volume`, `env`, `envFrom`, `serviceAccount`, `imagePullSecret`, `priorityClass`, `runtimeClass`, `storageClass` |
+| Any other kind with containers at `spec.template.spec.containers`, such as an Argo Rollout, an OpenKruise CloneSet, a Knative Service or a ReplicationController † | The same as a Pod. Selectors match the labels at `spec.template.metadata.labels`. | The same as a Pod |
 | StatefulSet | Also its Service and the StorageClasses of its claim templates | `serviceName`, `storageClass` |
 | PersistentVolumeClaim | PersistentVolume, StorageClass, source claim | `volumeName`, `storageClass`, `dataSource` |
 | PersistentVolume | StorageClass, claim, CSI Secrets | `storageClass`, `claimRef`, `csiSecret` |
@@ -422,7 +424,7 @@ Certificate.cert-manager.io/web
 ### Limits
 
 - A name inside ConfigMap data, a command argument, an environment value or a DNS name is not a reference.
-- Selectors match the pod labels of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. They do not match a Rollout or another custom kind with a different name.
+- Selectors match the pod labels of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs, and of other objects with containers at `spec.template.spec.containers`. They do not match a custom kind that keeps its pods elsewhere, such as a Rollout that uses `workloadRef`.
 - The `ingress` and `egress` rules of a NetworkPolicy are not read.
 - `check` does not report a selector that matches nothing.
 - Objects that a controller creates later are not in the input.

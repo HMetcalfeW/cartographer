@@ -35,7 +35,7 @@ func isBuiltIn(obj *unstructured.Unstructured) bool {
 // labels are targets too, because empty selectors and DoesNotExist/NotIn
 // requirements select them.
 func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
-	specPath, ok := podSpecPaths[obj.GetKind()]
+	specPath, ok := podSpecPath(obj)
 	if !ok {
 		return
 	}

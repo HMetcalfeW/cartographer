@@ -40,7 +40,16 @@ type builder struct {
 	byName       map[nameKey][]Ref // declared, whatever the API group and namespace
 	targets      []selectorTarget
 	edges        map[edgeKey][]Reason
+	// builtIn holds the links of the built-in references, each with whether one
+	// of its reasons is required. The rules of refs files mostly do not repeat
+	// them.
+	builtIn map[idPair]bool
+	// grouped holds what rulesByPath has worked out, by the kind of the source.
+	grouped map[schema.GroupKind][]pathRules
 }
+
+// idPair is a link by the IDs of its ends, which are what tell nodes apart.
+type idPair struct{ from, to string }
 
 type declaration struct {
 	ref Ref
@@ -72,8 +81,13 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 		b.addTarget(sources[i].ref, obj)
 	}
 	for i, obj := range objs {
-		b.addOwners(sources[i], obj)
 		b.addReferences(sources[i], obj)
+	}
+	// Taken after every object, because two of them may be one node, and before
+	// any other kind of link.
+	b.builtIn = b.links()
+	for i, obj := range objs {
+		b.addOwners(sources[i], obj)
 		b.addFileReferences(sources[i], obj)
 		b.addSelectorEdges(sources[i], obj)
 	}
@@ -90,6 +104,7 @@ func newBuilder(opts Options) *builder {
 		generated:        make(map[string]int),
 		byName:           make(map[nameKey][]Ref),
 		edges:            make(map[edgeKey][]Reason),
+		grouped:          make(map[schema.GroupKind][]pathRules),
 	}
 	for _, kind := range opts.ExcludeKinds {
 		b.excluded[strings.ToLower(kind)] = true
@@ -147,6 +162,18 @@ func (b *builder) link(from, to Ref, reason Reason) {
 	}
 	k := edgeKey{from, to}
 	b.edges[k] = addReason(b.edges[k], reason)
+}
+
+// links returns the links made so far, each with whether a reason of it is
+// required.
+func (b *builder) links() map[idPair]bool {
+	required := func(r Reason) bool { return !r.Optional }
+	pairs := make(map[idPair]bool, len(b.edges))
+	for k, reasons := range b.edges {
+		pair := idPair{k.from.ID(), k.to.ID()}
+		pairs[pair] = pairs[pair] || slices.ContainsFunc(reasons, required)
+	}
+	return pairs
 }
 
 // addReason merges reasons of one name. One required use makes it required.

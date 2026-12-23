@@ -132,14 +132,17 @@ func TestAnalyzeCommand_Refs_EveryFormat(t *testing.T) {
 		require.Equal(t, 0, code, stderr)
 		assert.Regexp(t, `cert-manager\.io/web\n.*Issuer\.cert-manager\.io/internal +issuerRef`, stdout)
 		assert.Regexp(t, `cert-manager\.io/api\n.*ClusterIssuer\.cert-manager\.io/public +issuerRef`, stdout)
-		assert.Regexp(t, `argoproj\.io/checkout\n.*Secret/checkout-env +secretRef`, stdout)
+		// The pod template is read without a rule, so the file adds nothing here.
+		assert.Regexp(t, `argoproj\.io/checkout\n.*Secret/checkout-env +envFrom\n`, stdout)
+		assert.NotContains(t, stdout, "secretRef")
 	})
 
-	t.Run("without --refs there are none", func(t *testing.T) {
+	t.Run("without --refs only the pod template is read", func(t *testing.T) {
 		code, stdout, stderr := run(t, refsInput, "analyze", "-o", "json")
 
 		require.Equal(t, 0, code, stderr)
-		assert.Contains(t, stdout, `"edges": []`)
+		assert.Equal(t, 1, strings.Count(stdout, `"reason": `), stdout)
+		assert.Contains(t, stdout, `"reason": "envFrom"`)
 	})
 }
 
@@ -191,6 +194,7 @@ func TestRefsFlag_Errors(t *testing.T) {
 		{name: "an empty segment", file: spec("kind: Widget, path: a//b"), want: at + `path "a//b" has an empty segment`},
 		{name: "a second document", file: file(refsConfig + "---\n" + rolloutConfig), want: more},
 		{name: "a second document that is not YAML", file: file(refsConfig + "---\n[\n"), want: "yaml: line "},
+		{name: "a second document after empty ones", file: file("---\n---\n" + refsConfig + "---\n---\n" + rolloutConfig), want: more},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -201,7 +205,8 @@ func TestRefsFlag_Errors(t *testing.T) {
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, fmt.Sprintf("Error: --refs %q: %s", tt.file, tt.want))
 			assert.Equal(t, 1, strings.Count(stderr, "\n"), stderr)
-			assert.Equal(t, 1, strings.Count(stderr, filepath.Base(tt.file)), stderr)
+			// The whole path: a base name such as "002" can also be in the random part of it.
+			assert.Equal(t, 1, strings.Count(stderr, tt.file), stderr)
 		})
 	}
 
@@ -234,6 +239,8 @@ func TestRefsFlag_EmptyDocumentsDoNotCount(t *testing.T) {
 		"a leading marker":              "---\n" + refsConfig,
 		"a comment ahead of the marker": "# refs\n---\n" + refsConfig,
 		"a trailing marker":             refsConfig + "---\n",
+		"a comment between two markers": "---\n# refs\n---\n" + refsConfig,
+		"empty documents first":         "---\n---\nnull\n---\n" + refsConfig + "---\n",
 		"trailing empty documents":      refsConfig + "---\n# end\n---\nnull\n",
 		"an end marker":                 refsConfig + "...\n",
 	} {
