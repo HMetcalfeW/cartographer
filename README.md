@@ -496,7 +496,7 @@ nameReference:
 
 - The references of the custom kinds were taken from `cert-manager.io/v1`, `external-secrets.io/v1` (PushSecret: `v1alpha1`), Flux `v1` (HelmRelease: `v2`) and `monitoring.coreos.com/v1`.
 - The Secret of an ExternalSecret is `spec.target.name`, or else its own name. It makes none when `creationPolicy` is `Merge` or `None`, or when `target.manifest` is set.
-- An Ingress, Gateway or ListenerSet makes Secrets only with one of the annotations `cert-manager.io/issuer` and `cert-manager.io/cluster-issuer`, not both. These are the Secrets of each `tls` entry with a host, or of each HTTPS or TLS listener with a hostname. A listener counts only when its Secret is in the same namespace, its `mode` is not `Passthrough` and `cert-manager.io/ignore-tls-listeners` does not name it.
+- An Ingress, Gateway or ListenerSet makes Secrets only with one of the annotations `cert-manager.io/issuer` and `cert-manager.io/cluster-issuer`, not both. As in cert-manager, `cluster-issuer` with `issuer-kind` or `issuer-group` makes none, and neither does an Ingress with one `secretName` in two `tls` entries. Otherwise these are the Secrets of each `tls` entry with a host, or of each HTTPS or TLS listener with a hostname. A listener counts only when its Secret is in the same namespace, its `mode` is not `Passthrough` and `cert-manager.io/ignore-tls-listeners` does not name it.
 - A Service, PodDisruptionBudget or NetworkPolicy that selects by pod name, pod index or Job name (such as `statefulset.kubernetes.io/pod-name: kafka-0`) is linked to that StatefulSet or Job.
 
 </details>

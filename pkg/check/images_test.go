@@ -291,6 +291,55 @@ func TestRun_ImagesOfOwners(t *testing.T) {
 		})
 	}
 
+	// The operator of a custom workload, such as an Argo Rollout, copies its pod
+	// template to what it owns.
+	ownedByRollout := []struct {
+		name, apiVersion, kind, spec string
+		copied                       bool
+	}{
+		{"ReplicaSet of a custom workload", "apps/v1", "ReplicaSet", template, true},
+		{"Pod of a custom workload", "v1", "Pod", appSpec, true},
+		{"Deployment of a custom workload", "apps/v1", "Deployment", template, false},
+		{"Job of a custom workload", "batch/v1", "Job", template, false},
+		{"custom ReplicaSet of a custom workload", "x/v1", "ReplicaSet", template, false},
+		{"custom Pod of a custom workload", "x/v1", "Pod", appSpec, false},
+	}
+	for _, tt := range ownedByRollout {
+		t.Run(tt.name, func(t *testing.T) {
+			rollout := "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata: {name: o, namespace: shop}\n" +
+				"spec: " + template + "\n"
+			made := fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata: {name: made, namespace: shop, ownerReferences: "+
+				"[{apiVersion: argoproj.io/v1alpha1, kind: Rollout, name: o, uid: u}]}\nspec: %s\n",
+				tt.apiVersion, tt.kind, tt.spec)
+
+			report := check.Run(build(t, rollout, made), images)
+
+			want := 2
+			if tt.copied {
+				want = 1
+			}
+			assert.Len(t, report.Findings, want)
+			assert.Contains(t, report.Findings, unpinnedImage("shop/Rollout.argoproj.io/o", "app"))
+		})
+	}
+
+	t.Run("a custom workload without the image", func(t *testing.T) {
+		const rollout = "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata: {name: o, namespace: shop}\n" +
+			"spec: {workloadRef: {apiVersion: apps/v1, kind: Deployment, name: web}}\n"
+		made := "apiVersion: v1\nkind: Pod\nmetadata: {name: made, namespace: shop, ownerReferences: " +
+			"[{apiVersion: argoproj.io/v1alpha1, kind: Rollout, name: o, uid: u}]}\nspec: " + appSpec + "\n"
+
+		assertFindings(t, check.Run(build(t, rollout, made), images), unpinnedImage("shop/Pod/made", "app"))
+	})
+
+	t.Run("a baseline entry for a copy is out of date", func(t *testing.T) {
+		report := check.Run(build(t, cronJob, job), check.Options{Images: true, Baseline: []check.Finding{fromJob}})
+
+		assertFindings(t, report, fromCronJob)
+		assertSkips(t, report)
+		assert.Equal(t, 1, report.Stale)
+	})
+
 	t.Run("an owner that is not in the input", func(t *testing.T) {
 		assertFindings(t, check.Run(build(t, job), images), fromJob)
 	})
@@ -455,6 +504,13 @@ func TestReport_Images(t *testing.T) {
 			manifests: []string{podWith(`"a\e[2J\nERROR b"`)},
 			opts:      images,
 			want: `WARN shop/Pod/p -> a\x1b[2J\nERROR b: image has no fixed tag or digest` + "\n" +
+				"0 broken references; 1 unpinned image\n",
+		},
+		{
+			name:      "an object with unprintable characters",
+			manifests: []string{strings.Replace(podWith("nginx"), "name: p,", `name: "p\e[2J\nERROR b",`, 1)},
+			opts:      images,
+			want: `WARN shop/Pod/p\x1b[2J\nERROR b -> nginx: image has no fixed tag or digest` + "\n" +
 				"0 broken references; 1 unpinned image\n",
 		},
 		{name: "nothing to say", manifests: []string{podWith("nginx:1")}, opts: images},
