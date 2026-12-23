@@ -1,0 +1,586 @@
+package check_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/HMetcalfeW/cartographer/pkg/check"
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+)
+
+// portService is the Service shop/web with the spec.
+func portService(spec string) string {
+	return "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: " + spec
+}
+
+// portPod is the Pod shop/name, which the selector app=web selects.
+func portPod(name, spec string) string {
+	return "apiVersion: v1\nkind: Pod\nmetadata: {name: " + name + ", namespace: shop, labels: {app: web}}\nspec: " + spec
+}
+
+// listening is the spec of a container that declares the port names.
+func listening(names ...string) string {
+	ports := make([]string, len(names))
+	for i, name := range names {
+		ports[i] = "{containerPort: 80, name: " + name + "}"
+	}
+	return "{containers: [{name: c, ports: [" + strings.Join(ports, ", ") + "]}]}"
+}
+
+// inShop is the object shop/in.
+func inShop(apiVersion, kind, rest string) string {
+	return "apiVersion: " + apiVersion + "\nkind: " + kind + "\nmetadata: {name: in, namespace: shop}\nspec: " + rest
+}
+
+func ingress(backend string) string {
+	return inShop("networking.k8s.io/v1", "Ingress", "{rules: [{http: {paths: [{backend: "+backend+"}]}}]}")
+}
+
+func route(kind, ref string) string {
+	return inShop("gateway.networking.k8s.io/v1", kind, "{rules: [{backendRefs: ["+ref+"]}]}")
+}
+
+func webhooks(kind, service string) string {
+	return "apiVersion: admissionregistration.k8s.io/v1\nkind: " + kind +
+		"\nmetadata: {name: in}\nwebhooks: [{name: a.example.com, clientConfig: {service: " + service + "}}]"
+}
+
+func apiService(service string) string {
+	return "apiVersion: apiregistration.k8s.io/v1\nkind: APIService\nmetadata: {name: in}\nspec: {service: " + service + "}"
+}
+
+func conversion(service string) string {
+	return "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: in}\n" +
+		"spec: {conversion: {strategy: Webhook, webhook: {clientConfig: {service: " + service + "}}}}"
+}
+
+func portFinding(from, reason, port string) check.Finding {
+	return check.Finding{From: from, To: "shop/Service/web", Reason: reason, Port: port}
+}
+
+func targetFinding(pod, port string) check.Finding {
+	return check.Finding{From: "shop/Service/web", To: "shop/Pod/" + pod, Reason: "selector", Port: port}
+}
+
+// buildIn is build where objects without a namespace get this one, as with -n.
+func buildIn(t *testing.T, namespace string, manifests ...string) *dependency.Graph {
+	t.Helper()
+	g := build(t, manifests...)
+	var objs []*unstructured.Unstructured
+	for _, n := range g.Nodes {
+		objs = append(objs, g.Objects(n.Ref)...)
+	}
+	return dependency.Build(objs, dependency.Options{DefaultNamespace: namespace})
+}
+
+// assertNoPorts is for inputs that lack a whole object, which is a finding of
+// its own.
+func assertNoPorts(t *testing.T, report check.Report) {
+	t.Helper()
+	for _, f := range report.Findings {
+		assert.Empty(t, f.Port, "finding %v", f)
+	}
+	for _, s := range report.Skipped {
+		assert.Empty(t, s.Port, "skip %v", s)
+	}
+}
+
+func assertNothing(t *testing.T, report check.Report) {
+	t.Helper()
+	assertFindings(t, report)
+	assertSkips(t, report)
+}
+
+// One row for each place that names a port of a Service.
+func TestRun_BackendPorts(t *testing.T) {
+	const has = `{ports: [{port: 80, name: http}, {port: 443}]}`
+	const lacks = `{ports: [{port: 81, name: web}]}`
+	const ref = "{name: web, namespace: shop"
+
+	tests := []struct {
+		name, manifest, from, reason, port string
+	}{
+		{"Ingress rule by number", ingress("{service: {name: web, port: {number: 80}}}"),
+			"shop/Ingress/in", "ingressBackend", "80"},
+		{"Ingress rule by name", ingress("{service: {name: web, port: {name: http}}}"),
+			"shop/Ingress/in", "ingressBackend", "http"},
+		{"Ingress default backend by number", inShop("networking.k8s.io/v1", "Ingress",
+			"{defaultBackend: {service: {name: web, port: {number: 80}}}}"), "shop/Ingress/in", "ingressBackend", "80"},
+		{"Ingress default backend by name", inShop("networking.k8s.io/v1", "Ingress",
+			"{defaultBackend: {service: {name: web, port: {name: http}}}}"), "shop/Ingress/in", "ingressBackend", "http"},
+		{"Ingress number beside an empty name", ingress(`{service: {name: web, port: {name: "", number: 80}}}`),
+			"shop/Ingress/in", "ingressBackend", "80"},
+		{"Ingress name beside the number zero", ingress("{service: {name: web, port: {name: http, number: 0}}}"),
+			"shop/Ingress/in", "ingressBackend", "http"},
+		{"Ingress namespace field means nothing", ingress("{service: {name: web, namespace: other, port: {number: 80}}}"),
+			"shop/Ingress/in", "ingressBackend", "80"},
+		{"HTTPRoute", route("HTTPRoute", "{name: web, port: 80}"), "shop/HTTPRoute/in", "backendRef", "80"},
+		{"GRPCRoute", route("GRPCRoute", "{name: web, port: 80}"), "shop/GRPCRoute/in", "backendRef", "80"},
+		{"TLSRoute", route("TLSRoute", "{name: web, port: 80}"), "shop/TLSRoute/in", "backendRef", "80"},
+		{"TCPRoute", route("TCPRoute", "{name: web, port: 80}"), "shop/TCPRoute/in", "backendRef", "80"},
+		{"UDPRoute", route("UDPRoute", "{name: web, port: 80}"), "shop/UDPRoute/in", "backendRef", "80"},
+		{"route that writes the core group", route("HTTPRoute", `{name: web, group: "", kind: Service, port: 80}`),
+			"shop/HTTPRoute/in", "backendRef", "80"},
+		{"ValidatingWebhookConfiguration", webhooks("ValidatingWebhookConfiguration", ref+", port: 80}"),
+			"ValidatingWebhookConfiguration/in", "webhookService", "80"},
+		{"MutatingWebhookConfiguration", webhooks("MutatingWebhookConfiguration", ref+", port: 80}"),
+			"MutatingWebhookConfiguration/in", "webhookService", "80"},
+		{"webhook without a port", webhooks("ValidatingWebhookConfiguration", ref+"}"),
+			"ValidatingWebhookConfiguration/in", "webhookService", "443"},
+		{"APIService", apiService(ref + ", port: 80}"), "APIService/in", "apiService", "80"},
+		{"APIService without a port", apiService(ref + "}"), "APIService/in", "apiService", "443"},
+		{"conversion webhook", conversion(ref + ", port: 80}"), "CustomResourceDefinition/in", "conversionWebhook", "80"},
+		{"conversion webhook without a port", conversion(ref + "}"), "CustomResourceDefinition/in", "conversionWebhook", "443"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			present := check.Run(build(t, tt.manifest, portService(has)), check.Options{})
+			absent := check.Run(build(t, tt.manifest, portService(lacks)), check.Options{})
+
+			assertNothing(t, present)
+			assertOutcome(t, absent, portFinding(tt.from, tt.reason, tt.port), "")
+		})
+	}
+}
+
+func TestRun_BackendPortsOfAServiceWithoutAny(t *testing.T) {
+	for name, service := range map[string]string{
+		"no spec":  "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}",
+		"no ports": portService("{type: ClusterIP}"),
+		"headless": portService("{clusterIP: None, ports: []}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			report := check.Run(build(t, ingress("{service: {name: web, port: {number: 80}}}"), service), check.Options{})
+
+			assertOutcome(t, report, portFinding("shop/Ingress/in", "ingressBackend", "80"), "")
+		})
+	}
+}
+
+// Each input names a port that looks to be missing and must not be reported.
+func TestRun_BackendPortsNotReported(t *testing.T) {
+	other := portService("{ports: [{port: 81}]}")
+	byNumber := ingress("{service: {name: web, port: {number: 80}}}")
+	backend := func(port string) []string {
+		return []string{ingress("{service: {name: web, port: " + port + "}}"), other}
+	}
+	toService := func(spec string) []string { return []string{byNumber, portService(spec)} }
+	ref := func(r string) []string { return []string{route("HTTPRoute", r), other} }
+
+	tests := []struct {
+		name      string
+		manifests []string
+	}{
+		{"port as a float", []string{ingress("{service: {name: web, port: {number: 80.0}}}"), portService("{ports: [{port: 80}]}")}},
+		{"Service port as a float", toService("{ports: [{port: 80.0}]}")},
+		{"port in the second declaration", []string{byNumber, other, portService("{ports: [{port: 80}]}")}},
+		{"ExternalName", toService("{type: ExternalName, externalName: a.example.com}")},
+		{"one of two declarations is ExternalName", []string{byNumber, other, portService("{type: ExternalName}")}},
+		{"spec is a list", toService("[a]")},
+		{"type is not a string", toService("{type: 7}")},
+		{"ports is a mapping", toService("{ports: {port: 81}}")},
+		{"a port entry is a value", toService("{ports: [81]}")},
+		{"a Service port is a string", toService(`{ports: [{port: "80"}]}`)},
+		{"a Service port name is a number", toService("{ports: [{port: 81, name: 7}]}")},
+		{"one of two declarations cannot be read", []string{byNumber, other, portService("{ports: x}")}},
+
+		{"use-annotation", backend("{name: use-annotation}")},
+		{"no port", []string{ingress("{service: {name: web}}"), other}},
+		{"empty port", backend("{}")},
+		{"port is a value", backend("80")},
+		{"number is a string", backend(`{number: "80"}`)},
+		{"number is zero", backend("{number: 0}")},
+		{"number is not whole", backend("{number: 80.5}")},
+		{"name is not a string", backend("{name: 7}")},
+		{"name is a number in quotes", backend(`{name: "80"}`)},
+		{"both a name and a number", backend("{name: http, number: 80}")},
+		{"resource backend", []string{ingress("{resource: {kind: Service, name: web}}"), other}},
+		{"fields of networking.k8s.io/v1beta1", []string{ingress("{serviceName: web, servicePort: 80}"), other}},
+
+		{"route without a port", ref("{name: web}")},
+		{"route port is a string", ref(`{name: web, port: "80"}`)},
+		{"route namespace is not a string", ref("{name: web, namespace: 7, port: 80}")},
+		{"webhook port is a string", []string{webhooks("ValidatingWebhookConfiguration", "{name: web, namespace: shop, port: https}"), other}},
+		{"webhook without a namespace", []string{webhooks("ValidatingWebhookConfiguration", "{name: web}"), other}},
+		{"webhook with a url", []string{
+			"apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingWebhookConfiguration\n" +
+				"metadata: {name: in}\nwebhooks: [{clientConfig: {url: https://a.example.com}}]", other}},
+		{"Ingress of a custom group", []string{inShop("acme.io/v1", "Ingress",
+			"{defaultBackend: {service: {name: web, port: {number: 80}}}}"), other}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertNothing(t, check.Run(build(t, tt.manifests...), check.Options{}))
+		})
+	}
+}
+
+// The target is missing as a whole, or is not a core Service at all.
+func TestRun_BackendPortsWithoutACoreService(t *testing.T) {
+	core := portService("{ports: [{port: 80}]}")
+	other := portService("{ports: [{port: 81}]}")
+	knative := "apiVersion: serving.knative.dev/v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {}"
+	byNumber := ingress("{service: {name: web, port: {number: 80}}}")
+
+	tests := []struct {
+		name      string
+		manifests []string
+	}{
+		{"Service not declared", []string{byNumber, apiSecret}},
+		{"Knative Service", []string{byNumber, knative}},
+		{"route to a Knative Service", []string{
+			route("HTTPRoute", "{group: serving.knative.dev, kind: Service, name: web, port: 80}"), knative}},
+		// The link of the core reference must not stand in for the custom one.
+		{"route to a custom Service beside the core one", []string{route("HTTPRoute",
+			"{name: web, port: 81}, {group: serving.knative.dev, kind: Service, name: web, port: 80}"), other, knative}},
+		{"route to another kind of the name", []string{route("HTTPRoute",
+			"{name: web, port: 80}, {group: multicluster.x-k8s.io, kind: ServiceImport, name: web, port: 9}"), core}},
+		{"route with an apiGroup", []string{route("HTTPRoute",
+			"{name: web, port: 81}, {apiGroup: acme.io, name: web, port: 80}"), other}},
+		{"route with an apiVersion", []string{route("HTTPRoute",
+			"{name: web, port: 81}, {apiVersion: acme.io/v1, name: web, port: 80}"), other}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertNoPorts(t, check.Run(build(t, tt.manifests...), check.Options{}))
+		})
+	}
+}
+
+// A reference means a Service in the namespace it writes, else in that of the
+// object that holds it. The graph also guesses one elsewhere.
+func TestRun_BackendPortsNamespaces(t *testing.T) {
+	const port81, port80 = "{ports: [{port: 81}]}", "{ports: [{port: 80}]}"
+	service := func(namespace, spec string) string {
+		return "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: " + namespace + "}\nspec: " + spec
+	}
+	unwritten := func(manifest string) string { return strings.Replace(manifest, ", namespace: shop}", "}", 1) }
+	byNumber := ingress("{service: {name: web, port: {number: 80}}}")
+	hook := webhooks("ValidatingWebhookConfiguration", "{name: web, namespace: shop, port: 80}")
+	toOther := route("HTTPRoute", "{name: web, namespace: other, port: 80}")
+	inOther := check.Finding{From: "shop/HTTPRoute/in", To: "other/Service/web", Reason: "backendRef", Port: "80"}
+
+	tests := []struct {
+		name string
+		g    *dependency.Graph
+		want []check.Finding
+	}{
+		{"Ingress without a namespace", build(t, unwritten(byNumber), portService(port81)), nil},
+		{"Ingress without a namespace, which is that of the Service",
+			buildIn(t, "shop", unwritten(byNumber), portService(port81)),
+			[]check.Finding{portFinding("shop/Ingress/in", "ingressBackend", "80")}},
+		{"Service without a namespace", build(t, byNumber, unwritten(portService(port81))), nil},
+		{"neither writes one", build(t, unwritten(byNumber), unwritten(portService(port81))),
+			[]check.Finding{{From: "default/Ingress/in", To: "default/Service/web", Reason: "ingressBackend", Port: "80"}}},
+		{"route without a namespace",
+			build(t, unwritten(route("HTTPRoute", "{name: web, port: 80}")), portService(port81)), nil},
+		{"route that writes a namespace", build(t, toOther, service("other", port81), portService(port80)),
+			[]check.Finding{inOther}},
+		{"route that writes the namespace of another Service", build(t, toOther, service("other", port80), portService(port81)), nil},
+		{"webhook and a Service without a namespace", build(t, hook, unwritten(portService(port81))), nil},
+		{"webhook and a Service that gets its namespace", buildIn(t, "shop", hook, unwritten(portService(port81))),
+			[]check.Finding{portFinding("ValidatingWebhookConfiguration/in", "webhookService", "80")}},
+		{"each namespace has its own port",
+			build(t, route("HTTPRoute", "{name: web, port: 80}, {name: web, namespace: other, port: 81}"),
+				portService(port80), service("other", port81)), nil},
+		{"each namespace has the port of the other",
+			build(t, route("HTTPRoute", "{name: web, port: 81}, {name: web, namespace: other, port: 80}"),
+				portService(port80), service("other", port81)),
+			[]check.Finding{inOther, portFinding("shop/HTTPRoute/in", "backendRef", "81")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(tt.g, check.Options{})
+
+			assertFindings(t, report, tt.want...)
+			assertSkips(t, report)
+		})
+	}
+}
+
+func TestRun_TargetPorts(t *testing.T) {
+	web := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
+	const none = "{containers: [{name: c}]}"
+	one, two := targetFinding("one", "http"), targetFinding("two", "http")
+
+	tests := []struct {
+		name string
+		pods []string
+		want []check.Finding
+	}{
+		{"the only source lacks it", []string{portPod("one", listening("web"))}, []check.Finding{one}},
+		{"the only source declares no port", []string{portPod("one", none)}, []check.Finding{one}},
+		{"the port has no name", []string{portPod("one", "{containers: [{ports: [{containerPort: 80}]}]}")}, []check.Finding{one}},
+		{"neither of two has it", []string{portPod("two", listening("web")), portPod("one", listening("web"))}, []check.Finding{one, two}},
+		{"neither of two declares a port", []string{portPod("one", none), portPod("two", none)}, []check.Finding{one, two}},
+		// A test Pod with the labels of the app.
+		{"one without ports is not blamed", []string{portPod("one", listening("web")), portPod("two", none)}, []check.Finding{one}},
+		{"one of two has it", []string{portPod("one", listening("web")), portPod("two", listening("http"))}, nil},
+		{"one of two has it and the other declares none", []string{portPod("one", none), portPod("two", listening("http"))}, nil},
+		{"second container", []string{portPod("one", "{containers: [{name: a}, {ports: [{name: http}]}]}")}, nil},
+		{"init container", []string{portPod("one", "{containers: [{name: a}], initContainers: [{ports: [{name: http}]}]}")}, nil},
+		{"second declaration of the source", []string{portPod("one", listening("web")), portPod("one", listening("http"))}, nil},
+		{"no source", nil, nil},
+
+		{"pod spec is a list", []string{portPod("one", "[a]")}, nil},
+		{"no containers", []string{portPod("one", "{}")}, nil},
+		{"containers is a mapping", []string{portPod("one", "{containers: {name: a}}")}, nil},
+		{"a container is a value", []string{portPod("one", "{containers: [a]}")}, nil},
+		{"initContainers is a value", []string{portPod("one", "{containers: [{name: a}], initContainers: x}")}, nil},
+		{"ports is a mapping", []string{portPod("one", "{containers: [{ports: {name: http}}]}")}, nil},
+		{"a port is a value", []string{portPod("one", "{containers: [{ports: [80]}]}")}, nil},
+		{"a port name is a number", []string{portPod("one", "{containers: [{ports: [{name: 7}]}]}")}, nil},
+		// It may be the one that has the name.
+		{"one of two cannot be read", []string{portPod("one", listening("web")), portPod("two", "{containers: x}")}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, append([]string{web}, tt.pods...)...), check.Options{})
+
+			assertFindings(t, report, tt.want...)
+			assertSkips(t, report)
+		})
+	}
+}
+
+func TestRun_TargetPortsOfTheService(t *testing.T) {
+	pod := portPod("one", listening("web"))
+	service := func(rest string) string { return portService("{selector: {app: web}, " + rest + "}") }
+	named := service("ports: [{port: 80, targetPort: http}]")
+
+	tests := []struct {
+		name      string
+		manifests []string
+		want      []check.Finding
+	}{
+		{"name that the pod has", []string{service("ports: [{port: 80, targetPort: web}]")}, nil},
+		{"number", []string{service("ports: [{port: 80, targetPort: 9}]")}, nil},
+		{"number in quotes", []string{service(`ports: [{port: 80, targetPort: "9"}]`)}, nil},
+		{"empty", []string{service(`ports: [{port: 80, targetPort: ""}]`)}, nil},
+		{"none", []string{service("ports: [{port: 80, name: http}]")}, nil},
+		{"headless", []string{service("clusterIP: None, ports: [{port: 80, targetPort: http}]")}, nil},
+		{"one of two declarations is headless", []string{named, service("clusterIP: None")}, nil},
+		{"cluster IP", []string{service("clusterIP: 10.0.0.1, ports: [{port: 80, targetPort: http}]")},
+			[]check.Finding{targetFinding("one", "http")}},
+		{"ExternalName", []string{service("type: ExternalName, ports: [{port: 80, targetPort: http}]")}, nil},
+		{"one of two declarations is ExternalName", []string{named, service("type: ExternalName")}, nil},
+		{"ports cannot be read", []string{service("ports: [{port: x, targetPort: http}]")}, nil},
+		{"one of two declarations cannot be read", []string{named, service("ports: x")}, nil},
+		{"two names, and one twice", []string{service(
+			"ports: [{port: 3, targetPort: web}, {port: 2, targetPort: b}, {port: 1, targetPort: a}, {port: 4, targetPort: b}]")},
+			[]check.Finding{targetFinding("one", "a"), targetFinding("one", "b")}},
+		{"Knative Service", []string{strings.Replace(named, "apiVersion: v1", "apiVersion: serving.knative.dev/v1", 1)}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, append(tt.manifests, pod)...), check.Options{})
+
+			assertFindings(t, report, tt.want...)
+			assertSkips(t, report)
+		})
+	}
+}
+
+func TestRun_TargetPortsOfWorkloads(t *testing.T) {
+	const template = "template: {metadata: {labels: {app: web}}, spec: {containers: [{ports: [{name: web}]}]}}"
+	tests := []struct{ name, manifest, to string }{
+		{"Deployment", inShop("apps/v1", "Deployment", "{"+template+"}"), "shop/Deployment/in"},
+		{"CronJob", inShop("batch/v1", "CronJob", "{jobTemplate: {spec: {"+template+"}}}"), "shop/CronJob/in"},
+		{"custom workload", inShop("apps.kruise.io/v1alpha1", "CloneSet", "{"+template+"}"), "shop/CloneSet.apps.kruise.io/in"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lacks := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
+			has := portService("{selector: {app: web}, ports: [{port: 80, targetPort: web}]}")
+
+			report := check.Run(build(t, lacks, tt.manifest), check.Options{})
+
+			assertOutcome(t, report, check.Finding{From: "shop/Service/web", To: tt.to, Reason: "selector", Port: "http"}, "")
+			assertNothing(t, check.Run(build(t, has, tt.manifest), check.Options{}))
+		})
+	}
+}
+
+// A Service selects pods of its own namespace only. The graph also guesses those
+// elsewhere when one side writes none.
+func TestRun_TargetPortsNamespaces(t *testing.T) {
+	unwritten := func(manifest string) string { return strings.Replace(manifest, ", namespace: shop", "", 1) }
+	service := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
+	lacks := portPod("one", listening("web"))
+	finding := []check.Finding{targetFinding("one", "http")}
+
+	tests := []struct {
+		name string
+		g    *dependency.Graph
+		want []check.Finding
+	}{
+		{"Service without a namespace", build(t, unwritten(service), lacks), nil},
+		{"Service that gets the namespace of the pod", buildIn(t, "shop", unwritten(service), lacks), finding},
+		{"pod without a namespace", build(t, service, unwritten(lacks)), nil},
+		{"neither writes one", build(t, unwritten(service), unwritten(lacks)),
+			[]check.Finding{{From: "default/Service/web", To: "default/Pod/one", Reason: "selector", Port: "http"}}},
+		{"a guessed pod is not blamed", build(t, service, lacks, unwritten(portPod("two", listening("web")))), finding},
+		{"a guessed pod supplies no name", build(t, service, lacks, unwritten(portPod("two", listening("http")))), finding},
+		{"a guessed pod that cannot be read", build(t, service, lacks, unwritten(portPod("two", "[a]"))), finding},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(tt.g, check.Options{})
+
+			assertFindings(t, report, tt.want...)
+			assertSkips(t, report)
+		})
+	}
+}
+
+func TestRun_PortsWithoutTheObjects(t *testing.T) {
+	built := build(t, ingress("{service: {name: web, port: {number: 80}}}"),
+		portService("{selector: {app: web}, ports: [{port: 81, targetPort: http}]}"), portPod("one", listening("web")))
+
+	assertNothing(t, check.Run(&dependency.Graph{Nodes: built.Nodes, Edges: built.Edges}, check.Options{}))
+}
+
+// Port findings follow those about keys and come before those about images, and
+// each is there once.
+func TestRun_PortsOnceEachAndSorted(t *testing.T) {
+	path := func(port string) string { return "{backend: {service: {name: web, port: " + port + "}}}" }
+	in := inShop("networking.k8s.io/v1", "Ingress", "{rules: [{http: {paths: ["+
+		strings.Join([]string{path("{number: 9}"), path("{name: b}"), path("{number: 10}"), path("{number: 9}")}, ", ")+"]}}]}")
+	service := portService("{selector: {app: web}, ports: [{port: 81, targetPort: http}]}")
+	pod := portPod("one", "{serviceAccountName: gone, containers: [{name: c, image: a, "+
+		"env: [{name: E, valueFrom: {secretKeyRef: {name: cfg, key: K}}}]}]}")
+
+	report := check.Run(build(t, service, in, in, pod, object("Secret", "data: {a: eA==}")), check.Options{Images: true})
+
+	assertFindings(t, report,
+		check.Finding{From: "shop/Pod/one", To: "shop/ServiceAccount/gone", Reason: "serviceAccount"},
+		check.Finding{From: "shop/Pod/one", To: "shop/Secret/cfg", Reason: "env", Key: "K"},
+		portFinding("shop/Ingress/in", "ingressBackend", "10"),
+		portFinding("shop/Ingress/in", "ingressBackend", "9"),
+		portFinding("shop/Ingress/in", "ingressBackend", "b"),
+		targetFinding("one", "http"),
+		check.Finding{From: "shop/Pod/one", To: "a", Reason: "unpinnedImage"},
+	)
+}
+
+func TestRun_PortEscapes(t *testing.T) {
+	in := ingress("{service: {name: web, port: {number: 80}}}")
+	service := portService("{selector: {app: web}, ports: [{port: 81, targetPort: http}]}")
+	pod := portPod("one", listening("web"))
+	annotate := func(manifest, pattern string) string {
+		return strings.Replace(manifest, "namespace: shop}",
+			`namespace: shop, annotations: {cartographer/ignore-missing: "`+pattern+`: on purpose"}}`, 1)
+	}
+	backend := portFinding("shop/Ingress/in", "ingressBackend", "80")
+	target := targetFinding("one", "http")
+	baseline := []check.Finding{backend, target}
+
+	tests := []struct {
+		name            string
+		ingress, svc    string
+		opts            check.Options
+		backend, target string
+	}{
+		{"excluded source", in, service, check.Options{Excluded: only("shop/Ingress/in")}, "excluded", ""},
+		{"excluded Service", in, service, check.Options{Excluded: only("shop/Service/web")}, "excluded", "excluded"},
+		{"excluded pod", in, service, check.Options{Excluded: only("shop/Pod/one")}, "", "excluded"},
+		{"annotated", annotate(in, "Service/web"), annotate(service, "Pod/one"), check.Options{}, "annotated", "annotated"},
+		{"baselined", in, service, check.Options{Baseline: baseline}, "baselined", "baselined"},
+		{"baseline has other ports", in, service, check.Options{Baseline: []check.Finding{
+			portFinding("shop/Ingress/in", "ingressBackend", "81"), targetFinding("one", "web")}}, "", ""},
+		{"excluded before annotated", annotate(in, "Service/web"), service,
+			check.Options{Excluded: only("shop/Ingress/in"), Baseline: baseline}, "excluded", "baselined"},
+		{"annotated before baselined", annotate(in, "Service/web"), service, check.Options{Baseline: baseline}, "annotated", "baselined"},
+		{"assume-exists says nothing of a port", in, service,
+			check.Options{AssumeExists: patterns(t, "*", "Service/web", "Pod/one")}, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, tt.ingress, tt.svc, pod), tt.opts)
+
+			findings, skips := []check.Finding{}, []check.Skip{}
+			for _, x := range []struct {
+				f   check.Finding
+				why string
+			}{{backend, tt.backend}, {target, tt.target}} {
+				if x.why == "" {
+					findings = append(findings, x.f)
+					continue
+				}
+				skips = append(skips, check.Skip{Finding: x.f, Why: x.why})
+			}
+			assertFindings(t, report, findings...)
+			assertSkips(t, report, skips...)
+		})
+	}
+}
+
+// The name of an excluded pod source still counts for the others.
+func TestRun_PortsOfAnExcludedSource(t *testing.T) {
+	service := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
+
+	report := check.Run(build(t, service, portPod("one", listening("web")), portPod("two", listening("http"))),
+		check.Options{Excluded: only("shop/Pod/two")})
+
+	assertNothing(t, report)
+}
+
+func TestRun_PortBaseline(t *testing.T) {
+	g := build(t, ingress("{service: {name: web, port: {number: 80}}}"), portService("{ports: [{port: 81}]}"))
+	before := check.Run(g, check.Options{})
+	known, err := check.ReadBaseline(strings.NewReader(before.JSON()))
+	require.NoError(t, err)
+
+	after := check.Run(g, check.Options{Baseline: known})
+
+	assertSkips(t, after, check.Skip{Finding: portFinding("shop/Ingress/in", "ingressBackend", "80"), Why: "baselined"})
+	assert.Zero(t, after.Stale)
+	assert.Equal(t, 1, check.Run(build(t, portService("{}")), check.Options{Baseline: known}).Stale)
+
+	// An entry about the whole Service does not stand for one about its port.
+	whole := check.Finding{From: "shop/Ingress/in", To: "shop/Service/web", Reason: "ingressBackend"}
+	report := check.Run(g, check.Options{Baseline: []check.Finding{whole}})
+	assertOutcome(t, report, portFinding("shop/Ingress/in", "ingressBackend", "80"), "")
+	assert.Equal(t, 1, report.Stale)
+}
+
+// A cluster gives numbers as integers, while a file gives them as floats.
+func TestRun_PortsAsIntegers(t *testing.T) {
+	object := func(apiVersion, kind string, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiVersion, "kind": kind,
+			"metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": spec,
+		}}
+	}
+	backend := func(port map[string]any) map[string]any {
+		return map[string]any{"service": map[string]any{"name": "web", "port": port}}
+	}
+	service := object("v1", "Service", map[string]any{"ports": []any{map[string]any{"port": int64(80), "name": "http"}}})
+
+	tests := []struct {
+		name string
+		port map[string]any
+		want string
+	}{
+		{"number there", map[string]any{"number": int64(80)}, ""},
+		{"number missing", map[string]any{"number": int64(8080)}, "8080"},
+		{"name beside the number zero", map[string]any{"name": "web", "number": int64(0)}, "web"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := object("networking.k8s.io/v1", "Ingress", map[string]any{"defaultBackend": backend(tt.port)})
+
+			report := check.Run(dependency.Build([]*unstructured.Unstructured{in, service}, dependency.Options{}), check.Options{})
+
+			if tt.want == "" {
+				assertNothing(t, report)
+				return
+			}
+			assertOutcome(t, report, portFinding("shop/Ingress/web", "ingressBackend", tt.want), "")
+		})
+	}
+}

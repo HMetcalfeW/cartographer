@@ -38,10 +38,13 @@ func (r Report) Text() string {
 
 // part names what To lacks, and is empty when it is To that the input lacks.
 func (f Finding) part() string {
-	if f.Key == "" {
-		return ""
+	switch {
+	case f.Key != "":
+		return `key "` + dependency.PrintableText(f.Key) + `" `
+	case f.Port != "":
+		return "port " + dependency.PrintableText(f.Port) + " "
 	}
-	return `key "` + dependency.PrintableText(f.Key) + `" `
+	return ""
 }
 
 func (r Report) summary() string {

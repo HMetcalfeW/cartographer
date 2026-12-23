@@ -47,14 +47,15 @@ var (
 )
 
 // Finding is one way in which From depends on To, which is not in the input.
-// From and To are IDs, as dependency.Ref.ID writes them. When Key is set, To is
-// in the input and lacks that key. For the reason "unpinnedImage", To is
-// instead an image of From, as written.
+// From and To are IDs, as dependency.Ref.ID writes them. When Key or Port is
+// set, To is in the input and lacks that key or port. For the reason
+// "unpinnedImage", To is instead an image of From, as written.
 type Finding struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Reason string `json:"reason"`
 	Key    string `json:"key,omitempty"`
+	Port   string `json:"port,omitempty"`
 }
 
 // Skip is a reference to something not in the input that is not reported as a
@@ -66,8 +67,8 @@ type Skip struct {
 
 // Report is the result of Run. Findings and Skipped have the order of the
 // graph's edges, which Build sorts by From, To and Reason. Those about keys
-// follow, by From, To, Reason and Key, and then those about images, by From and
-// To.
+// follow, by From, To, Reason and Key, then those about ports, by From, To,
+// Reason and Port, and then those about images, by From and To.
 type Report struct {
 	Findings []Finding
 	Skipped  []Skip
@@ -139,6 +140,7 @@ func Run(g *dependency.Graph, opts Options) Report {
 		report.add(f, c.escape(x))
 	}
 	c.addParts(&report, matched, c.missingKeys(g))
+	c.addParts(&report, matched, missingPorts(g))
 	if opts.Images {
 		c.checkImages(g, &report, matched)
 	}
@@ -169,7 +171,7 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 	slices.SortFunc(found, func(a, b partCandidate) int {
 		x, y := a.finding, b.finding
 		return cmp.Or(cmp.Compare(x.From, y.From), cmp.Compare(x.To, y.To),
-			cmp.Compare(x.Reason, y.Reason), cmp.Compare(x.Key, y.Key))
+			cmp.Compare(x.Reason, y.Reason), cmp.Compare(x.Key, y.Key), cmp.Compare(x.Port, y.Port))
 	})
 	found = slices.CompactFunc(found, func(a, b partCandidate) bool { return a.finding == b.finding })
 	for _, x := range found {
