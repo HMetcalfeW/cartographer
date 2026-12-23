@@ -6,7 +6,7 @@
 [![Latest release](https://img.shields.io/github/v/release/HMetcalfeW/cartographer)](https://github.com/HMetcalfeW/cartographer/releases/latest)
 [![License](https://img.shields.io/github/license/HMetcalfeW/cartographer)](LICENSE)
 
-Cartographer reads Kubernetes manifests and shows which objects refer to which, and which of those objects are missing.
+Cartographer reads Kubernetes manifests and shows which objects refer to which, and what is missing: objects, keys and ports.
 
 This page describes the next release. Homebrew and `go install` still give v0.6.0, which has other flags: [README for v0.6.0](https://github.com/HMetcalfeW/cartographer/blob/v0.6.0/README.md).
 
@@ -77,9 +77,18 @@ set -o pipefail
 helm template ./chart | cartographer check -
 ```
 
-The exit code is 0 when nothing is found, 1 when something is missing, and 2 on an error. `set -o pipefail` makes the step fail when `helm` fails.
+The exit code is 0 when nothing is found, 1 when something is, and 2 on an error. `set -o pipefail` makes the step fail when `helm` fails.
 
 Where you cannot use a pipe, write the chart to a file first, then run `cartographer check rendered.yaml`.
+
+For manifests in the repository, `-o github` marks each finding in a pull request, on the line where its object starts. GitHub needs the path in the repository, so run `check` from the root, as this workflow step does after a checkout:
+
+```yaml
+      - name: Check the manifests
+        run: docker run --rm -v "$PWD:/work" ghcr.io/hmetcalfew/cartographer check k8s -o github
+```
+
+GitHub marks at most 10 errors and 10 warnings of a step. The log has every finding, with its file and line. Output of `helm template` or `kustomize build` is not a file in the repository, so its findings are not marked on a line.
 
 ### Show what a pull request changes
 
@@ -146,35 +155,53 @@ Each object is listed under the object that refers to it. The last column is the
 
 On large input, `--focus Deployment/api` shows that object, what it needs and what needs it, one link away. `--depth 2` follows two links. A pattern is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use `*`.
 
-### check: find missing objects
+### check: find missing objects, keys and ports
+
+[`examples/shop-typos.yaml`](examples/shop-typos.yaml) is `shop.yaml` with a wrong key and a wrong port:
 
 ```bash
-cartographer check examples/shop.yaml --images
+cartographer check examples/shop-typos.yaml --images
 ```
 
 ```text
 ERROR shop/CronJob/backup -> shop/ConfigMap/backup-script (volume): not in input
+  at examples/shop-typos.yaml:63
+ERROR shop/Deployment/api -> shop/Secret/db-creds (env): key "passwrd" not in input
+  at examples/shop-typos.yaml:35
+ERROR shop/Ingress/shop -> shop/Service/api (ingressBackend): port 8080 not in input
+  at examples/shop-typos.yaml:5
 WARN shop/CronJob/backup -> postgres:latest: image has no fixed tag or digest
-1 broken reference; 1 unpinned image
+  at examples/shop-typos.yaml:63
+3 broken references; 1 unpinned image
 ```
 
-The exit code here is 1. When nothing is found and nothing is skipped, `check` prints nothing.
+The exit code here is 1. When there is nothing to report, `check` prints nothing.
+
+The `at` line says where the object left of `->` starts (`stdin` for a pipe), and names the Helm template when the manifest does. What `--cluster` reads has no such line.
+
+A key is reported when a pod reads it from a ConfigMap or Secret (in `env`, in the `items` of a volume, or as a `subPath`) that is in the input and has no such key. Optional ones are ignored. `check` reads only the names of keys and never prints a value.
+
+A port is reported when an Ingress, a Gateway API route, a webhook, an APIService or a CRD conversion webhook names one that its Service does not have, or when no pod that a Service selects has its named `targetPort`.
+
+Keys and ports are checked only in the namespace that the reference writes, or else in that of the referring object. If your manifests write the namespace on only some objects, pass it with `-n`.
 
 `--images` also reports images that have no digest and either no tag or the tag `latest`. It reads containers and init containers of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. It also reads other objects with a pod template, such as an Argo Rollout (see [Supported kinds](#supported-kinds)). By default, Pods and ReplicaSets that belong to another object are left out.
 
-`check` skips a missing object, and counts it in the summary, when:
+`--selectors` also reports a Service, PodDisruptionBudget or NetworkPolicy whose selector matches no pods in the input. It is off by default because operators often start the pods later. A selector with a label that Kubernetes sets on running pods, such as `statefulset.kubernetes.io/pod-name`, is not checked. Labels that an application sets on its own pods, such as `vault-active`, are reported: leave the object out with `--exclude`, or accept the finding with a baseline (below).
+
+`check` skips a finding, and counts it in the summary, when:
 
 | Skip name | When |
 |---|---|
 | `excluded` | the object, or the one that refers to it, is excluded |
 | `optional` | the reference is optional, or it is the `claimRef` of a PersistentVolume |
-| `unread` | `--cluster` did not read that kind |
-| `external` | it is cluster-scoped and the input has no object of that kind, or the input has nothing in its namespace. A typo in a namespace is skipped too. Never with `--cluster -A`, which lists each kind that it reads in full |
-| `assumed` | a cluster normally has it (such as the `default` ServiceAccount or the `cluster-admin` ClusterRole), or `--assume-exists` names it |
-| `annotated` | the referring object has the annotation below |
+| `unread` | `--cluster` did not read that kind, or read it in only some of its API groups and the reference names no group. For a named `targetPort` or a selector: a kind that has pods could not be listed |
+| `external` | it is cluster-scoped and the input has no object of that kind, or the input has nothing in its namespace. A typo in a namespace is skipped too. For a selector: the input has no pods or pod templates in the namespace of its object. Never with `--cluster -A`, which lists each kind that it reads in full |
+| `assumed` | a cluster normally has it (such as the `default` ServiceAccount or the `cluster-admin` ClusterRole), or `--assume-exists` names it. For a key: the ConfigMap or Secret has no keys at all, so something fills it later, or it is a service account token Secret, where the cluster fills in `token`, `ca.crt` and `namespace` |
+| `annotated` | the referring object has the annotation below. It also covers a missing key or port of the object that it names |
 | `baselined` | the `--baseline` report lists it |
 
-**Annotation.** Put it on the object that has the reference (for a Deployment, on the Deployment, not on its pod template). Each entry is `PATTERN: reason`. Separate entries with `;`. The reason is required.
+**Annotation.** Put it on the object that has the reference (for a Deployment, on the Deployment, not on its pod template). Each entry is `PATTERN: reason`. Separate entries with `;`. The reason is required. It does not cover what `--selectors` reports.
 
 ```yaml
 metadata:
@@ -182,7 +209,7 @@ metadata:
     cartographer/ignore-missing: "Secret/api-tls: made by cert-manager"
 ```
 
-**Objects made by something else.** An operator or a script may create an object that no manifest declares. Name it with a pattern:
+**Objects made by something else.** An operator or a script may create an object that no manifest declares. Name it with a pattern (this does not cover keys or ports):
 
 ```bash
 cartographer check examples/shop.yaml --assume-exists 'shop/ConfigMap/backup-*'
@@ -228,12 +255,18 @@ cartographer diff examples/shop.yaml examples/shop-next.yaml
 ```
 
 ```text
+~ resource shop/Deployment/api
+    needed by shop/Service/api (selector)
 + link shop/Deployment/api -> shop/ConfigMap/api-settings (envFrom)
 - link shop/Deployment/api -> shop/ConfigMap/api-config (envFrom)
-2 links changed
+1 resource and 2 links changed
 ```
 
-`diff` compares objects and references, not the rest of a manifest. Each input is a file or a folder, and one of them may be `-`. `-o markdown` writes a pull request comment. The exit code is 0 when nothing changed, 1 when something did, and 2 on an error.
+`diff` shows objects and references that were added or removed. It also shows objects whose content changed, and what needs them. An object has changed when its annotations differ, or anything outside `metadata` and `status`, so a new label alone does not count. It does not show which field changed.
+
+Compare rendered manifests on both sides: objects read from a cluster have fields that the server added. To compare a release with a chart, use `helm get manifest` on one side and `helm template --no-hooks`, with the values of the release, on the other. A Secret that a chart generates on every render is changed on every render; leave it out with `--exclude`.
+
+Each input is a file or a folder, and one of them may be `-`. `-o markdown` writes a pull request comment. The exit code is 0 when nothing changed, 1 when something did, and 2 on an error.
 
 ### version and completion
 
@@ -255,7 +288,7 @@ This needs the `bash-completion` package, and it does not work in the bash 3.2 t
 |---|---|---|
 | `-o`, `--output` | analyze, check, diff | Output format |
 | `--out` | analyze, check, diff | Write to a file |
-| `-f`, `--file` | why | File or folder to read, or `-` for stdin |
+| `-f`, `--file` | why | File or folder to read, or `-` for stdin; repeatable |
 | `--exclude` | all four | Leave out kinds or objects |
 | `--refs` | all four | Add references from a file |
 | `-n`, `--namespace` | all four | Namespace of objects that name none; with `--cluster`, the namespace to read |
@@ -267,6 +300,7 @@ This needs the `bash-completion` package, and it does not work in the bash 3.2 t
 | `--assume-exists` | check | Treat matching objects as present; repeatable |
 | `--baseline` | check | Do not report what an earlier report lists |
 | `--images` | check | Also report unpinned images |
+| `--selectors` | check | Also report selectors that match no pods |
 | `--config` | every command | Config file |
 | `-q`, `--quiet` | every command | Print errors only |
 | `-v`, `--verbose` | every command | Print debug messages |
@@ -275,7 +309,7 @@ This needs the `bash-completion` package, and it does not work in the bash 3.2 t
 
 ### Input
 
-- **A file, a folder or stdin.** `analyze` and `check` take a path, or `-`, or nothing for stdin. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder it is skipped with a warning (such as a Helm values file).
+- **Files, folders or stdin.** `analyze` and `check` take one or more paths, one of which may be `-` for stdin. Without a path they read stdin. Several paths are read as one input, so an object in one may be referred to from another: `cartographer check base/ rendered.yaml`, or `k8s/*.yaml`. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder, or in one of several files, it is skipped with a warning (such as a Helm values file).
 - **Helm and Kustomize** are not run by Cartographer. Pipe their output in: `helm template ./chart | cartographer analyze -` or `kustomize build overlays/prod | cartographer check -`. A Helm chart folder is an error. In a Kustomize folder, the files are read as they are written.
 - **A live cluster.** `cartographer analyze --cluster -n prod` reads with your kubeconfig. Without `-n`, it uses the namespace of the context. Cluster-scoped objects are listed only with `-A`, except the ClusterRoleBindings that grant to ServiceAccounts of the namespace. A kind that you may not list is skipped with a warning. For ClusterRoleBindings without `-A`, only `-v` shows it. With `--refs`, the kinds that the file names are read too (see [Custom resources](#custom-resources)).
 
@@ -294,7 +328,7 @@ A reference without a namespace means the object in the same namespace. If there
 | `png` | `.png` | Needs Graphviz and `--out` (`--out -` for stdout) |
 | `svg` | `.svg` | Needs Graphviz and `--out` (`--out -` for stdout) |
 
-`check` writes `text` or `json`. `diff` writes `text`, `json` or `markdown`.
+`check` writes `text`, `json` or `github`. `diff` writes `text`, `json` or `markdown`.
 
 Pictures and JSON hold only objects that have a link. In a picture, a solid line is a reference, a dashed line is a selector, and a dotted line is an owner (a thick arrow in Mermaid). A missing object has a dashed border. Objects are boxed by namespace and by the `app.kubernetes.io/instance` label when there is more than one.
 
@@ -324,9 +358,9 @@ The JSON of `analyze` has `schemaVersion` (1), `nodes` and `edges`:
 | `edges[].reason` | See the table of kinds below |
 | `edges[].optional` | `true` when the manifest marks the reference optional |
 
-The JSON of `check` has `schemaVersion`, `findings` (`from`, `to`, `reason`) and `skipped` (the same, and `why`: a skip name). For an image, `to` is the image and `reason` is `unpinnedImage`.
+The JSON of `check` has `schemaVersion`, `findings` (`from`, `to`, `reason`) and `skipped` (the same, and `why`: a skip name). A finding about a key has `key`, and one about a port has `port`; then `to` is in the input, and lacks that key or port. For an image, `to` is the image and `reason` is `unpinnedImage`. For a selector, `to` is the selector and `reason` is `emptySelector`. `file`, `line` and `template` say where `from` is declared, when that is known. A baseline ignores them.
 
-The JSON of `diff` has `schemaVersion`, `resources.added`, `resources.removed`, `links.added` and `links.removed`. Each link has `from`, `to` and `reason`.
+The JSON of `diff` has `schemaVersion`, `resources.added`, `resources.removed`, `resources.changed` (`id`, and `neededBy` with `from`, `reason` and `changed`), `links.added` and `links.removed`. Each link has `from`, `to` and `reason`. `neededBy[].changed` is `true` when its `from` itself changed or is new.
 
 ### Exclusions and config file
 
@@ -434,8 +468,9 @@ nameReference:
 - A name inside ConfigMap data, a command argument, an environment value or a DNS name is not a reference.
 - Selectors match the pod labels of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs, and of other objects with containers at `spec.template.spec.containers`. They do not match a custom kind that keeps its pods elsewhere, such as a Rollout that uses `workloadRef`.
 - The `ingress` and `egress` rules of a NetworkPolicy are not read.
-- `check` does not report a selector that matches nothing.
-- Objects that a controller creates later are not in the input.
+- `check` leaves a numeric `targetPort` alone: a container may listen on a port that it does not declare. It leaves a named one alone for a headless Service, when a selected custom workload declares no ports, and when only Pods, Jobs and CronJobs that declare none are selected.
+- ingress-nginx also accepts the `targetPort` in an Ingress backend. `check` goes by the Kubernetes API, which means the `port`.
+- Objects and keys that a controller or a hook adds later are not in the input.
 
 ### Upgrading from v0.6.0
 
