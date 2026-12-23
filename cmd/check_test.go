@@ -648,6 +648,9 @@ func TestReadKinds(t *testing.T) {
 		{Kind: "Secret"},
 		{Group: "apps", Kind: "Deployment"},
 		{Group: "networking.k8s.io", Kind: "Ingress"},
+		{Group: "cert-manager.io", Kind: "ClusterIssuer"},
+		{Group: "networking.istio.io", Kind: "Gateway"},
+		{Group: "serving.knative.dev", Kind: "Service"},
 	})
 
 	tests := []struct {
@@ -662,6 +665,12 @@ func TestReadKinds(t *testing.T) {
 		{name: "a custom kind", target: schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"}},
 		{name: "a custom kind with a built-in name", target: schema.GroupKind{Group: "kruise.io", Kind: "Deployment"}},
 		{name: "a kind not listed", target: schema.GroupKind{Kind: "Node"}},
+		{name: "a listed custom kind", target: schema.GroupKind{Group: "cert-manager.io", Kind: "ClusterIssuer"}, want: true},
+		{name: "another custom group", target: schema.GroupKind{Group: "example.com", Kind: "ClusterIssuer"}},
+		{name: "a built-in group for a custom kind", target: schema.GroupKind{Group: "gateway.networking.k8s.io", Kind: "Gateway"}},
+		{name: "no group for a custom kind", target: schema.GroupKind{Kind: "ClusterIssuer"}, want: true},
+		{name: "no group for a built-in name that only a custom kind was listed for", target: schema.GroupKind{Kind: "Service"}},
+		{name: "a built-in group for a name that only a custom kind was listed for", target: schema.GroupKind{Group: "apps", Kind: "Service"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

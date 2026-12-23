@@ -399,14 +399,18 @@ func TestDiffCommand_Refs_ScopeOfEitherSide(t *testing.T) {
 }
 
 // emptyExceptIngresses holds an Ingress that names a ClusterIssuer, and no
-// object of any other kind.
+// object of any other kind. It serves no custom kind.
 func emptyExceptIngresses(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/api" || r.URL.Path == "/apis" {
+		_, _ = io.WriteString(w, `{"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","items":[]}`)
+		return
+	}
 	items := ""
 	if path.Base(r.URL.Path) == "ingresses" {
 		items = `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"web",` +
 			`"namespace":"default","annotations":{"cert-manager.io/cluster-issuer":"public"}}}`
 	}
-	w.Header().Set("Content-Type", "application/json")
 	_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"List","items":[`+items+`]}`)
 }
 

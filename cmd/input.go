@@ -15,7 +15,6 @@ import (
 
 	"github.com/spf13/cobra"
 	yamlv3 "go.yaml.in/yaml/v3"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -43,6 +42,8 @@ type inputOptions struct {
 	// exclude is nil unless --exclude was given.
 	exclude []string
 	refs    []string
+	// kinds are those that the rules of refs name, which a cluster read looks up.
+	kinds []schema.GroupKind
 }
 
 func (o *inputOptions) addFlags(cmd *cobra.Command) {
@@ -131,6 +132,7 @@ func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...
 	if err != nil {
 		return nil, err
 	}
+	o.kinds = dependency.RuleKinds(rules)
 	inputs := make([]*input, len(paths))
 	for i, path := range paths {
 		in, err := o.load(cmd.Context(), cfg, cmd.InOrStdin(), path)
@@ -232,7 +234,7 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 		return fmt.Errorf("failed to create cluster client: %w", err)
 	}
 
-	opts := cluster.Options{AllNamespaces: o.allNamespaces}
+	opts := cluster.Options{AllNamespaces: o.allNamespaces, Kinds: o.kinds}
 	source := "the cluster"
 	if !o.allNamespaces {
 		opts.Namespace = cmp.Or(o.namespace, conn.Namespace, defaultNamespace)
@@ -240,13 +242,17 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 		in.defaultNamespace = opts.Namespace
 	}
 
-	result, err := cluster.Fetch(ctx, conn.Client, opts)
+	result, err := cluster.Fetch(ctx, conn, opts)
 	if err != nil {
 		return fmt.Errorf("failed to fetch cluster resources: %w", err)
 	}
 	in.title, in.objs, in.listed = conn.Context, result.Objects, result.Listed
+	in.clusterScoped = result.ClusterScoped
+	if d := result.Discovery; d != nil {
+		in.notices = append(in.notices, skipNotice("discovery", *d)+", so --cluster read only the built-in kinds")
+	}
 	for _, s := range result.Skipped {
-		in.notices = append(in.notices, skipNotice(s))
+		in.notices = append(in.notices, skipNotice(s.Resource.String(), s))
 	}
 	if len(in.objs) == 0 {
 		return fmt.Errorf("no Kubernetes objects in %s", source)
@@ -254,10 +260,9 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 	return nil
 }
 
-func skipNotice(s cluster.Skipped) string {
-	// The guess gives the resource name of every kind that is listed.
-	plural, _ := meta.UnsafeGuessKindToResource(s.Kind.WithVersion(""))
-	notice := plural.GroupResource().String() + ": " + s.Reason
+// skipNotice says why what was not read.
+func skipNotice(what string, s cluster.Skipped) string {
+	notice := what + ": " + s.Reason
 	if s.Err != nil {
 		notice += ": " + s.Err.Error()
 	}
@@ -271,6 +276,9 @@ type input struct {
 	title   string
 	notices []string
 	listed  []schema.GroupKind // nil for files: every kind counts as read
+	// clusterScoped holds the custom kinds that a cluster has without a
+	// namespace.
+	clusterScoped []schema.GroupKind
 
 	defaultNamespace string
 	exclude          exclusions
@@ -298,6 +306,7 @@ func (in *input) fullGraph() *dependency.Graph {
 			DefaultNamespace: in.defaultNamespace,
 			Rules:            in.rules,
 			ScopeFrom:        in.scopeFrom,
+			ClusterScoped:    in.clusterScoped,
 		})
 	}
 	return in.full

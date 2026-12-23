@@ -1,0 +1,172 @@
+package cluster
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
+)
+
+const (
+	discoveryListKind = "APIGroupDiscoveryList"
+
+	// discoveryAccept asks for the aggregated format, which holds every group,
+	// version and resource in one document. A server without it then answers in
+	// the older one instead of refusing.
+	discoveryAccept = "application/json;g=apidiscovery.k8s.io;v=v2;as=" + discoveryListKind + ",application/json"
+
+	scopeCluster = "Cluster"
+	verbList     = "list"
+)
+
+var (
+	// discoveryPaths serve the core group and every other group.
+	discoveryPaths = []string{"/api", "/apis"}
+
+	errNoAggregatedDiscovery = errors.New("no aggregated discovery, which needs Kubernetes 1.30 or newer")
+)
+
+// discoveryList is what is read of an APIGroupDiscoveryList. client-go's
+// discovery package decodes it too, but brings every built-in API type along.
+type discoveryList struct {
+	Kind  string           `json:"kind"`
+	Items []discoveryGroup `json:"items"`
+}
+
+type discoveryGroup struct {
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+	// Versions come in the server's order of preference.
+	Versions []discoveryVersion `json:"versions"`
+}
+
+type discoveryVersion struct {
+	Version   string              `json:"version"`
+	Resources []discoveryResource `json:"resources"`
+}
+
+type discoveryResource struct {
+	Resource     string `json:"resource"`
+	ResponseKind struct {
+		Kind string `json:"kind"`
+	} `json:"responseKind"`
+	Scope string   `json:"scope"`
+	Verbs []string `json:"verbs"`
+}
+
+// lookup is what discovery made of the kinds that the table does not have.
+type lookup struct {
+	types  []resourceType
+	failed *Skipped
+}
+
+// lookUp finds the resources that serve those of kinds that the table does not
+// have. The server is asked only when there is such a kind.
+func lookUp(ctx context.Context, client rest.Interface, kinds []schema.GroupKind) lookup {
+	wanted := outsideTable(kinds)
+	if len(wanted) == 0 {
+		return lookup{}
+	}
+	groups, err := discover(ctx, client)
+	if err != nil {
+		f := listFailure{err: err}
+		return lookup{failed: &Skipped{Reason: f.reason(), Err: f.cause()}}
+	}
+	return lookup{types: servedTypes(groups, wanted)}
+}
+
+// outsideTable returns the kinds that name nothing in supportedResources.
+func outsideTable(kinds []schema.GroupKind) []schema.GroupKind {
+	return slices.DeleteFunc(slices.Clone(kinds), func(want schema.GroupKind) bool {
+		return slices.ContainsFunc(supportedResources, func(rt resourceType) bool {
+			return namesKind(want, rt.groupKind())
+		})
+	})
+}
+
+// namesKind reports whether want names gk; without a group it names any.
+func namesKind(want, gk schema.GroupKind) bool {
+	return want.Kind == gk.Kind && (want.Group == "" || want.Group == gk.Group)
+}
+
+// discover returns every group that the server serves, the core group included.
+func discover(ctx context.Context, client rest.Interface) ([]discoveryGroup, error) {
+	var groups []discoveryGroup
+	for _, path := range discoveryPaths {
+		body, err := client.Get().AbsPath(path).SetHeader("Accept", discoveryAccept).Do(ctx).Raw()
+		if err != nil {
+			return nil, err
+		}
+		var list discoveryList
+		if err := json.Unmarshal(body, &list); err != nil {
+			return nil, err
+		}
+		if list.Kind != discoveryListKind {
+			return nil, errNoAggregatedDiscovery
+		}
+		groups = append(groups, list.Items...)
+	}
+	return groups, nil
+}
+
+// servedTypes returns the resource of each wanted kind in each group that it
+// names, each once, sorted by group and kind.
+func servedTypes(groups []discoveryGroup, wanted []schema.GroupKind) []resourceType {
+	var types []resourceType
+	found := make(map[schema.GroupKind]bool)
+	for _, group := range groups {
+		for _, want := range wanted {
+			gk := schema.GroupKind{Group: group.Metadata.Name, Kind: want.Kind}
+			if !namesKind(want, gk) || found[gk] {
+				continue
+			}
+			if rt, ok := listableType(group, want.Kind); ok {
+				found[gk] = true
+				types = append(types, rt)
+			}
+		}
+	}
+	slices.SortFunc(types, func(a, b resourceType) int {
+		x, y := a.groupKind(), b.groupKind()
+		return cmp.Or(cmp.Compare(x.Group, y.Group), cmp.Compare(x.Kind, y.Kind))
+	})
+	return types
+}
+
+// listableType returns the resource of kind in the most preferred version of
+// group that lists it. The server converts stored objects to that version, so
+// one version holds them all.
+func listableType(group discoveryGroup, kind string) (resourceType, bool) {
+	for _, version := range group.Versions {
+		for _, r := range version.Resources {
+			if r.ResponseKind.Kind != kind || !slices.Contains(r.Verbs, verbList) {
+				continue
+			}
+			return resourceType{
+				gvr: schema.GroupVersionResource{
+					Group:    group.Metadata.Name,
+					Version:  version.Version,
+					Resource: r.Resource,
+				},
+				listKind:      kind + "List",
+				clusterScoped: r.Scope == scopeCluster,
+			}, true
+		}
+	}
+	return resourceType{}, false
+}
+
+func clusterScopedKinds(types []resourceType) []schema.GroupKind {
+	var kinds []schema.GroupKind
+	for _, rt := range types {
+		if rt.clusterScoped {
+			kinds = append(kinds, rt.groupKind())
+		}
+	}
+	return kinds
+}

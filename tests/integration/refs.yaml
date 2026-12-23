@@ -1,0 +1,13 @@
+## References of the kinds in crd.yaml, for --refs. The first rule writes no group
+## for Widget, so that it is found in whichever group serves it.
+nameReference:
+  - kind: WidgetClass
+    group: example.com
+    fieldSpecs:
+      - kind: Widget
+        path: spec/className
+  - kind: Secret
+    fieldSpecs:
+      - kind: Widget
+        group: example.com
+        path: spec/secretName

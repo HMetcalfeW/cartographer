@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
+	"github.com/HMetcalfeW/cartographer/pkg/cluster"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
@@ -175,9 +176,13 @@ func readKinds(listed []schema.GroupKind) func(schema.GroupKind) bool {
 	}
 	return func(target schema.GroupKind) bool {
 		// A reference may give no API group, or an old one, for a built-in kind.
-		anyGroup := dependency.BuiltInGroup(target.Group)
+		builtIn := dependency.BuiltInGroup(target.Group)
+		// Without a group it may also name a custom kind, unless a built-in kind
+		// has that name.
+		anyGroup := target.Group == "" && !cluster.ListsBuiltIn(target.Kind)
 		return slices.ContainsFunc(listed, func(gk schema.GroupKind) bool {
-			return gk.Kind == target.Kind && (anyGroup || gk.Group == target.Group)
+			return gk.Kind == target.Kind &&
+				(anyGroup || gk.Group == target.Group || builtIn && dependency.BuiltInGroup(gk.Group))
 		})
 	}
 }
