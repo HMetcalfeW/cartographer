@@ -31,13 +31,13 @@ func isBuiltIn(obj *unstructured.Unstructured) bool {
 	return BuiltInGroup(obj.GroupVersionKind().Group)
 }
 
-// addTarget records obj if selectors can select its pods. Pod sources with no
-// labels are targets too, because empty selectors and DoesNotExist/NotIn
-// requirements select them.
-func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
+// PodLabels returns the labels that the pods of obj will carry. ok is false when
+// selectors cannot select obj, which then runs no pods. An error says that obj
+// runs pods whose labels cannot be read, and quotes no value.
+func PodLabels(obj *unstructured.Unstructured) (podLabels labels.Set, ok bool, err error) {
 	specPath, ok := podSpecPath(obj)
 	if !ok {
-		return
+		return nil, false, nil
 	}
 	// The pod's metadata sits next to its spec.
 	templatePath := specPath[:len(specPath)-1]
@@ -46,22 +46,35 @@ func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
 	if !isBuiltIn(obj) {
 		raw, _, _ := unstructured.NestedFieldNoCopy(obj.Object, templatePath...)
 		if _, ok := raw.(map[string]any); !ok {
-			return
+			return nil, false, nil
 		}
 	}
 
 	labelPath := append(slices.Clone(templatePath), "metadata", "labels")
 	// An empty "labels:" key is null, which means no labels.
-	podLabels, _, err := unstructured.NestedNullCoercingStringMap(obj.Object, labelPath...)
+	set, _, err := unstructured.NestedNullCoercingStringMap(obj.Object, labelPath...)
 	if err != nil {
-		slog.Warn("Ignoring pod labels that are not a string map",
-			"id", ref.ID(), "error", shapeError(obj.Object, labelPath...))
+		return nil, true, shapeError(obj.Object, labelPath...)
+	}
+	return labels.Set(set), true, nil
+}
+
+// addTarget records obj if selectors can select its pods. Pod sources with no
+// labels are targets too, because empty selectors and DoesNotExist/NotIn
+// requirements select them.
+func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
+	podLabels, ok, err := PodLabels(obj)
+	if err != nil {
+		slog.Warn("Ignoring pod labels that are not a string map", "id", ref.ID(), "error", err)
+		return
+	}
+	if !ok {
 		return
 	}
 	b.targets = append(b.targets, selectorTarget{
 		ref:       ref,
 		unwritten: ref.Namespace != "" && obj.GetNamespace() == "",
-		labels:    labels.Set(podLabels),
+		labels:    podLabels,
 	})
 }
 

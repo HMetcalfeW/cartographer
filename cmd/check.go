@@ -61,7 +61,9 @@ NetworkPolicy whose selector matches no pods in the input. It is off by default
 because operators often start the pods later. A selector is skipped as external
 when the input has no pods or pod templates in the namespace of its object,
 unless --cluster -A read the whole cluster. --exclude and --baseline apply to
-these too, and the annotation does not.
+these too, and the annotation does not. A selector with a label that Kubernetes
+sets on running pods, such as statefulset.kubernetes.io/pod-name, is not
+checked.
 
 The exit code is 0 when nothing is found, 1 when something is, and 2 on an
 error.`,

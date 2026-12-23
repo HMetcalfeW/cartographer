@@ -2,12 +2,29 @@ package check
 
 import (
 	"slices"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 const (
 	reasonEmptySelector = "emptySelector"
+	// appDomain is the one reserved label prefix that people write themselves.
+	appDomain = "app.kubernetes.io"
+)
+
+var (
+	// runtimeKeys are the labels without a prefix that controllers set on the
+	// pods they make.
+	runtimeKeys = []string{
+		"job-name",
+		"controller-uid",
+		"pod-template-hash",
+		"controller-revision-hash",
+		"pod-template-generation",
+	}
 )
 
 // selecting is an object together with a reason by which it links to pods.
@@ -28,16 +45,21 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 			linked[selecting{e.From, r.Name}] = true
 		}
 	}
-	podNamespaces := make(map[string]bool)
+	// unreadable holds the namespaces where some pods may have any label.
+	podNamespaces, unreadable := make(map[string]bool), make(map[string]bool)
 	for _, n := range g.Nodes {
 		for _, obj := range g.Objects(n.Ref) {
-			// Build has already warned about a pod spec that cannot be reached.
-			if spec, _ := dependency.PodSpec(obj); spec != nil {
+			// Build has already warned about labels that cannot be read.
+			if _, ok, err := dependency.PodLabels(obj); ok {
 				podNamespaces[n.Namespace] = true
+				unreadable[n.Namespace] = unreadable[n.Namespace] || err != nil
 			}
 		}
 	}
 	for _, n := range g.Nodes {
+		if unreadable[n.Namespace] {
+			continue
+		}
 		for _, selector := range unmatchedSelectors(g, n.Ref, linked) {
 			f := Finding{From: n.ID(), To: selector, Reason: reasonEmptySelector}
 			matched[f] = true
@@ -48,7 +70,8 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 
 // unmatchedSelectors returns the selectors of from as text, sorted and each
 // once, when from has no link to a pod. An empty text selects everything or
-// nothing, so it has no typo to find.
+// nothing, so it has no typo to find. No pod template has a label that is set on
+// running pods, so a selector that asks about one cannot be judged.
 func unmatchedSelectors(g *dependency.Graph, from dependency.Ref, linked map[selecting]bool) []string {
 	var found []string
 	for _, obj := range g.Objects(from) {
@@ -57,12 +80,30 @@ func unmatchedSelectors(g *dependency.Graph, from dependency.Ref, linked map[sel
 		if err != nil || reason == "" || linked[selecting{from, reason}] {
 			continue
 		}
+		if requirements, _ := selector.Requirements(); slices.ContainsFunc(requirements, onRuntimeLabel) {
+			continue
+		}
 		if text := selector.String(); text != "" {
 			found = append(found, text)
 		}
 	}
 	slices.Sort(found)
 	return slices.Compact(found)
+}
+
+// onRuntimeLabel reports whether r is about a label that Kubernetes or a
+// controller sets on running pods.
+func onRuntimeLabel(r labels.Requirement) bool {
+	prefix, _, prefixed := strings.Cut(r.Key(), "/")
+	if !prefixed {
+		return slices.Contains(runtimeKeys, r.Key())
+	}
+	if prefix == appDomain {
+		return false
+	}
+	// The dot before each makes the domain itself match as its subdomains do.
+	dotted := "." + prefix
+	return strings.HasSuffix(dotted, ".kubernetes.io") || strings.HasSuffix(dotted, ".k8s.io")
 }
 
 // selectorEscape is escape for a selector, which names no object.
