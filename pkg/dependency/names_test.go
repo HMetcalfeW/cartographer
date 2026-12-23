@@ -21,10 +21,25 @@ func TestPrintableText(t *testing.T) {
 		{"C1 control", "\u009b2K", `\u009b2K`},
 		{"text direction", "a\u202eb", `a\u202eb`},
 		{"not UTF-8", "a\xffb", `a\xffb`},
+		{"old runner command", "##[error]x", `##\x5berror]x`},
+		{"old runner command inside text", "a ##[add-mask]b", `a ##\x5badd-mask]b`},
+		{"more hashes", "###[[x", `###\x5b[x`},
+		{"two old runner commands", "##[##[", `##\x5b##\x5b`},
+		{"runner command", "::error::x", `\x3a:error::x`},
+		{"runner command after spaces", "  ::error::x", `  \x3a:error::x`},
+		{"more colons", ":::", `\x3a::`},
+		{"both", "::x ##[y]", `\x3a:x ##\x5by]`},
+		{"one hash", "#[x] # [y]", "#[x] # [y]"},
+		{"hashes apart from the bracket", "## [x]", "## [x]"},
+		{"colons inside text", "a::b ::", "a::b ::"},
+		{"one colon", ":a", ":a"},
+		{"a tab before colons", "\t::x", `\t::x`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, dependency.PrintableText(tt.in))
+			// Text that is escaped twice, as in an error that quotes a name, stays.
+			assert.Equal(t, tt.want, dependency.PrintableText(tt.want))
 		})
 	}
 }
