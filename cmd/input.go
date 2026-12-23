@@ -374,6 +374,7 @@ func (in *input) fullGraph() *dependency.Graph {
 			Rules:            in.rules,
 			ScopeFrom:        in.scopeFrom,
 			ClusterScoped:    in.clusterScoped,
+			FromCluster:      in.listed != nil,
 		})
 	}
 	return in.full
