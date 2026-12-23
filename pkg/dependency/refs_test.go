@@ -16,6 +16,9 @@ import (
 )
 
 const (
+	// The certificate kinds here are not cert-manager's, whose references are
+	// built in.
+	//
 	// kustomizeConfig is a configuration as Kustomize users write it, with keys
 	// that have nothing to do with references.
 	kustomizeConfig = `
@@ -25,19 +28,19 @@ commonLabels:
     create: true
 nameReference:
   - kind: Issuer
-    group: cert-manager.io
+    group: pki.example.com
     version: v1
     fieldSpecs:
       - kind: Certificate
-        group: cert-manager.io
+        group: pki.example.com
         version: v1
         path: spec/issuerRef/name
         create: false
   - kind: ClusterIssuer
-    group: cert-manager.io
+    group: pki.example.com
     fieldSpecs:
       - kind: Certificate
-        group: cert-manager.io
+        group: pki.example.com
         path: spec/issuerRef/name
       - kind: Ingress
         path: metadata/annotations/cert-manager.io\/cluster-issuer
@@ -50,24 +53,24 @@ nameReference:
 `
 
 	certificates = `
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Certificate
 metadata: {name: web, namespace: shop}
 spec:
   secretName: web-tls
   issuerRef: {name: internal}
 ---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Certificate
 metadata: {name: api, namespace: pay}
 spec:
   issuerRef: {name: public, kind: ClusterIssuer}
 ---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Issuer
 metadata: {name: internal, namespace: shop}
 ---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: ClusterIssuer
 metadata: {name: public}
 `
@@ -92,9 +95,9 @@ metadata: {name: checkout-env, namespace: shop}
 	clusterIssuerCRD = `
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
-metadata: {name: clusterissuers.cert-manager.io}
+metadata: {name: clusterissuers.pki.example.com}
 spec:
-  group: cert-manager.io
+  group: pki.example.com
   scope: Cluster
   names: {kind: ClusterIssuer, plural: clusterissuers}
 `
@@ -251,13 +254,13 @@ func TestLoadRules_Errors(t *testing.T) {
 	})
 }
 
-func TestRefs_CertManagerAndRollout(t *testing.T) {
+func TestRefs_CertificatesAndRollout(t *testing.T) {
 	manifest := certificates + "---" + rollout
 
 	t.Run("the rules add the edges", func(t *testing.T) {
 		assert.Equal(t, []string{
-			"pay/Certificate.cert-manager.io/api -issuerRef-> default/ClusterIssuer.cert-manager.io/public",
-			"shop/Certificate.cert-manager.io/web -issuerRef-> shop/Issuer.cert-manager.io/internal",
+			"pay/Certificate.pki.example.com/api -issuerRef-> default/ClusterIssuer.pki.example.com/public",
+			"shop/Certificate.pki.example.com/web -issuerRef-> shop/Issuer.pki.example.com/internal",
 			// The pod template is read without a rule, so the file adds nothing here.
 			"shop/Rollout.argoproj.io/checkout -envFrom-> shop/Secret/checkout-env",
 		}, refsEdges(t, manifest, kustomizeConfig))
@@ -284,12 +287,12 @@ metadata:
   name: web
   annotations: {cert-manager.io/cluster-issuer: public}
 ---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: ClusterIssuer
 metadata: {name: public}
 `
 	assert.Equal(t,
-		[]string{"default/Ingress/web -cert-manager.io/cluster-issuer-> default/ClusterIssuer.cert-manager.io/public"},
+		[]string{"default/Ingress/web -cert-manager.io/cluster-issuer-> default/ClusterIssuer.pki.example.com/public"},
 		refsEdges(t, manifest, kustomizeConfig))
 	assert.Empty(t, refsEdges(t, strings.Replace(manifest, "cert-manager.io/cluster-issuer", "other", 1), kustomizeConfig))
 }
@@ -443,18 +446,18 @@ func TestRefs_TargetGroup(t *testing.T) {
 // agrees with what is written next to the name.
 func TestRefs_FirstRuleWins(t *testing.T) {
 	const (
-		source = "kind: Certificate, group: cert-manager.io, path: spec/issuerRef/name"
-		from   = "shop/Certificate.cert-manager.io/web -issuerRef-> "
+		source = "kind: Certificate, group: pki.example.com, path: spec/issuerRef/name"
+		from   = "shop/Certificate.pki.example.com/web -issuerRef-> "
 	)
-	issuer := entry("kind: Issuer, group: cert-manager.io", source)
-	cluster := entry("kind: ClusterIssuer, group: cert-manager.io", source)
+	issuer := entry("kind: Issuer, group: pki.example.com", source)
+	cluster := entry("kind: ClusterIssuer, group: pki.example.com", source)
 	oneFile := func(first, second string) string { return first + strings.TrimPrefix(second, "nameReference:\n") }
 	certificate := func(ref string) string {
-		return "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: web, namespace: shop}\n" +
+		return "apiVersion: pki.example.com/v1\nkind: Certificate\nmetadata: {name: web, namespace: shop}\n" +
 			"spec: {issuerRef: " + ref + "}\n"
 	}
-	toIssuer := []string{from + "shop/Issuer.cert-manager.io/a"}
-	toCluster := []string{from + "shop/ClusterIssuer.cert-manager.io/a"}
+	toIssuer := []string{from + "shop/Issuer.pki.example.com/a"}
+	toCluster := []string{from + "shop/ClusterIssuer.pki.example.com/a"}
 	tests := []struct {
 		name    string
 		ref     string
@@ -496,7 +499,7 @@ func TestRefs_FirstRuleWins(t *testing.T) {
 			name: "a source without a group is the same source",
 			ref:  "{name: a}",
 			configs: []string{
-				entry("kind: Issuer, group: cert-manager.io", "kind: Certificate, path: spec/issuerRef/name"), cluster,
+				entry("kind: Issuer, group: pki.example.com", "kind: Certificate, path: spec/issuerRef/name"), cluster,
 			},
 			want: toIssuer,
 		},
@@ -754,19 +757,19 @@ func TestRuleKinds(t *testing.T) {
 			configs: []string{kustomizeConfig},
 			want: []schema.GroupKind{
 				gk("", "Ingress"), gk("", "Secret"), gk("argoproj.io", "Rollout"),
-				gk("cert-manager.io", "Certificate"), gk("cert-manager.io", "ClusterIssuer"),
-				gk("cert-manager.io", "Issuer"),
+				gk("pki.example.com", "Certificate"), gk("pki.example.com", "ClusterIssuer"),
+				gk("pki.example.com", "Issuer"),
 			},
 		},
 		{
 			name: "a kind with and without its group",
 			configs: []string{
 				entry("kind: Issuer", "kind: Certificate, path: spec/a"),
-				entry("kind: Issuer, group: cert-manager.io", "kind: Certificate, group: cert-manager.io, path: spec/b"),
+				entry("kind: Issuer, group: pki.example.com", "kind: Certificate, group: pki.example.com, path: spec/b"),
 			},
 			want: []schema.GroupKind{
 				gk("", "Certificate"), gk("", "Issuer"),
-				gk("cert-manager.io", "Certificate"), gk("cert-manager.io", "Issuer"),
+				gk("pki.example.com", "Certificate"), gk("pki.example.com", "Issuer"),
 			},
 		},
 		{
@@ -794,38 +797,38 @@ func TestRefs_SourcesOutside(t *testing.T) {
 		{Group: "other.io", Kind: "Rollout"},
 	}
 
-	assert.Equal(t, []string{"Certificate.cert-manager.io", "Rollout.argoproj.io"},
+	assert.Equal(t, []string{"Certificate.pki.example.com", "Rollout.argoproj.io"},
 		dependency.SourcesOutside(rules, kinds))
 	assert.Empty(t, dependency.SourcesOutside(rules, append(kinds,
-		schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"},
+		schema.GroupKind{Group: "pki.example.com", Kind: "Certificate"},
 		schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"})))
 	assert.Empty(t, dependency.SourcesOutside(nil, kinds))
 }
 
 func TestScope_FromCRD(t *testing.T) {
 	const two = `
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Certificate
 metadata: {name: a, namespace: shop}
 spec: {issuerRef: {name: public, kind: ClusterIssuer}}
 ---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: Certificate
 metadata: {name: b, namespace: pay}
 spec: {issuerRef: {name: public, kind: ClusterIssuer}}
 ---
-apiVersion: cert-manager.io/v1
+apiVersion: pki.example.com/v1
 kind: ClusterIssuer
 metadata: {name: public}
 `
-	const id = "ClusterIssuer.cert-manager.io/public"
+	const id = "ClusterIssuer.pki.example.com/public"
 	cluster := []string{
-		"pay/Certificate.cert-manager.io/b -issuerRef-> " + id,
-		"shop/Certificate.cert-manager.io/a -issuerRef-> " + id,
+		"pay/Certificate.pki.example.com/b -issuerRef-> " + id,
+		"shop/Certificate.pki.example.com/a -issuerRef-> " + id,
 	}
 	namespaced := []string{
-		"pay/Certificate.cert-manager.io/b -issuerRef-> default/" + id,
-		"shop/Certificate.cert-manager.io/a -issuerRef-> default/" + id,
+		"pay/Certificate.pki.example.com/b -issuerRef-> default/" + id,
+		"shop/Certificate.pki.example.com/a -issuerRef-> default/" + id,
 	}
 	tests := []struct {
 		name string
@@ -835,7 +838,7 @@ metadata: {name: public}
 		{name: "scope Cluster", crd: clusterIssuerCRD, want: cluster},
 		{name: "no CRD", want: namespaced},
 		{name: "scope Namespaced", crd: strings.Replace(clusterIssuerCRD, "scope: Cluster", "scope: Namespaced", 1), want: namespaced},
-		{name: "another group", crd: strings.Replace(clusterIssuerCRD, "group: cert-manager.io", "group: other.io", 1), want: namespaced},
+		{name: "another group", crd: strings.Replace(clusterIssuerCRD, "group: pki.example.com", "group: other.io", 1), want: namespaced},
 		{name: "another kind", crd: strings.Replace(clusterIssuerCRD, "kind: ClusterIssuer,", "kind: Vault,", 1), want: namespaced},
 		{name: "a CRD of another API", crd: strings.Replace(clusterIssuerCRD, "apiextensions.k8s.io/v1", "example.com/v1", 1), want: namespaced},
 		{name: "a v1beta1 CRD", crd: strings.Replace(clusterIssuerCRD, "k8s.io/v1", "k8s.io/v1beta1", 1), want: cluster},
@@ -855,9 +858,9 @@ metadata: {name: public}
 	t.Run("one node without a namespace", func(t *testing.T) {
 		g := buildYAML(t, two+"---"+clusterIssuerCRD, dependency.Options{Rules: loadRules(t, kustomizeConfig)})
 
-		assert.Equal(t, []string{"ClusterIssuer.cert-manager.io/public",
-			"CustomResourceDefinition/clusterissuers.cert-manager.io",
-			"pay/Certificate.cert-manager.io/b", "shop/Certificate.cert-manager.io/a"}, nodeIDs(g, true))
+		assert.Equal(t, []string{"ClusterIssuer.pki.example.com/public",
+			"CustomResourceDefinition/clusterissuers.pki.example.com",
+			"pay/Certificate.pki.example.com/b", "shop/Certificate.pki.example.com/a"}, nodeIDs(g, true))
 		assert.Empty(t, nodeIDs(g, false))
 		assertInEveryFormat(t, g, "public")
 		assertInNoFormat(t, g, "default/"+id, "namespace default")
@@ -890,7 +893,7 @@ metadata: {name: public}
 	})
 
 	t.Run("an undeclared one has no namespace", func(t *testing.T) {
-		manifest, _, found := strings.Cut(two, "---\napiVersion: cert-manager.io/v1\nkind: ClusterIssuer")
+		manifest, _, found := strings.Cut(two, "---\napiVersion: pki.example.com/v1\nkind: ClusterIssuer")
 		require.True(t, found)
 
 		g := buildYAML(t, manifest+"---"+clusterIssuerCRD, dependency.Options{Rules: loadRules(t, kustomizeConfig)})
@@ -918,9 +921,9 @@ func TestScope_CRDWithoutGroupOrKind(t *testing.T) {
 // A reference that gives no group still reaches the object that the CRD made
 // cluster-scoped.
 func TestScope_LooseReferences(t *testing.T) {
-	const declared = "\n---\napiVersion: cert-manager.io/v1\nkind: ClusterIssuer\nmetadata: {name: public}\n---" +
+	const declared = "\n---\napiVersion: pki.example.com/v1\nkind: ClusterIssuer\nmetadata: {name: public}\n---" +
 		clusterIssuerCRD
-	const id = "ClusterIssuer.cert-manager.io/public"
+	const id = "ClusterIssuer.pki.example.com/public"
 
 	t.Run("a rule without a group", func(t *testing.T) {
 		config := entry("kind: ClusterIssuer", "kind: Widget, path: spec/ref")

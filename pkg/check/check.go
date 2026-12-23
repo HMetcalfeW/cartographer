@@ -17,6 +17,7 @@ const (
 	whyOptional  = "optional"
 	whyUnread    = "unread"
 	whyExternal  = "external"
+	whyCreated   = "created"
 	whyAssumed   = "assumed"
 	whyAnnotated = "annotated"
 	whyBaselined = "baselined"
@@ -24,7 +25,7 @@ const (
 
 var (
 	// whyOrder is the order in which the escapes apply.
-	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyAssumed, whyAnnotated, whyBaselined}
+	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated, whyBaselined}
 
 	// podKinds are the built-in kinds with pods that a cluster read asks for.
 	// ReplicationController is not one of them: it is never listed, and its
@@ -57,6 +58,10 @@ var (
 		"kube-system/ServiceAccount/kube-controller-manager",
 		"kube-system/ServiceAccount/leader-election-controller",
 		"kube-system/ServiceAccount/kube-scheduler",
+		// The controller manager makes this one.
+		"kube-system/ServiceAccount/horizontal-pod-autoscaler",
+		// The Flux Operator makes it from the "sync" settings of its instance.
+		"flux-system/GitRepository/flux-system",
 	)
 )
 
@@ -153,6 +158,8 @@ type checker struct {
 	clusterKinds map[schema.GroupKind]bool
 	ignores      map[dependency.Ref][]dependency.Pattern
 	baseline     map[Finding]bool
+	// made holds the objects that something in the input makes, declared or not.
+	made map[dependency.Ref]bool
 }
 
 // Run reports the references of g to objects that g does not declare. It does
@@ -233,8 +240,18 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 		clusterKinds: make(map[schema.GroupKind]bool),
 		ignores:      make(map[dependency.Ref][]dependency.Pattern),
 		baseline:     make(map[Finding]bool, len(opts.Baseline)),
+		made:         make(map[dependency.Ref]bool),
+	}
+	for _, e := range g.Edges {
+		if slices.ContainsFunc(e.Reasons, creates) {
+			c.made[e.To] = true
+		}
 	}
 	for _, n := range g.Nodes {
+		// A derived graph may have left out the maker and its link.
+		if n.Created {
+			c.made[n.Ref] = true
+		}
 		if !n.Declared {
 			continue
 		}
@@ -258,7 +275,9 @@ func (c *checker) candidates(g *dependency.Graph) []candidate {
 			continue
 		}
 		for _, r := range e.Reasons {
-			found = append(found, candidate{from: e.From, to: e.To, reason: r})
+			if !creates(r) {
+				found = append(found, candidate{from: e.From, to: e.To, reason: r})
+			}
 		}
 	}
 	return found
@@ -277,6 +296,8 @@ func (c *checker) escape(x candidate) string {
 		return whyUnread
 	case c.external(x.to):
 		return whyExternal
+	case c.created(x.to):
+		return whyCreated
 	case matchesAny(builtIn, x.to) || matchesAny(c.opts.AssumeExists, x.to):
 		return whyAssumed
 	case matchesAny(c.ignores[x.from], x.to):
@@ -295,6 +316,8 @@ func (c *checker) partEscape(x partCandidate) string {
 		return whyExcluded
 	case x.unread:
 		return whyUnread
+	case c.created(x.to):
+		return whyCreated
 	case x.assumed:
 		return whyAssumed
 	case matchesAny(c.ignores[x.from], x.to):
@@ -303,6 +326,14 @@ func (c *checker) partEscape(x partCandidate) string {
 		return whyBaselined
 	}
 	return ""
+}
+
+func creates(r dependency.Reason) bool { return r.Creates }
+
+// created reports whether something in the input makes r. That says nothing of a
+// cluster: what it lacks is missing, whatever was meant to make it.
+func (c *checker) created(r dependency.Ref) bool {
+	return c.opts.Read == nil && c.made[r]
 }
 
 func (c *checker) excluded(r dependency.Ref) bool {
