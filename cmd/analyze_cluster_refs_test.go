@@ -280,7 +280,7 @@ func TestAnalyzeCommand_ClusterRefs_OneNamespace(t *testing.T) {
 	declared, links := decodeGraph(t, []byte(stdout))
 	assert.Contains(t, links,
 		"shop/Certificate.pki.example.com/api -issuerRef-> ClusterIssuer.pki.example.com/public")
-	assert.Equal(t, false, declared["ClusterIssuer.pki.example.com/public"])
+	assert.False(t, declared["ClusterIssuer.pki.example.com/public"])
 	assert.Contains(t, declared, "ClusterIssuer.pki.example.com/public")
 	assert.True(t, declared["shop/Issuer.pki.example.com/internal"])
 	paths := asked()

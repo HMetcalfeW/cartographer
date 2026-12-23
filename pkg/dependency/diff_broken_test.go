@@ -152,7 +152,7 @@ func TestDiff_BrokenMarkdown(t *testing.T) {
 // brokenRows are the rows of the table of broken references.
 func brokenRows(markdown string) []string {
 	var rows []string
-	for _, l := range strings.Split(markdown, "\n") {
+	for l := range strings.SplitSeq(markdown, "\n") {
 		if strings.HasPrefix(l, "| `") {
 			rows = append(rows, l)
 		}

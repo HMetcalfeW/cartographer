@@ -72,8 +72,7 @@ func nodeIDs(g *dependency.Graph, declared bool) []string {
 func graphOf(deps map[string][]dep) *dependency.Graph {
 	ref := func(id string) dependency.Ref {
 		kind, name, _ := strings.Cut(id, "/")
-		r := dependency.Ref{Namespace: "default", Name: name}
-		r.Kind = kind
+		r := dependency.Ref{Namespace: "default", Name: name, Kind: kind}
 		if strings.HasPrefix(kind, "Cluster") {
 			r.Namespace = ""
 		}

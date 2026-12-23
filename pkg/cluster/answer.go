@@ -74,8 +74,7 @@ func withoutAnswer(err error, httpCode int) error {
 // not be decoded.
 func undecodable(err error) bool {
 	// What failed on the way, such as a sign-in, is not about the answer.
-	var sending *url.Error
-	if errors.As(err, &sending) {
+	if _, ok := errors.AsType[*url.Error](err); ok {
 		return false
 	}
 	var syntax *json.SyntaxError
