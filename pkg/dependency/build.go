@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	log "github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -63,9 +62,6 @@ type source struct {
 // that have one Ref become one node, except that later objects sharing a
 // generateName are named "<prefix>*(2)", "(3)" and so on.
 func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
-	logger := log.WithFields(log.Fields{"func": "Build", "count": len(objs)})
-	logger.Info("Starting dependency analysis")
-
 	b := newBuilder(opts)
 	b.customCluster = clusterScopedByCRD(objs, opts.ScopeFrom)
 	sources := make([]source, len(objs))
@@ -82,12 +78,7 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 		b.addSelectorEdges(sources[i], obj)
 	}
 
-	g := b.graph()
-	logger.WithFields(log.Fields{
-		"nodes": len(g.Nodes),
-		"edges": len(g.Edges),
-	}).Info("Finished building dependencies")
-	return g
+	return b.graph()
 }
 
 func newBuilder(opts Options) *builder {

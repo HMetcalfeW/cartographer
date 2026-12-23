@@ -2,10 +2,10 @@ package dependency
 
 import (
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
-	log "github.com/sirupsen/logrus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -54,10 +54,8 @@ func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
 	// An empty "labels:" key is null, which means no labels.
 	podLabels, _, err := unstructured.NestedNullCoercingStringMap(obj.Object, labelPath...)
 	if err != nil {
-		log.WithFields(log.Fields{
-			"func": "addTarget",
-			"id":   ref.ID(),
-		}).WithError(shapeError(obj.Object, labelPath...)).Warn("Ignoring pod labels that are not a string map")
+		slog.Warn("Ignoring pod labels that are not a string map",
+			"id", ref.ID(), "error", shapeError(obj.Object, labelPath...))
 		return
 	}
 	b.targets = append(b.targets, selectorTarget{
@@ -94,10 +92,7 @@ func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
 		return
 	}
 	if err != nil {
-		log.WithFields(log.Fields{
-			"func": "addSelectorEdges",
-			"id":   src.ref.ID(),
-		}).WithError(err).Warn("Ignoring invalid selector")
+		slog.Warn("Ignoring invalid selector", "id", src.ref.ID(), "error", err)
 		return
 	}
 	b.linkSelected(src, selector, reason)

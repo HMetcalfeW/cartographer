@@ -3,11 +3,10 @@ package dependency
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"unicode/utf16"
-
-	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -70,11 +69,7 @@ func GenerateJSON(g *Graph) string {
 
 	data, _ := json.MarshalIndent(JSONGraph{SchemaVersion: jsonSchemaVersion, Nodes: nodes, Edges: edges}, "", "  ")
 
-	log.WithFields(log.Fields{
-		"func":  "GenerateJSON",
-		"nodes": len(nodes),
-		"edges": len(edges),
-	}).Debug("Generated JSON graph")
+	slog.Debug("Generated JSON graph", "nodes", len(nodes), "edges", len(edges))
 
 	return PrintableJSON(string(data)) + "\n"
 }

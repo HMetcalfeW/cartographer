@@ -2,9 +2,9 @@ package dependency
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 
-	log "github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -63,11 +63,7 @@ func GenerateMermaid(g *Graph) string {
 	sb.WriteString("\n")
 	writeMermaidClasses(&sb, nodes, ids)
 
-	log.WithFields(log.Fields{
-		"func":  "GenerateMermaid",
-		"nodes": len(nodes),
-		"edges": len(g.Edges),
-	}).Debug("Generated Mermaid graph")
+	slog.Debug("Generated Mermaid graph", "nodes", len(nodes), "edges", len(g.Edges))
 
 	return sb.String()
 }

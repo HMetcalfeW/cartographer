@@ -15,7 +15,7 @@ This document defines the coding standards, testing expectations, and convention
 - Follow standard Go conventions: `gofmt`, `goimports`, short variable names in small scopes, clear naming in exported APIs.
 - Prefer early returns over deep nesting.
 - Keep functions focused — one responsibility per function. If a function exceeds ~50 lines, consider splitting it.
-- Use `log.WithField`/`log.WithFields` for structured logging. Always include a `"func"` field.
+- Log with `log/slog` and key-value attributes. Libraries under `pkg/` log nothing at info level: `slog.Warn` for input that is ignored, `slog.Debug` for detail.
 - Do not add comments that restate what the code does. Only comment on **why** something is done when the reason isn't obvious.
 - Do not add docstrings, type annotations, or comments to code you didn't change.
 
@@ -56,13 +56,13 @@ This document defines the coding standards, testing expectations, and convention
 - `pkg/parser/` — YAML parsing into Kubernetes unstructured objects.
 
 ### Adding New Dependency Handlers
-When adding support for a new Kubernetes resource type:
-1. A field that names a core-group object in the referring object's namespace is a row in the rule table in `pkg/dependency/rules.go`. Anything else is an `add...` method on the builder that names each target through `resolve` (never build a target `Ref` by hand) and records the edge with `link`.
-2. Dispatch it from `addReferences` in `rules.go`, and record `Reason.Optional` where the API marks the reference optional.
+When adding support for a new Kubernetes resource type (references of custom resources come from a `--refs` file and need no code):
+1. A field that names an object is a row in the rule tables in `pkg/dependency/rules.go`, usually `kindRules`; the flags on `rule` cover optional references, a namespace next to the name and a kind the reference chooses. What a row cannot express is an `add...` method on the builder that names each target through `resolve` (never build a target `Ref` by hand) and records the edge with `link`.
+2. Rows need no dispatch of their own. Dispatch an `add...` method from `addReferences` in `rules.go`. Where the API marks the reference optional, set `canBeOptional` on the row or `Reason.Optional` in the method.
 3. Add unit tests in `rules_test.go` or `handlers_test.go` with inline objects or YAML.
 4. Add integration tests in `dependency_test.go` with embedded YAML manifests.
 5. Add CLI integration tests in a `cmd/analyze_*_test.go` file covering all output formats.
-6. Update the "Supported Resource Types" table in `README.md`.
+6. Update the "Supported kinds" table in `README.md`.
 
 ### Label Selector Matching
 - Selectors match within a namespace, and an omitted namespace on either side matches any.

@@ -4,10 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"strings"
-
-	log "github.com/sirupsen/logrus"
 )
 
 // RenderImage generates DOT from the graph and pipes it through
@@ -29,11 +28,7 @@ func RenderImage(ctx context.Context, g *Graph, format string) ([]byte, error) {
 		)
 	}
 
-	logger := log.WithFields(log.Fields{
-		"func":    "RenderImage",
-		"format":  format,
-		"dotPath": dotPath,
-	})
+	logger := slog.With("format", format, "dotPath", dotPath)
 	logger.Debug("Invoking GraphViz")
 
 	dotContent := GenerateDOT(g)
@@ -49,6 +44,6 @@ func RenderImage(ctx context.Context, g *Graph, format string) ([]byte, error) {
 		return nil, fmt.Errorf("graphviz rendering failed: %w\nstderr: %s", err, stderr.String())
 	}
 
-	logger.WithField("bytes", stdout.Len()).Debug("GraphViz render complete")
+	logger.Debug("GraphViz render complete", "bytes", stdout.Len())
 	return stdout.Bytes(), nil
 }

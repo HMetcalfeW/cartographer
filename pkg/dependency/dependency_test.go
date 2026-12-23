@@ -3,18 +3,12 @@ package dependency_test
 import (
 	"testing"
 
-	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
-
-func init() {
-	// If you want minimal logging noise during tests:
-	log.SetLevel(log.ErrorLevel)
-}
 
 // TestBuildDependencies verifies Build end-to-end.
 func TestBuildDependencies(t *testing.T) {

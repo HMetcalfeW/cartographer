@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"strings"
 
-	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
 	"github.com/HMetcalfeW/cartographer/cmd/version"
@@ -37,18 +38,20 @@ type globalOptions struct {
 	config  string
 	quiet   bool
 	verbose bool
+	// logLevel is what quiet and verbose ask of the logger.
+	logLevel slog.LevelVar
 	// parsed is set once cobra has accepted the command line, so an error from
 	// before then is a usage error.
 	parsed bool
 }
 
 // Main runs cartographer with args, which leave out the program name, and
-// returns its exit code. It borrows the logrus standard logger while it runs,
-// so calls must not overlap.
+// returns its exit code. It borrows slog's default logger while it runs, so
+// calls must not overlap.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	defer borrowLogger(stderr)()
-
 	root, opts := newRootCmd()
+	defer borrowLogger(stderr, &opts.logLevel)()
+
 	root.SetIn(stdin)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
@@ -88,21 +91,43 @@ func errorText(err error) string {
 	return strings.Join(lines, "\n")
 }
 
-// borrowLogger points the standard logger at w, showing warnings and worse, and
-// returns a function that puts it back.
-func borrowLogger(w io.Writer) (restore func()) {
-	logger := log.StandardLogger()
-	out, formatter, level := logger.Out, logger.Formatter, logger.GetLevel()
+// borrowLogger makes slog's default logger write to w, showing warnings and
+// worse until level says otherwise, and returns a function that puts it back.
+func borrowLogger(w io.Writer, level *slog.LevelVar) (restore func()) {
+	// SetDefault also points the log package at the handler and clears its
+	// flags, and setting the old default again undoes neither.
+	logger, out, flags := slog.Default(), log.Writer(), log.Flags()
 
-	logger.SetOutput(w)
-	logger.SetFormatter(&log.TextFormatter{FullTimestamp: true})
-	logger.SetLevel(log.WarnLevel)
+	level.Set(slog.LevelWarn)
+	slog.SetDefault(slog.New(slog.NewTextHandler(printableLines{w}, &slog.HandlerOptions{
+		Level:       level,
+		ReplaceAttr: withoutTime,
+	})))
 
 	return func() {
-		logger.SetOutput(out)
-		logger.SetFormatter(formatter)
-		logger.SetLevel(level)
+		slog.SetDefault(logger)
+		log.SetOutput(out)
+		log.SetFlags(flags)
 	}
+}
+
+func withoutTime(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) == 0 && a.Key == slog.TimeKey {
+		return slog.Attr{}
+	}
+	return a
+}
+
+// printableLines escapes what slog's text handler leaves raw: it does not count
+// DEL as a reason to quote a string. The handler writes one record per call.
+type printableLines struct{ w io.Writer }
+
+func (p printableLines) Write(line []byte) (int, error) {
+	text := dependency.PrintableText(strings.TrimSuffix(string(line), "\n"))
+	if _, err := io.WriteString(p.w, text+"\n"); err != nil {
+		return 0, err
+	}
+	return len(line), nil
 }
 
 func newRootCmd() (*cobra.Command, *globalOptions) {
@@ -123,9 +148,9 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
 			case opts.quiet && opts.verbose:
 				return usagef("--quiet and --verbose cannot be used together")
 			case opts.quiet:
-				log.SetLevel(log.ErrorLevel)
+				opts.logLevel.Set(slog.LevelError)
 			case opts.verbose:
-				log.SetLevel(log.DebugLevel)
+				opts.logLevel.Set(slog.LevelDebug)
 			}
 			return nil
 		},

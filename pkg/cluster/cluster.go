@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -14,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	log "github.com/sirupsen/logrus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -418,7 +418,6 @@ func Fetch(ctx context.Context, client dynamic.Interface, opts Options) (Result,
 		return Result{}, err
 	}
 	result.Skipped = skipped
-	log.WithField("func", "Fetch").Infof("Fetched %d resources from cluster", len(result.Objects))
 	return result, nil
 }
 
@@ -492,17 +491,15 @@ type listFailure struct {
 }
 
 func (s *listSummary) record(rt resourceType, allNamespaces bool, err error) {
-	fields := log.Fields{"func": "listSummary.record", "gvr": rt.gvr.String()}
-
 	switch {
 	case apierrors.IsNotFound(err):
-		log.WithFields(fields).Debug("Resource type not served")
+		slog.Debug("Resource type not served", "gvr", rt.gvr.String())
 	case apierrors.IsForbidden(err) && rt.namespaceSubjects && !allNamespaces:
 		// Namespace-limited users cannot list at cluster scope; that is expected.
-		log.WithFields(fields).Infof(
+		slog.Debug(fmt.Sprintf(
 			"Cannot list %s at cluster scope; cluster-level grants to this namespace's ServiceAccounts are not shown",
 			rt.gvr.Resource,
-		)
+		), "gvr", rt.gvr.String())
 	default:
 		s.failed = append(s.failed, listFailure{rt: rt, err: err})
 	}
@@ -537,7 +534,7 @@ func (s *listSummary) finish() ([]Skipped, error) {
 		return nil, s.totalFailure()
 	}
 	if s.succeeded == 0 {
-		log.WithField("func", "Fetch").Warn("no supported resource types are served by this cluster")
+		slog.Warn("no supported resource types are served by this cluster")
 	}
 
 	var skipped []Skipped

@@ -4,10 +4,9 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
-
-	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -95,11 +94,9 @@ func Compare(before, after *Graph) Diff {
 		RemovedLinks: onlyIn(oldLinks, newLinks, compareLinks),
 	}
 
-	log.WithFields(log.Fields{
-		"func":      "Compare",
-		"resources": len(d.AddedNodes) + len(d.RemovedNodes),
-		"links":     len(d.AddedLinks) + len(d.RemovedLinks),
-	}).Debug("Compared graphs")
+	slog.Debug("Compared graphs",
+		"resources", len(d.AddedNodes)+len(d.RemovedNodes),
+		"links", len(d.AddedLinks)+len(d.RemovedLinks))
 
 	return d
 }

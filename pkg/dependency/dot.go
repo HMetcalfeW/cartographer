@@ -2,9 +2,9 @@ package dependency
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 
-	log "github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -55,11 +55,7 @@ func GenerateDOT(g *Graph) string {
 	writeDOTLegend(&sb, nodes, g.Edges)
 	sb.WriteString("}\n")
 
-	log.WithFields(log.Fields{
-		"func":  "GenerateDOT",
-		"nodes": len(nodes),
-		"edges": len(g.Edges),
-	}).Debug("Generated DOT graph")
+	slog.Debug("Generated DOT graph", "nodes", len(nodes), "edges", len(g.Edges))
 
 	return sb.String()
 }
