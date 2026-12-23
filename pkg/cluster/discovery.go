@@ -98,13 +98,17 @@ func namesKind(want, gk schema.GroupKind) bool {
 func discover(ctx context.Context, client rest.Interface) ([]discoveryGroup, error) {
 	var groups []discoveryGroup
 	for _, path := range discoveryPaths {
-		body, err := client.Get().AbsPath(path).SetHeader("Accept", discoveryAccept).Do(ctx).Raw()
+		answer := client.Get().AbsPath(path).SetHeader("Accept", discoveryAccept).Do(ctx)
+		body, err := answer.Raw()
 		if err != nil {
-			return nil, err
+			var code int
+			answer.StatusCode(&code)
+			// Raw leaves unread the Status that a failed answer may hold.
+			return nil, withoutAnswer(answer.Error(), code)
 		}
 		var list discoveryList
 		if err := json.Unmarshal(body, &list); err != nil {
-			return nil, err
+			return nil, withoutAnswer(err, 0)
 		}
 		if list.Kind != discoveryListKind {
 			return nil, errNoAggregatedDiscovery
