@@ -370,7 +370,8 @@ func TestDiffCommand_Refs(t *testing.T) {
 	}
 
 	t.Run("without --refs", func(t *testing.T) {
-		assert.NotContains(t, assertDiff(t, 0, "", before, after), "link shop/")
+		assert.Equal(t, "~ resource shop/Certificate.cert-manager.io/web\n1 resource changed\n",
+			assertDiff(t, exitFound, "", before, after))
 	})
 }
 
