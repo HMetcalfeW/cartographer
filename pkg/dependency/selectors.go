@@ -65,18 +65,14 @@ func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
 	})
 }
 
-// addSelectorEdges links a Service, NetworkPolicy or PodDisruptionBudget to the
-// pod sources it selects. A custom resource of the same kind has its own
-// selector semantics, so it gets no selector edges.
-func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
+// PodSelector returns the selector by which a Service, NetworkPolicy or
+// PodDisruptionBudget chooses pods, and the reason of the links it makes. Both
+// are empty for any other object: a custom resource of one of these kinds has
+// its own selector semantics.
+func PodSelector(obj *unstructured.Unstructured) (selector labels.Selector, reason string, err error) {
 	if !isBuiltIn(obj) {
-		return
+		return nil, "", nil
 	}
-	var (
-		selector labels.Selector
-		reason   string
-		err      error
-	)
 	switch obj.GetKind() {
 	case "Service":
 		selector, err = serviceSelector(obj)
@@ -88,11 +84,18 @@ func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
 	case "PodDisruptionBudget":
 		selector, err = pdbSelector(obj)
 		reason = "pdbSelector"
-	default:
-		return
 	}
+	return selector, reason, err
+}
+
+// addSelectorEdges links obj to the pod sources it selects.
+func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
+	selector, reason, err := PodSelector(obj)
 	if err != nil {
 		slog.Warn("Ignoring invalid selector", "id", src.ref.ID(), "error", err)
+		return
+	}
+	if reason == "" {
 		return
 	}
 	b.linkSelected(src, selector, reason)

@@ -25,7 +25,7 @@ type checkOptions struct {
 	input                 inputOptions
 	assumeExists          []string
 	baseline, format, out string
-	images                bool
+	images, selectors     bool
 }
 
 func newCheckCmd(global *globalOptions) *cobra.Command {
@@ -56,6 +56,12 @@ name can change. An image that a controller gave to what it made, as a CronJob
 does to its Jobs, is reported for the controller only. --exclude and --baseline
 apply to these too.
 
+With --selectors, it also reports a Service, PodDisruptionBudget or
+NetworkPolicy whose selector matches no pods in the input. It is off by default
+because operators often start the pods later. A selector is skipped as external
+when the input has no pods or pod templates in the namespace of its object.
+--exclude and --baseline apply to these too, and the annotation does not.
+
 The exit code is 0 when nothing is found, 1 when something is, and 2 on an
 error.`,
 		Example: `  cartographer check ./manifests
@@ -64,6 +70,9 @@ error.`,
 
   # Also report images such as "nginx" or "nginx:latest".
   cartographer check ./manifests --images
+
+  # Also report a selector with a typo in a label.
+  cartographer check ./manifests --selectors
 
   # Accept what is missing today, then fail only on what is new.
   cartographer check ./manifests -o json --out baseline.json
@@ -80,6 +89,7 @@ error.`,
 	flags.StringArrayVar(&opts.assumeExists, "assume-exists", nil,
 		"[namespace/]Kind/name globs of objects to treat as present, such as 'Secret/*'; repeatable")
 	flags.BoolVar(&opts.images, "images", false, "Also report images that have no digest and either no tag or the tag latest")
+	flags.BoolVar(&opts.selectors, "selectors", false, "Also report selectors that match no pods")
 	flags.StringVar(&opts.baseline, "baseline", "", "Earlier JSON report whose findings are not reported again")
 	flags.StringVarP(&opts.format, "output", "o", formatText, "Report format: text or json")
 	flags.StringVar(&opts.out, "out", "", "File to write the report to instead of stdout")
@@ -113,6 +123,7 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 		AssumeExists: assume,
 		Baseline:     baseline,
 		Images:       opts.images,
+		Selectors:    opts.selectors,
 	})
 	if !global.quiet {
 		printNotices(cmd.ErrOrStderr(), report.Warnings)
