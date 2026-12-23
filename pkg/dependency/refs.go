@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -186,7 +187,13 @@ type pathRules struct {
 func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) {
 	for _, group := range b.rulesByPath(obj.GroupVersionKind().GroupKind()) {
 		walkNames(obj.Object, group.path, func(holder map[string]any, name string) {
+			// Only a mapping has a "name", so without one the string is at the
+			// walked path itself, where a rule written as "X/name" reads nothing.
+			_, inMapping := holder["name"]
 			for _, r := range group.rules {
+				if !inMapping && len(r.path) > len(group.path) {
+					continue
+				}
 				if ref, ok := r.reference(src, holder, name); ok {
 					b.linkReference(src, r, holder, ref)
 					return
@@ -236,12 +243,17 @@ func agreedKind(ref map[string]any, target schema.GroupKind) (gk schema.GroupKin
 	if kind := ref["kind"]; kind != nil && kind != "" && kind != target.Kind {
 		return target, false, false
 	}
+	// cert-manager and others fill in an empty "group", so next to a target in a
+	// named group it counts as not written.
+	if target.Group != "" && ref["group"] == "" {
+		ref = maps.Clone(ref)
+		delete(ref, "group")
+	}
 	group, written, ok := writtenGroup(ref)
 	switch {
 	case !ok:
 		return target, false, false
-	// cert-manager and others fill in an empty "group", so it says nothing.
-	case !written || target.Group != "" && ref["group"] == "":
+	case !written:
 		return target, target.Group == "", true
 	case target.Group == "":
 		target.Group = group

@@ -186,6 +186,28 @@ func TestCheckCommand_CustomWorkloads(t *testing.T) {
 	})
 }
 
+// A field that only the file knows needs its target, also when the pod template
+// names it as optional.
+func TestCheckCommand_CustomWorkloads_RequiredByTheFile(t *testing.T) {
+	const manifest = `
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: {name: web, namespace: shop}
+spec:
+  secretName: creds
+  template:
+    spec:
+      containers: [{name: c, envFrom: [{secretRef: {name: creds, optional: true}}]}]
+`
+	refs := writeRefs(t, "nameReference: [{kind: Secret, fieldSpecs: [{kind: Rollout, path: spec/secretName}]}]")
+
+	code, stdout, stderr := run(t, manifest, "check", "--refs", refs)
+
+	assert.Equal(t, exitFound, code, stderr)
+	assert.Equal(t, "ERROR shop/Rollout.argoproj.io/web -> shop/Secret/creds (secretName): not in input\n"+
+		"1 broken reference; 1 skipped (1 optional)\n", stdout)
+}
+
 func TestAnalyzeCommand_NotPodTemplates(t *testing.T) {
 	code, stdout, stderr := run(t, notPods, "analyze", "-o", "json")
 

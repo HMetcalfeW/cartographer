@@ -232,8 +232,13 @@ nameReference:
     fieldSpecs:
       - {kind: Widget, path: spec/secretName}
       - {kind: Rollout, path: spec/secretName}
+      - {kind: Deployment, path: spec/secretName}
       - {kind: Rollout, path: spec/template/spec/containers/envFrom/secretRef/name}
 `
+	deployment := func(spec, env string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d, namespace: shop}\n" +
+			"spec: {" + spec + "template: {spec: {containers: [{name: c, envFrom: [" + env + "]}]}}}\n"
+	}
 	rollout := func(name, spec, env string) string {
 		return "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata: {name: " + name + ", namespace: shop}\n" +
 			"spec: {" + spec + "template: {spec: {containers: [{name: c, envFrom: [" + env + "]}]}}}\n"
@@ -245,9 +250,27 @@ nameReference:
 		want     []string
 	}{
 		{
-			name:     "an optional link stays optional",
+			name:     "a required field of the file beside an optional built-in one",
 			manifest: rollout("a", "secretName: s, ", "{secretRef: {name: s, optional: true}}"),
+			want:     []string{from("a") + "-envFrom?-> shop/Secret/s", from("a") + "-secretName-> shop/Secret/s"},
+		},
+		{
+			name:     "the same in a Deployment",
+			manifest: deployment("secretName: s, ", "{secretRef: {name: s, optional: true}}"),
+			want: []string{
+				"shop/Deployment/d -envFrom?-> shop/Secret/s",
+				"shop/Deployment/d -secretName-> shop/Secret/s",
+			},
+		},
+		{
+			name:     "optional for both stays optional and single",
+			manifest: rollout("a", "", "{secretRef: {name: s, optional: true}}"),
 			want:     []string{from("a") + "-envFrom?-> shop/Secret/s"},
+		},
+		{
+			name:     "one required built-in link among optional ones",
+			manifest: rollout("a", "secretName: s, ", "{secretRef: {name: s, optional: true}}, {secretRef: {name: s}}"),
+			want:     []string{from("a") + "-envFrom-> shop/Secret/s"},
 		},
 		{
 			name:     "another target of the same field",
@@ -326,26 +349,50 @@ func TestRefs_PathWithAndWithoutName(t *testing.T) {
 			entry("kind: ClusterIssuer, group: cert-manager.io", cluster),
 		}
 	}
-	orders := map[string][]string{
-		"X/name first": rules(issuerPath, shortPath),
-		"X first":      rules(shortPath, issuerPath),
+	// A mapping is read by the first rule that agrees, and a string at X only by
+	// a rule written as X.
+	orders := map[string]struct {
+		configs []string
+		string  string
+	}{
+		"X/name first": {configs: rules(issuerPath, shortPath), string: "ClusterIssuer"},
+		"X first":      {configs: rules(shortPath, issuerPath), string: "Issuer"},
 		// The "[]" of a list is no part of the path.
-		"X with a list mark": rules(issuerPath, "kind: Certificate, path: 'spec/issuerRef[]'"),
+		"X with a list mark": {configs: rules(issuerPath, "kind: Certificate, path: 'spec/issuerRef[]'"), string: "ClusterIssuer"},
 	}
-	for name, configs := range orders {
+	for name, order := range orders {
 		t.Run(name, func(t *testing.T) {
-			for _, ref := range []string{"{name: a}", "a"} {
-				assert.Equal(t, []string{from + "Issuer.cert-manager.io/a"},
-					refsEdges(t, certificate(ref), configs...), ref)
-			}
+			assert.Equal(t, []string{from + "Issuer.cert-manager.io/a"},
+				refsEdges(t, certificate("{name: a}"), order.configs...))
+			assert.Equal(t, []string{from + order.string + ".cert-manager.io/a"},
+				refsEdges(t, certificate("a"), order.configs...))
 			assert.Equal(t, []string{from + "ClusterIssuer.cert-manager.io/a"},
-				refsEdges(t, certificate("{name: a, kind: ClusterIssuer}"), configs...))
+				refsEdges(t, certificate("{name: a, kind: ClusterIssuer}"), order.configs...))
 		})
 	}
+
+	t.Run("strings in a list", func(t *testing.T) {
+		assert.Equal(t, []string{
+			from + "ClusterIssuer.cert-manager.io/a",
+			from + "Issuer.cert-manager.io/b",
+		}, refsEdges(t, certificate("[a, {name: b}]"), rules(issuerPath, shortPath)...))
+	})
 
 	t.Run("X/name alone does not read a string", func(t *testing.T) {
 		assert.Empty(t, refsEdges(t, certificate("a"), entry("kind: Issuer", issuerPath)))
 	})
+}
+
+// An escaped slash is part of a key, so these are two paths.
+func TestRefs_EscapedSlashIsNotASeparator(t *testing.T) {
+	got := refsEdges(t, widget("{a/b: x, a: {b: z}}"),
+		entry("kind: Secret", `kind: Widget, path: 'spec/a\/b'`),
+		entry("kind: ConfigMap", "kind: Widget, path: spec/a/b"))
+
+	assert.ElementsMatch(t, []string{
+		"shop/Widget.example.com/w -a/b-> shop/Secret/x",
+		"shop/Widget.example.com/w -b-> shop/ConfigMap/z",
+	}, got)
 }
 
 func TestRefs_EscapedPaths(t *testing.T) {

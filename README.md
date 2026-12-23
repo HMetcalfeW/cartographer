@@ -237,7 +237,7 @@ cartographer diff examples/shop.yaml examples/shop-next.yaml
 
 ### version and completion
 
-`cartographer version` prints the version, commit and build date. A binary from `go install` prints `dev` and `unknown`.
+`cartographer version` prints the version, commit and build date. A binary from `go install` prints its version, and `unknown` for the commit and date.
 
 `cartographer completion` writes a completion script for bash, zsh, fish or PowerShell. To load it in the current bash session:
 
@@ -383,7 +383,7 @@ Certificate.cert-manager.io/web
 - `secretName` is not a reference here: cert-manager creates that Secret. When an Ingress uses it, tell `check` with `--assume-exists` or the annotation.
 - A custom cluster-scoped kind, such as `ClusterIssuer`, gets a namespace unless its CustomResourceDefinition is in the input. Then `check` can report it as missing.
 - A `--refs` file adds references only. It does not change what selectors match.
-- A rule adds nothing when a built-in reference of the same object already names the same target.
+- A rule adds nothing when a built-in reference of the same object already names the same target. There is one exception. When the built-in reference is optional and the field of the rule is not, the rule adds its reason, so `check` reports a missing target.
 - The file that [Argo Rollouts publishes](https://raw.githubusercontent.com/argoproj/argo-rollouts/master/docs/features/kustomize/rollout-transform-kustomize-v5.yaml) works unchanged.
 
 ### Supported kinds

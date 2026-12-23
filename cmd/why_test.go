@@ -400,6 +400,13 @@ func TestWhyCommand_Excluded(t *testing.T) {
 		})
 	}
 
+	t.Run("a Pod that belongs to nothing is shown by default", func(t *testing.T) {
+		const lonePod = "apiVersion: v1\nkind: Pod\nmetadata: {name: web-1}\n" +
+			"spec:\n  containers: [{name: c, image: i, envFrom: [{secretRef: {name: gone}}]}]\n"
+
+		assert.Equal(t, []string{"Secret/gone", "Pod/web-1"}, treeNames(assertWhy(t, lonePod, "Secret/gone")))
+	})
+
 	t.Run("excluding nothing shows it", func(t *testing.T) {
 		assert.Contains(t, assertWhy(t, ownedPod, "Secret/gone", "--exclude", ""), "Pod/web-1")
 	})
@@ -586,6 +593,7 @@ func TestWhyCommand_Help(t *testing.T) {
 	assert.Contains(t, out, "--file")
 	assert.Contains(t, out, "Examples:")
 	assert.Contains(t, out, "The exit code is 0 on an answer, 1 when no path leads from SOURCE to TARGET,\nand 2 on an error")
+	assert.Contains(t, out, "Excluded resources, by default Pods and ReplicaSets that belong to another\nobject, are not shown.\n")
 }
 
 func TestWhyCommand_ControlCharacters(t *testing.T) {

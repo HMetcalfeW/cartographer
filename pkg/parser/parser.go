@@ -116,7 +116,7 @@ func shape(value any) string {
 	return "a single value"
 }
 
-// checkObject reports what u lacks to be a Kubernetes object or a List.
+// checkObject reports what keeps u from being a Kubernetes object or a List.
 func checkObject(u *unstructured.Unstructured) error {
 	if u.GetKind() == "" {
 		return errors.New("missing kind")
@@ -124,10 +124,30 @@ func checkObject(u *unstructured.Unstructured) error {
 	if u.GetAPIVersion() == "" {
 		return fmt.Errorf("%s is missing apiVersion", shownKind(u, "the object"))
 	}
-	if !isList(u) && u.GetName() == "" && u.GetGenerateName() == "" {
+	if isList(u) {
+		return nil
+	}
+	if field := nonStringField(u, "namespace", "name", "generateName"); field != "" {
+		return fmt.Errorf("%s has a metadata.%s that is not a string; quote it", shownKind(u, "the object"), field)
+	}
+	if u.GetName() == "" && u.GetGenerateName() == "" {
 		return fmt.Errorf("%s is missing metadata.name", shownKind(u, "the object"))
 	}
 	return nil
+}
+
+// nonStringField returns the first of fields that the metadata of u sets to
+// something other than a string, which the API server refuses. The getters of u
+// read such a value as "": an unquoted `namespace: y` is a boolean, and would
+// put the object in the default namespace.
+func nonStringField(u *unstructured.Unstructured, fields ...string) string {
+	metadata, _ := u.Object["metadata"].(map[string]any)
+	for _, field := range fields {
+		if _, ok := metadata[field].(string); !ok && metadata[field] != nil {
+			return field
+		}
+	}
+	return ""
 }
 
 func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstructured, where string) ([]*unstructured.Unstructured, error) {
@@ -176,5 +196,6 @@ func fillFromList(item map[string]any, list *unstructured.Unstructured) {
 // plain List is always one.
 func isList(u *unstructured.Unstructured) bool {
 	kind := u.GetKind()
-	return kind == listKind || strings.HasSuffix(kind, listKind) && u.GetName() == "" && u.GetGenerateName() == ""
+	return kind == listKind || strings.HasSuffix(kind, listKind) && u.GetName() == "" && u.GetGenerateName() == "" &&
+		nonStringField(u, "name", "generateName") == ""
 }

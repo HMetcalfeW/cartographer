@@ -276,13 +276,15 @@ func (b *builder) applyRules(src source, root any, rules []rule) {
 // linkReference records that src depends on ref, which r found in holder.
 func (b *builder) linkReference(src source, r rule, holder map[string]any, ref reference) {
 	to := b.resolve(ref)
-	// A file that repeats a built-in rule would list a missing object twice, and
-	// as required where the built-in rule knows that it is optional.
-	if r.fromFile && b.builtIn[idPair{src.ref.ID(), to.ID()}] {
+	optional, _ := holder["optional"].(bool)
+	optional = optional && r.canBeOptional
+	// A file that repeats a built-in rule would list a missing object twice. It
+	// adds only that a target is needed where the built-in rules say optional.
+	required, linked := b.builtIn[idPair{src.ref.ID(), to.ID()}]
+	if r.fromFile && linked && (required || optional) {
 		return
 	}
-	optional, _ := holder["optional"].(bool)
-	b.link(src.ref, to, Reason{Name: r.reason, Optional: r.canBeOptional && optional})
+	b.link(src.ref, to, Reason{Name: r.reason, Optional: optional})
 }
 
 // reference returns what the name in holder means under r, and false if it

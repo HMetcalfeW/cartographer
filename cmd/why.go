@@ -35,6 +35,9 @@ on it, what depends on that, and so on. "why TARGET SOURCE" shows the shortest
 chain of links that leads from SOURCE to TARGET. There each argument must mean
 one resource: the one that it names in full, or else the only one it matches.
 
+Excluded resources, by default Pods and ReplicaSets that belong to another
+object, are not shown.
+
 The manifests are read from stdin, from the file or directory that --file
 names, or from a cluster with --cluster.
 
