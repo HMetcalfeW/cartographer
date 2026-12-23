@@ -276,11 +276,17 @@ cartographer diff examples/shop.yaml examples/shop-next.yaml
 
 `diff` shows objects and references that were added or removed. It also shows objects whose content changed, and what needs them. An object has changed when its annotations differ, or anything outside `metadata` and `status`, so a new label alone does not count. It does not show which field changed. A ConfigMap or Secret that Kustomize renamed by its hash, because its content changed, is one change: `~ resource NEW-ID (was OLD-NAME)`. It stays two when the new input still refers to the old name, or when it is not clear which name replaced which.
 
-It always lists the references that the change breaks (`! broken reference`) and fixes (`* fixed reference`). Broken means that `check` reports it for the new input, and for the old one neither reports it nor skips it as `external`. Fixed means that `check` reports it for the old input, and for the new one neither reports nor skips it. `check` runs without `--images`, `--selectors` or a baseline, and the annotation counts. In Markdown the broken ones come first, in a table of at most 20 rows, and the fixed ones are only counted.
+It always lists the references that the change breaks and fixes, by the rules of `check` without `--images`, `--selectors` or a baseline. The annotation counts.
+
+- `! broken reference`: `check` reports it for the new input, and for the old one neither reports it nor skips it as `external`. A reference to something that the change removes is listed too when nothing else is left in that namespace, or of that cluster-scoped kind, although `check` skips it then.
+- `* fixed reference`: `check` reports it for the old input, and for the new one neither reports nor skips it.
+- When that is not certain, neither is listed. A missing key is not fixed, for example, when the whole Secret is gone. One exception can be listed as fixed although it is not: the new input puts a custom workload without declared ports under a Service whose named `targetPort` was missing.
+
+In Markdown the broken ones come first, in a table of at most 20 rows, and the fixed ones are only counted.
 
 Compare rendered manifests on both sides: objects read from a cluster have fields that the server added. To compare a release with a chart, use `helm get manifest` on one side and `helm template --no-hooks`, with the values of the release, on the other. A Secret that a chart generates on every render is changed on every render; leave it out with `--exclude`.
 
-Each input is a file or a folder, and one of them may be `-`. `-o markdown` writes a pull request comment. The exit code is 0 when nothing changed, 1 when something did, and 2 on an error.
+Each input is a file or a folder, and one of them may be `-`. `-o markdown` writes a pull request comment. The exit code is 0 when there is nothing to list, 1 when there is, and 2 on an error.
 
 ### version and completion
 
@@ -498,7 +504,7 @@ nameReference:
 - The `ingress` and `egress` rules of a NetworkPolicy are not read.
 - `check` leaves a numeric `targetPort` alone: a container may listen on a port that it does not declare. It leaves a named one alone for a headless Service, when a selected custom workload declares no ports, and when only Pods, Jobs and CronJobs that declare none are selected.
 - ingress-nginx also accepts the `targetPort` in an Ingress backend. `check` goes by the Kubernetes API, which means the `port`.
-- A monitor that selects nothing is not reported: it often selects what a cluster or an operator provides. Its `targetPort` and `portNumber` are not checked. A PodMonitor port that only an injected sidecar has is reported; the annotation silences it.
+- A monitor that selects nothing is not reported: it often selects what a cluster or an operator provides. Its `targetPort` and `portNumber` are not checked. A PodMonitor port that only an injected sidecar has is reported; the annotation silences it. When several objects that a monitor selects lack a port, the finding names the first that is not excluded, so rewrite the baseline when the exclusions change.
 - Of the custom kinds, only the references in [Supported kinds](#supported-kinds) are built in. A Flux `valuesFrom` or `decryption`, or a Secret that a SecretStore names, is not.
 - `why` and `--focus` do not lead from an Ingress to the Certificate that makes its Secret, because the link runs from the maker to the Secret.
 - Objects and keys that a controller or a hook adds later are not in the input, except the Secrets with a `creates` link. A SealedSecret, for example, makes none.
