@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 const (
@@ -311,6 +312,8 @@ func TestRun_SelectorRuntimeLabels(t *testing.T) {
 	}
 	written := []string{
 		"app.kubernetes.io/name",
+		"apps.kubernetes.io/name",
+		"apps.kubernetes.io/pod-name",
 		"mykubernetes.io/x",
 		"kubernetes.io.example.com/x",
 		"myk8s.io/x",
@@ -425,5 +428,52 @@ spec:
 
 		assertFindings(t, report, typoFinding)
 		assertSkips(t, report)
+	})
+}
+
+// An omitted namespace on either side lets the graph compare a selector with
+// pods of any namespace, and so do unreadable labels.
+func TestRun_SelectorUnreadableLabelsWithoutNamespace(t *testing.T) {
+	const bad = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: monitoring}
+spec: {template: {metadata: {labels: {version: 1.2}}, spec: {containers: [{name: c}]}}}
+`
+	unwritten := func(manifest string) string {
+		return strings.NewReplacer(", namespace: shop", "", ", namespace: monitoring", "").Replace(manifest)
+	}
+	readable := strings.Replace(unwritten(bad), "1.2", `"1.2"`, 1)
+	defaulted := emptySelector("default/Service/api", "app=api-v2")
+
+	tests := []struct {
+		name  string
+		graph *dependency.Graph
+		want  []check.Finding
+	}{
+		{"the source writes none", build(t, apiPod, unwritten(bad), typoService), nil},
+		{"the source gets the namespace of -n", buildIn(t, "monitoring", apiPod, unwritten(bad), typoService), nil},
+		{"the selecting object writes none", build(t, unwritten(apiPod), bad, unwritten(typoService)), nil},
+		{"readable labels and no namespace", build(t, apiPod, readable, typoService), []check.Finding{typoFinding}},
+		{"nothing unreadable", build(t, unwritten(apiPod), unwritten(typoService)), []check.Finding{defaulted}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(tt.graph, selectors)
+
+			assertFindings(t, report, tt.want...)
+			assertSkips(t, report)
+		})
+	}
+
+	t.Run("a silenced finding uses its baseline entry", func(t *testing.T) {
+		gone := emptySelector("shop/Service/api", "app=gone")
+		graph := build(t, apiPod, unwritten(bad), typoService)
+
+		report := check.Run(graph, check.Options{Selectors: true, Baseline: []check.Finding{typoFinding, gone}})
+
+		assertFindings(t, report)
+		assertSkips(t, report)
+		assert.Equal(t, 1, report.Stale)
 	})
 }

@@ -112,6 +112,8 @@ type servicePorts struct {
 type podPorts struct {
 	names    []string
 	declares bool
+	// owned is set when another source of the same Service is its owner.
+	owned bool
 }
 
 // missingPorts returns the ports that are named and not there.
@@ -330,7 +332,7 @@ func entries(v any) (found []map[string]any, ok bool) {
 // missingTargetPorts returns the named targetPorts of a Service that no pod it
 // selects has.
 func missingTargetPorts(g *dependency.Graph) []partCandidate {
-	selected := selectedSources(g)
+	selected, owners := selectedSources(g), ownersOf(g)
 	var found []partCandidate
 	for _, n := range g.Nodes {
 		if n.GroupKind != serviceKind {
@@ -347,7 +349,7 @@ func missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if slices.ContainsFunc(sources, func(r dependency.Ref) bool { return r.Namespace != n.Namespace }) {
 			continue
 		}
-		pods, ok := readSources(g, sources)
+		pods, ok := readSources(g, sources, owners)
 		if !ok {
 			continue
 		}
@@ -373,11 +375,27 @@ func selectedSources(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
 	return selected
 }
 
+// ownersOf returns the owners that the graph links to each object.
+func ownersOf(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
+	owners := make(map[dependency.Ref][]dependency.Ref)
+	for _, e := range g.Edges {
+		if slices.ContainsFunc(e.Reasons, func(r dependency.Reason) bool { return r.Name == reasonOwner }) {
+			owners[e.To] = append(owners[e.To], e.From)
+		}
+	}
+	return owners
+}
+
 // readSources reads the ports of each source. ok is false when one cannot be
 // read, because it may be the one that has the name.
-func readSources(g *dependency.Graph, sources []dependency.Ref) ([]podPorts, bool) {
+func readSources(
+	g *dependency.Graph, sources []dependency.Ref, owners map[dependency.Ref][]dependency.Ref,
+) ([]podPorts, bool) {
 	pods := make([]podPorts, len(sources))
 	for i, ref := range sources {
+		pods[i].owned = slices.ContainsFunc(owners[ref], func(o dependency.Ref) bool {
+			return slices.Contains(sources, o)
+		})
 		for _, obj := range g.Objects(ref) {
 			if !pods[i].add(obj) {
 				return nil, false
@@ -416,7 +434,8 @@ func (p *podPorts) add(obj *unstructured.Unstructured) bool {
 }
 
 // sourcesWithout returns the sources to report when none of them has the port
-// name: those of the highest blameRank above zero.
+// name: those of the highest blameRank above zero. One that another source owns
+// is not among them, because its ports are changed at its owner.
 func sourcesWithout(sources []dependency.Ref, pods []podPorts, name string) []dependency.Ref {
 	var blamed []dependency.Ref
 	highest := 1
@@ -425,6 +444,9 @@ func sourcesWithout(sources []dependency.Ref, pods []podPorts, name string) []de
 		custom := !slices.Contains(workloadGroups, sources[i].Group)
 		if slices.Contains(p.names, name) || custom && !p.declares {
 			return nil
+		}
+		if p.owned {
+			continue
 		}
 		rank := blameRank(sources[i].GroupKind, p.declares)
 		if rank < highest {
