@@ -87,8 +87,9 @@ changelog:
   format: "{{ .Message }}"
   filters:
     # Only the merge commits, which have the title and number of the pull request.
+    # A feature needs a scope: #33, which has none, was merged after its release.
     include:
-      - '^(feat|fix)(\([^)]+\))?: .* \(#\d+\)$'
+      - '^(feat\([^)]+\)|fix(\([^)]+\))?): .* \(#\d+\)$'
       - '^[a-z]+(\([^)]+\))?!: .* \(#\d+\)$'
   groups:
     - title: Breaking changes
