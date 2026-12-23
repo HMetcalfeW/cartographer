@@ -168,6 +168,11 @@ func TestPrintableJSON(t *testing.T) {
 		{name: "C0 control", text: "\x1b", written: `\u001b`},
 		{name: "printable non-ASCII", text: printableRunes, written: printableRunes},
 		{name: "replacement character", text: "\ufffd", written: "\ufffd"},
+		{name: "old runner command", text: "##[error]x", written: `##\u005berror]x`},
+		{name: "more hashes", text: "###[[##[", written: `###\u005b[##\u005b`},
+		{name: "one hash", text: "#[x] ## [y]", written: "#[x] ## [y]"},
+		// A line of JSON cannot start with "::", so the colons stay.
+		{name: "runner command", text: "::error::x", written: "::error::x"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
