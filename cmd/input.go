@@ -44,6 +44,9 @@ type inputOptions struct {
 	refs    []string
 	// kinds are those that the rules of refs name, which a cluster read looks up.
 	kinds []schema.GroupKind
+	// asFound reads a file as a folder reads one that it finds, so that a shell
+	// glob such as k8s/*.yaml works.
+	asFound bool
 }
 
 func (o *inputOptions) addFlags(cmd *cobra.Command) {
@@ -73,11 +76,15 @@ func (o *inputOptions) addObjectFlags(cmd *cobra.Command, namespaceUsage string)
 			"custom resources; repeatable")
 }
 
-// validate rejects flags that do not go with each other or with path.
-func (o *inputOptions) validate(path string) error {
+// validate rejects flags that do not go with each other or with paths.
+func (o *inputOptions) validate(paths ...string) error {
+	named := slices.ContainsFunc(paths, func(path string) bool { return path != "" })
+	stdin := slices.Index(paths, stdinPath)
 	switch {
-	case o.cluster && path != "":
+	case o.cluster && named:
 		return usagef("--cluster and PATH are mutually exclusive")
+	case stdin >= 0 && slices.Contains(paths[stdin+1:], stdinPath):
+		return usagef("only one PATH can be stdin")
 	case o.allNamespaces && !o.cluster:
 		return usagef("--all-namespaces can only be used with --cluster")
 	case o.context != "" && !o.cluster:
@@ -116,7 +123,7 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	case path == "" || path == stdinPath:
 		err = in.readStdin(stdin)
 	default:
-		err = in.readPath(path)
+		err = in.readPath(path, o.asFound)
 	}
 	return in, err
 }
@@ -148,6 +155,38 @@ func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...
 		inputs[i] = in
 	}
 	return inputs, nil
+}
+
+// readAll is read for paths whose objects are one input. Without any, that is
+// stdin or the cluster.
+func (o *inputOptions) readAll(cmd *cobra.Command, global *globalOptions, paths []string) (*input, error) {
+	if len(paths) == 0 {
+		paths = []string{""}
+	}
+	o.asFound = len(paths) > 1
+	inputs, err := o.read(cmd, global, paths...)
+	if err != nil {
+		return nil, err
+	}
+	return merge(inputs)
+}
+
+// merge makes one input of several, in their order. The same options gave each
+// its namespace, exclusions and rules.
+func merge(inputs []*input) (*input, error) {
+	in := inputs[0]
+	if len(inputs) == 1 {
+		return in, nil
+	}
+	for _, next := range inputs[1:] {
+		in.objs = append(in.objs, next.objs...)
+		in.notices = append(in.notices, next.notices...)
+	}
+	if len(in.objs) == 0 {
+		return nil, errors.New("no Kubernetes objects in any PATH")
+	}
+	in.title = fmt.Sprintf("%s and %d more", in.title, len(inputs)-1)
+	return in, nil
 }
 
 // loadRules reads the files of --refs. Their rules apply in the order given.
@@ -293,7 +332,8 @@ func skipNotice(what string, s cluster.Skipped) string {
 // input is what was read, and how to draw it.
 type input struct {
 	objs []*unstructured.Unstructured // not filtered
-	// title is the file or directory base name, "stdin", or the context name.
+	// title is the file or directory base name, "stdin", or the context name,
+	// and counts the other paths when there are several.
 	title   string
 	notices []string
 	listed  []schema.GroupKind // nil for files: every kind counts as read
@@ -387,7 +427,7 @@ func (in *input) readStdin(stdin io.Reader) error {
 }
 
 // readPath reads a file or a directory.
-func (in *input) readPath(path string) error {
+func (in *input) readPath(path string, asFound bool) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("failed to read input file: %w", err)
@@ -395,6 +435,9 @@ func (in *input) readPath(path string) error {
 	in.title = baseName(path)
 	if info.IsDir() {
 		return in.readDir(path)
+	}
+	if asFound {
+		return in.readAsFound(path)
 	}
 
 	data, err := os.ReadFile(path)
@@ -406,11 +449,29 @@ func (in *input) readPath(path string) error {
 
 func (in *input) readDir(dir string) error {
 	objs, skipped, err := parser.ParseDir(dir)
+	in.noteSkipped(skipped)
+	in.objs = objs
+	return err
+}
+
+// readAsFound reads one of several files, which may hold no object.
+func (in *input) readAsFound(path string) error {
+	objs, skipped, err := parser.ParseFile(path)
+	if err != nil {
+		return err
+	}
+	in.noteSkipped(skipped)
+	if len(objs) == 0 && len(skipped) == 0 {
+		in.notices = append(in.notices, path+": no Kubernetes objects")
+	}
+	in.objs = objs
+	return nil
+}
+
+func (in *input) noteSkipped(skipped []parser.Skipped) {
 	for _, s := range skipped {
 		in.notices = append(in.notices, s.Path+": "+s.Reason)
 	}
-	in.objs = objs
-	return err
 }
 
 func (in *input) parse(data []byte, source string) error {
@@ -448,13 +509,10 @@ func isTerminal(r io.Reader) bool {
 	return err != nil || !os.SameFile(info, null)
 }
 
-// pathArgs accepts the one optional PATH of a command that reads manifests.
-func pathArgs(cmd *cobra.Command, args []string) error {
-	if err := cobra.MaximumNArgs(1)(cmd, args); err != nil {
-		return err
-	}
+// pathArgs accepts the PATHs of a command that reads manifests.
+func pathArgs(_ *cobra.Command, args []string) error {
 	// An unset shell variable must not turn into reading stdin.
-	if len(args) == 1 && args[0] == "" {
+	if slices.Contains(args, "") {
 		return errors.New("PATH is empty")
 	}
 	return nil
