@@ -56,7 +56,7 @@ This document defines the coding standards, testing expectations, and convention
 - `pkg/parser/` — YAML parsing into Kubernetes unstructured objects.
 
 ### Adding New Dependency Handlers
-When adding support for a new Kubernetes resource type (references of custom resources come from a `--refs` file and need no code):
+When adding support for a new Kubernetes resource type (references of custom resources come from a `--refs` file and need no code; a reference of a popular custom kind is a row in `pkg/dependency/known.yaml`):
 1. A field that names an object is a row in the rule tables in `pkg/dependency/rules.go`, usually `kindRules`; the flags on `rule` cover optional references, a namespace next to the name and a kind the reference chooses. What a row cannot express is an `add...` method on the builder that names each target through `resolve` (never build a target `Ref` by hand) and records the edge with `link`.
 2. Rows need no dispatch of their own. Dispatch an `add...` method from `addReferences` in `rules.go`. Where the API marks the reference optional, set `canBeOptional` on the row or `Reason.Optional` in the method.
 3. Add unit tests in `rules_test.go` or `handlers_test.go` with inline objects or YAML.
