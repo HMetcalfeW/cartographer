@@ -296,6 +296,73 @@ func TestInputOptions_Read(t *testing.T) {
 	})
 }
 
+// The inputs of several paths are one, in the order of the arguments.
+func TestInputOptions_ReadAll(t *testing.T) {
+	object := func(name string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + "}\n"
+	}
+	dir := writeDir(t, map[string]string{
+		"b.yaml": object("b"), "a.yaml": object("a"), "values.yaml": valuesYAML, "empty.yaml": "# none\n",
+	})
+	file := func(name string) string { return filepath.Join(dir, name) }
+
+	// read runs the helper for paths, with stdin as given.
+	read := func(t *testing.T, stdin string, paths ...string) (*input, string, error) {
+		t.Helper()
+		isolate(t)
+		var stderr strings.Builder
+		cmd := &cobra.Command{}
+		cmd.SetContext(t.Context())
+		cmd.SetIn(strings.NewReader(stdin))
+		cmd.SetErr(&stderr)
+		in, err := (&inputOptions{}).readAll(cmd, &globalOptions{}, paths)
+		return in, stderr.String(), err
+	}
+	names := func(in *input) []string {
+		var names []string
+		for _, obj := range in.objs {
+			names = append(names, obj.GetName())
+		}
+		return names
+	}
+
+	t.Run("objects, notices and title", func(t *testing.T) {
+		in, stderr, err := read(t, object("in"), file("b.yaml"), file("values.yaml"), "-", file("empty.yaml"), file("a.yaml"))
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"b", "in", "a"}, names(in))
+		assert.Equal(t, []string{
+			file("values.yaml") + ": document 1: missing kind",
+			file("empty.yaml") + ": no Kubernetes objects",
+		}, in.notices)
+		assert.Equal(t, "warning: "+strings.Join(in.notices, "\nwarning: ")+"\n", stderr)
+		assert.Equal(t, "b.yaml and 4 more", in.title)
+		assert.Equal(t, "default", in.defaultNamespace)
+	})
+
+	t.Run("one path keeps its title", func(t *testing.T) {
+		in, _, err := read(t, "", file("b.yaml"))
+
+		require.NoError(t, err)
+		assert.Equal(t, "b.yaml", in.title)
+	})
+
+	t.Run("no path is stdin", func(t *testing.T) {
+		in, _, err := read(t, object("in"))
+
+		require.NoError(t, err)
+		assert.Equal(t, "stdin", in.title)
+		assert.Equal(t, []string{"in"}, names(in))
+	})
+
+	t.Run("no object in any", func(t *testing.T) {
+		in, _, err := read(t, "", file("empty.yaml"), file("values.yaml"))
+
+		require.EqualError(t, err, "no Kubernetes objects in any PATH")
+		assert.Nil(t, in)
+	})
+}
+
 func TestInputOptions_Flags(t *testing.T) {
 	cluster := []string{"cluster", "all-namespaces", "context"}
 	object := []string{"namespace", "exclude"}

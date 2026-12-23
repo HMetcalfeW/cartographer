@@ -31,12 +31,13 @@ type checkOptions struct {
 func newCheckCmd(global *globalOptions) *cobra.Command {
 	opts := &checkOptions{}
 	cmd := &cobra.Command{
-		Use:   "check [PATH | -]",
+		Use:   "check [PATH... | -]",
 		Short: "Find references to objects that the input lacks",
 		Long: `Find references to objects that the input lacks.
 
 PATH is a manifest file or a directory of them. Without it, or with "-", the
-manifests are read from stdin.
+manifests are read from stdin. Several paths, of which one may be "-", are read
+as one input.
 
 Some references are skipped, such as optional ones and those that point
 outside the input. To skip a target of one object, annotate that object:
@@ -61,11 +62,7 @@ error.`,
   cartographer check ./manifests --baseline baseline.json`,
 		Args: pathArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path := ""
-			if len(args) > 0 {
-				path = args[0]
-			}
-			return runCheck(cmd, global, opts, path)
+			return runCheck(cmd, global, opts, args)
 		},
 	}
 
@@ -82,8 +79,8 @@ error.`,
 }
 
 // runCheck writes the report, and returns errFound when it has findings.
-func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, path string) error {
-	assume, err := opts.validate(cmd, path)
+func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, paths []string) error {
+	assume, err := opts.validate(cmd, paths)
 	if err != nil {
 		return err
 	}
@@ -95,12 +92,11 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 			return err
 		}
 	}
-	inputs, err := opts.input.read(cmd, global, path)
+	in, err := opts.input.readAll(cmd, global, paths)
 	if err != nil {
 		return err
 	}
 
-	in := inputs[0]
 	g := in.fullGraph()
 	report := check.Run(g, check.Options{
 		Excluded:     func(r dependency.Ref) bool { return in.excluded(g, r) },
@@ -128,11 +124,11 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 }
 
 // validate rejects wrong flags and returns the patterns of --assume-exists.
-func (o *checkOptions) validate(cmd *cobra.Command, path string) ([]dependency.Pattern, error) {
+func (o *checkOptions) validate(cmd *cobra.Command, paths []string) ([]dependency.Pattern, error) {
 	if err := rejectEmptyOut(cmd); err != nil {
 		return nil, err
 	}
-	if err := o.input.validate(path); err != nil {
+	if err := o.input.validate(paths...); err != nil {
 		return nil, err
 	}
 	entries := splitList(o.assumeExists)
