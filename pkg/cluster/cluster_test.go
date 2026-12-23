@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -12,8 +13,6 @@ import (
 	"time"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
-	log "github.com/sirupsen/logrus"
-	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,6 +25,8 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+
+	"github.com/HMetcalfeW/cartographer/internal/logtest"
 )
 
 const testKubeconfig = `apiVersion: v1
@@ -123,29 +124,6 @@ func namesOf(objs []*unstructured.Unstructured) map[string]bool {
 		names[obj.GetName()] = true
 	}
 	return names
-}
-
-func captureLogs(t *testing.T, level log.Level) *logtest.Hook {
-	t.Helper()
-	logger := log.StandardLogger()
-	prev := logger.GetLevel()
-	logger.SetLevel(level)
-	hook := logtest.NewGlobal()
-	t.Cleanup(func() {
-		logger.SetLevel(prev)
-		logger.ReplaceHooks(make(log.LevelHooks))
-	})
-	return hook
-}
-
-func entriesAt(hook *logtest.Hook, level log.Level) []*log.Entry {
-	var out []*log.Entry
-	for _, e := range hook.AllEntries() {
-		if e.Level == level {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 // fetchObjects is Fetch for the tests that only look at the objects.
@@ -249,10 +227,10 @@ func TestConnect(t *testing.T) {
 	})
 
 	t.Run("logs nothing from the kubeconfig", func(t *testing.T) {
-		hook := captureLogs(t, log.TraceLevel)
+		logs := logtest.Capture(t, slog.LevelDebug)
 		_, err := Connect(writeKubeconfig(t), "")
 		require.NoError(t, err)
-		assert.Empty(t, hook.AllEntries())
+		assert.Empty(t, logs.Records())
 	})
 }
 
@@ -571,7 +549,7 @@ func TestFetch_NamespaceModeProducesCleanGraph(t *testing.T) {
 }
 
 func TestFetch_NotFoundIsSkippedQuietly(t *testing.T) {
-	hook := captureLogs(t, log.DebugLevel)
+	logs := logtest.Capture(t, slog.LevelDebug)
 	client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 	failList(client, "ingresses", apierrors.NewNotFound(
 		schema.GroupResource{Group: "networking.k8s.io", Resource: "ingresses"}, "",
@@ -584,12 +562,9 @@ func TestFetch_NotFoundIsSkippedQuietly(t *testing.T) {
 	assert.NotContains(t, result.Listed, kind("networking.k8s.io", "Ingress"))
 	assert.Len(t, result.Listed, 18)
 
-	assert.Empty(t, entriesAt(hook, log.WarnLevel), "NotFound must not warn")
-	var debugMessages []string
-	for _, e := range entriesAt(hook, log.DebugLevel) {
-		debugMessages = append(debugMessages, e.Message)
-	}
-	assert.Contains(t, debugMessages, "Resource type not served")
+	assert.Empty(t, logs.At(slog.LevelWarn), "NotFound must not warn")
+	assert.Contains(t, logs.Messages(slog.LevelDebug), "Resource type not served")
+	assert.Empty(t, logs.At(slog.LevelInfo), "progress is not logged")
 }
 
 func TestFetch_OneTypeFailing(t *testing.T) {
@@ -622,7 +597,7 @@ func TestFetch_OneTypeFailing(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			hook := captureLogs(t, log.InfoLevel)
+			logs := logtest.Capture(t, slog.LevelInfo)
 			client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 			failList(client, hpa.Resource, tc.err)
 
@@ -634,14 +609,14 @@ func TestFetch_OneTypeFailing(t *testing.T) {
 			}}, result.Skipped)
 			assert.NotContains(t, result.Listed, kind("autoscaling", "HorizontalPodAutoscaler"))
 			assert.Len(t, result.Listed, 18)
-			assert.Empty(t, entriesAt(hook, log.WarnLevel), "the caller reports skips")
+			assert.Empty(t, logs.At(slog.LevelWarn), "the caller reports skips")
 		})
 	}
 }
 
 func TestFetch_SkippedErrOmitsRequestURL(t *testing.T) {
 	cause := errors.New("EOF")
-	hook := captureLogs(t, log.TraceLevel)
+	logs := logtest.Capture(t, slog.LevelDebug)
 	client := newFakeClient()
 	failList(client, "secrets", &url.Error{
 		Op: "Get", URL: "https://someone@api.example.test:6443/api/v1/secrets?limit=500", Err: cause,
@@ -652,10 +627,8 @@ func TestFetch_SkippedErrOmitsRequestURL(t *testing.T) {
 
 	require.Len(t, result.Skipped, 1)
 	assert.Equal(t, cause, result.Skipped[0].Err)
-	for _, e := range hook.AllEntries() {
-		line, err := e.String()
-		require.NoError(t, err)
-		assert.NotContains(t, line, "someone")
+	for _, record := range logs.Records() {
+		assert.NotContains(t, record.String(), "someone")
 	}
 }
 
@@ -704,7 +677,7 @@ func TestFetch_NeitherNamespaceNorAllNamespaces(t *testing.T) {
 }
 
 func TestFetch_ForbiddenSkipDoesNotCarryTheUsersName(t *testing.T) {
-	hook := captureLogs(t, log.TraceLevel)
+	logs := logtest.Capture(t, slog.LevelDebug)
 	client := newFakeClient()
 	failList(client, "secrets", apierrors.NewForbidden(
 		schema.GroupResource{Resource: "secrets"}, "", errors.New(`User "alice" cannot list resource "secrets"`),
@@ -713,10 +686,8 @@ func TestFetch_ForbiddenSkipDoesNotCarryTheUsersName(t *testing.T) {
 	result, err := Fetch(context.Background(), client, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.Equal(t, []Skipped{{Kind: kind("", "Secret"), Reason: "forbidden"}}, result.Skipped)
-	for _, e := range hook.AllEntries() {
-		line, err := e.String()
-		require.NoError(t, err)
-		assert.NotContains(t, line, "alice")
+	for _, record := range logs.Records() {
+		assert.NotContains(t, record.String(), "alice")
 	}
 }
 
@@ -798,7 +769,7 @@ func TestFetch_OnlyTransportErrors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			hook := captureLogs(t, log.InfoLevel)
+			logs := logtest.Capture(t, slog.LevelInfo)
 			client := newFakeClient()
 			listed := 0
 			client.PrependReactor("list", "*", func(_ k8stesting.Action) (bool, runtime.Object, error) {
@@ -812,7 +783,7 @@ func TestFetch_OnlyTransportErrors(t *testing.T) {
 			assert.Equal(t, tc.wantMsg, err.Error())
 			assert.NotContains(t, err.Error(), "/api/v1")
 			assert.Equal(t, tc.wantListed, listed)
-			assert.Empty(t, entriesAt(hook, log.WarnLevel), "no per-type warnings for transport errors")
+			assert.Empty(t, logs.At(slog.LevelWarn), "no per-type warnings for transport errors")
 		})
 	}
 }
@@ -865,7 +836,7 @@ func TestFetch_AllTypesFailing(t *testing.T) {
 }
 
 func TestFetch_NothingServed(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
+	logs := logtest.Capture(t, slog.LevelInfo)
 	client := newFakeClient()
 	failList(client, "*", apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, ""))
 
@@ -873,9 +844,7 @@ func TestFetch_NothingServed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, result)
 
-	warns := entriesAt(hook, log.WarnLevel)
-	require.Len(t, warns, 1)
-	assert.Equal(t, "no supported resource types are served by this cluster", warns[0].Message)
+	assert.Equal(t, []string{"no supported resource types are served by this cluster"}, logs.Messages(slog.LevelWarn))
 }
 
 func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
@@ -885,8 +854,8 @@ func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
 	)
 	bindings := kind("rbac.authorization.k8s.io", "ClusterRoleBinding")
 
-	t.Run("namespace mode logs at Info and is not a skipped type", func(t *testing.T) {
-		hook := captureLogs(t, log.InfoLevel)
+	t.Run("namespace mode logs at Debug and is not a skipped type", func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelDebug)
 		client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 		failList(client, "clusterrolebindings", forbidden)
 
@@ -896,12 +865,9 @@ func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
 		assert.Empty(t, result.Skipped, "expected for namespace-limited users")
 		assert.NotContains(t, result.Listed, bindings)
 
-		assert.Empty(t, entriesAt(hook, log.WarnLevel))
-		var infos []string
-		for _, e := range entriesAt(hook, log.InfoLevel) {
-			infos = append(infos, e.Message)
-		}
-		assert.Contains(t, infos,
+		assert.Empty(t, logs.At(slog.LevelWarn))
+		assert.Empty(t, logs.At(slog.LevelInfo))
+		assert.Contains(t, logs.Messages(slog.LevelDebug),
 			"Cannot list clusterrolebindings at cluster scope; "+
 				"cluster-level grants to this namespace's ServiceAccounts are not shown")
 	})
@@ -987,7 +953,7 @@ func TestFetch_OutcomeTable(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			hook := captureLogs(t, log.InfoLevel)
+			logs := logtest.Capture(t, slog.LevelInfo)
 			client := newFakeClient(makeObj("apps/v1", "Deployment", "default", "web"))
 			client.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
 				if err, ok := tc.perType[a.GetResource().Resource]; ok {
@@ -1011,11 +977,7 @@ func TestFetch_OutcomeTable(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantSkipped, result.Skipped)
 
-			var warns []string
-			for _, e := range entriesAt(hook, log.WarnLevel) {
-				warns = append(warns, e.Message)
-			}
-			assert.Equal(t, tc.wantWarn, warns)
+			assert.Equal(t, tc.wantWarn, logs.Messages(slog.LevelWarn))
 		})
 	}
 }

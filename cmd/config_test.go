@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,10 +15,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	log "github.com/sirupsen/logrus"
-	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/cartographer/internal/logtest"
 )
 
 const (
@@ -32,7 +33,8 @@ const (
 type sandbox struct {
 	home string
 	work string
-	logs *logtest.Hook
+	// logs holds what a direct call logs. Main logs to its own stderr.
+	logs *logtest.Recorder
 }
 
 // isolate gives a test its own home, working directory, kubeconfig and logger,
@@ -54,17 +56,7 @@ current-context: x
 	t.Setenv("KUBECONFIG", harmless)
 	t.Chdir(s.work)
 
-	prevLevel, prevOut := log.GetLevel(), log.StandardLogger().Out
-	prevHooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
-	log.SetLevel(log.InfoLevel)
-	log.SetOutput(io.Discard)
-	s.logs = logtest.NewGlobal()
-
-	t.Cleanup(func() {
-		log.SetLevel(prevLevel)
-		log.SetOutput(prevOut)
-		log.StandardLogger().ReplaceHooks(prevHooks)
-	})
+	s.logs = logtest.Capture(t, slog.LevelInfo)
 	return s
 }
 
@@ -108,13 +100,7 @@ func (s *sandbox) workUnderHome(t *testing.T) {
 }
 
 func (s sandbox) warnings() []string {
-	var messages []string
-	for _, e := range s.logs.AllEntries() {
-		if e.Level == log.WarnLevel {
-			messages = append(messages, e.Message)
-		}
-	}
-	return messages
+	return s.logs.Messages(slog.LevelWarn)
 }
 
 // ignoredWarnings returns the warnings that tell the user to pass --config.
@@ -253,7 +239,7 @@ func TestLoadConfig_WarningSurvivesLocalLogLevel(t *testing.T) {
 
 	require.ErrorContains(t, err, `unknown field "log"`)
 	assertCluster(t, cfg, "", "")
-	assert.Equal(t, log.InfoLevel, log.GetLevel())
+	assert.True(t, slog.Default().Enabled(t.Context(), slog.LevelWarn))
 }
 
 func TestLoadConfig_ExplicitConfigIsTrusted(t *testing.T) {

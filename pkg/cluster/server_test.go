@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,13 +20,14 @@ import (
 	"testing"
 	"time"
 
-	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+
+	"github.com/HMetcalfeW/cartographer/internal/logtest"
 )
 
 // handlerWait bounds how long a test handler blocks, so a broken client fails
@@ -220,7 +222,7 @@ func TestFetch_DroppedConnectionSkipsOneType(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.dropped, func(t *testing.T) {
-			hook := captureLogs(t, log.InfoLevel)
+			logs := logtest.Capture(t, slog.LevelInfo)
 			_, client := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 				switch path.Base(r.URL.Path) {
 				case tc.dropped:
@@ -241,7 +243,7 @@ func TestFetch_DroppedConnectionSkipsOneType(t *testing.T) {
 			assert.Equal(t, "unreachable", skipped.Reason)
 			require.Error(t, skipped.Err)
 			assert.NotContains(t, skipped.Err.Error(), "http://", "the request URL is left out")
-			assert.Empty(t, entriesAt(hook, log.WarnLevel))
+			assert.Empty(t, logs.At(slog.LevelWarn))
 		})
 	}
 }
@@ -312,7 +314,7 @@ func TestFetch_ContinueTokenOnPageTwo(t *testing.T) {
 }
 
 func TestFetch_UnauthorizedEverywhere(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
+	logs := logtest.Capture(t, slog.LevelInfo)
 	_, client := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusUnauthorized, "Unauthorized")
 	})
@@ -322,7 +324,7 @@ func TestFetch_UnauthorizedEverywhere(t *testing.T) {
 	assert.Nil(t, result)
 	assert.True(t, apierrors.IsUnauthorized(err))
 	assert.Contains(t, err.Error(), "failed to list any resource type (19 failed): failed to list deployments")
-	assert.Empty(t, entriesAt(hook, log.WarnLevel))
+	assert.Empty(t, logs.At(slog.LevelWarn))
 }
 
 // countingClient counts the types a run tries to list.
@@ -337,7 +339,7 @@ func (c *countingClient) Resource(gvr schema.GroupVersionResource) dynamic.Names
 }
 
 func TestFetch_UnreachableServer(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
+	logs := logtest.Capture(t, slog.LevelInfo)
 	server := httptest.NewServer(http.NotFoundHandler())
 	u, err := url.Parse(server.URL)
 	require.NoError(t, err)
@@ -350,11 +352,11 @@ func TestFetch_UnreachableServer(t *testing.T) {
 	assert.Equal(t, int32(1), client.lists.Load(), "a server that cannot be dialled is tried once")
 	assert.Contains(t, err.Error(), "cannot reach API server "+u.Host+": ")
 	assert.NotContains(t, err.Error(), "/api")
-	assert.Empty(t, entriesAt(hook, log.WarnLevel))
+	assert.Empty(t, logs.At(slog.LevelWarn))
 }
 
 func TestFetch_CancelWhileListing(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
+	logs := logtest.Capture(t, slog.LevelInfo)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	_, client := newServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -369,7 +371,7 @@ func TestFetch_CancelWhileListing(t *testing.T) {
 	result, err := fetchObjects(ctx, client, Options{Namespace: "default"})
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, result)
-	assert.Empty(t, entriesAt(hook, log.WarnLevel))
+	assert.Empty(t, logs.At(slog.LevelWarn))
 }
 
 // execPluginClient returns a client whose credentials come from a real exec
@@ -430,7 +432,7 @@ func TestFetch_CredentialPlugin(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			hook := captureLogs(t, log.InfoLevel)
+			logs := logtest.Capture(t, slog.LevelInfo)
 			var requests atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				requests.Add(1)
@@ -443,7 +445,7 @@ func TestFetch_CredentialPlugin(t *testing.T) {
 
 			assert.Equal(t, 1, runs())
 			assert.Equal(t, tc.wantRequests, requests.Load())
-			assert.Empty(t, entriesAt(hook, log.WarnLevel))
+			assert.Empty(t, logs.At(slog.LevelWarn))
 			if tc.exitCode == 0 {
 				require.NoError(t, err)
 				return
@@ -457,7 +459,7 @@ func TestFetch_CredentialPlugin(t *testing.T) {
 }
 
 func TestFetch_UnreachableProxy(t *testing.T) {
-	hook := captureLogs(t, log.InfoLevel)
+	logs := logtest.Capture(t, slog.LevelInfo)
 	proxy := httptest.NewServer(http.NotFoundHandler())
 	proxyURL := proxy.URL
 	proxy.Close()
@@ -482,5 +484,5 @@ current-context: test
 	assert.Nil(t, result)
 	assert.Equal(t, int32(1), client.lists.Load(), "a proxy that cannot be dialled is tried once")
 	assert.Contains(t, err.Error(), "cannot reach API server 127.0.0.1:1: proxyconnect tcp: ")
-	assert.Empty(t, entriesAt(hook, log.WarnLevel))
+	assert.Empty(t, logs.At(slog.LevelWarn))
 }

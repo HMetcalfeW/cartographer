@@ -2,11 +2,10 @@ package dependency
 
 import (
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -85,10 +84,7 @@ func GenerateTree(g *Graph, opts TreeOptions) string {
 	}
 	writeTreeFooter(&sb, w.repeated, unlinked)
 
-	log.WithFields(log.Fields{
-		"func":  "GenerateTree",
-		"lines": len(w.lines),
-	}).Debug("Generated tree")
+	slog.Debug("Generated tree", "lines", len(w.lines))
 
 	return sb.String()
 }

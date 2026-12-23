@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
-	log "github.com/sirupsen/logrus"
 	yamlv3 "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
 
@@ -63,7 +63,7 @@ func loadConfig(explicit string) (config, error) {
 		if cfg, err = readConfig(file); err != nil {
 			return config{}, err
 		}
-		log.WithFields(log.Fields{"func": "loadConfig", "path": file}).Debug("Using config file")
+		slog.Debug("Using config file", "path", file)
 	}
 
 	if explicit == "" && file != "" && !inHomeDir(file) {
@@ -155,12 +155,12 @@ func restrictClusterConfig(cfg *config, file string) error {
 	ignored := cfg.Cluster != clusterConfig{}
 	cfg.Cluster = home.Cluster
 	if ignored {
-		log.WithField("func", "restrictClusterConfig").Warnf(
+		slog.Warn(fmt.Sprintf(
 			"Ignoring cluster settings in %q: cluster.kubeconfig and cluster.context are read only from "+
 				"the config file directly in $HOME, or from a file given with --config. "+
 				"Use --config with this file only if you trust it",
 			file,
-		)
+		))
 	}
 	return nil
 }

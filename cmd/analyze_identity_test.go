@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	log "github.com/sirupsen/logrus"
-	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -209,31 +207,4 @@ spec: {template: {metadata: {labels: {app: web}}, spec: {containers: []}}}
 			resources{present: []string{"default/Service/web", "prod/Deployment/web"}},
 			resources{present: drawn})
 	})
-}
-
-func TestAnalyzeCommand_GraphLog(t *testing.T) {
-	tests := []struct {
-		name  string
-		yaml  string
-		nodes int
-	}{
-		{"counts drawn nodes only", multiResourceYAML + "---" + loneConfigMapYAML, 3},
-		{"a graph without links has none", loneConfigMapYAML, 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			hook := logtest.NewGlobal()
-			t.Cleanup(func() { log.StandardLogger().ReplaceHooks(log.LevelHooks{}) })
-
-			analyze(t, tt.yaml, "json", false, "--verbose")
-
-			var nodes any
-			for _, entry := range hook.AllEntries() {
-				if entry.Message == "Built dependency graph" {
-					nodes = entry.Data["nodes"]
-				}
-			}
-			assert.Equal(t, tt.nodes, nodes)
-		})
-	}
 }

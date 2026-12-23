@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,51 +214,6 @@ func TestMain_NilArgs(t *testing.T) {
 	assert.Equal(t, 0, code)
 	assert.Contains(t, stdout.String(), "Usage:")
 	assert.Empty(t, stderr.String())
-}
-
-func TestMain_Logging(t *testing.T) {
-	const warning = "warning: no links found among 1 resource\n"
-	lone := writeTestInput(t, loneConfigMapYAML)
-
-	tests := []struct {
-		name      string
-		flags     []string
-		wantWarn  bool
-		wantDebug bool
-	}{
-		{name: "default shows warnings only", wantWarn: true},
-		{name: "-q hides a warning", flags: []string{"-q"}},
-		{name: "--quiet hides a warning", flags: []string{"--quiet"}},
-		{name: "-v shows debug lines", flags: []string{"-v"}, wantWarn: true, wantDebug: true},
-		{name: "--verbose shows debug lines", flags: []string{"--verbose"}, wantWarn: true, wantDebug: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			code, stdout, stderr := run(t, "", append([]string{"analyze", lone, "-o", "dot"}, tt.flags...)...)
-
-			require.Equal(t, 0, code)
-			assert.Contains(t, stdout, "digraph")
-			assert.NotContains(t, stdout, "level=")
-			assert.Equal(t, tt.wantWarn, strings.Contains(stderr, warning), stderr)
-			assert.Equal(t, tt.wantDebug, strings.Contains(stderr, "level=debug"), stderr)
-			assert.Equal(t, tt.wantDebug, strings.Contains(stderr, "level=info"), stderr)
-		})
-	}
-}
-
-func TestMain_RestoresLogger(t *testing.T) {
-	logger := log.StandardLogger()
-	out, formatter, level := logger.Out, logger.Formatter, logger.GetLevel()
-	logger.SetLevel(log.TraceLevel)
-	t.Cleanup(func() { logger.SetLevel(level) })
-
-	code, _, _ := run(t, "", "version", "--quiet")
-
-	require.Equal(t, 0, code)
-	assert.Same(t, out, logger.Out)
-	assert.Same(t, formatter, logger.Formatter)
-	assert.Equal(t, log.TraceLevel, logger.GetLevel())
 }
 
 func TestMain_CallsShareNothing(t *testing.T) {

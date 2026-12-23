@@ -1,14 +1,14 @@
 package dependency_test
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 
-	log "github.com/sirupsen/logrus"
-	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/HMetcalfeW/cartographer/internal/logtest"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
@@ -29,35 +29,25 @@ const (
 	budgetHead     = "apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata: {name: web}\n"
 )
 
-type warning struct{ message, function, id, err string }
+type warning struct{ message, id, err string }
 
 // buildWarnings returns what Build logs at warning level and worse, and fails if
 // any of it holds the marker.
 func buildWarnings(t *testing.T, manifest string) []warning {
 	t.Helper()
-	logger := log.StandardLogger()
-	level := logger.GetLevel()
-	logger.SetLevel(log.WarnLevel)
-	hook := logtest.NewGlobal()
-	t.Cleanup(func() {
-		logger.SetLevel(level)
-		logger.ReplaceHooks(make(log.LevelHooks))
-	})
+	logs := logtest.Capture(t, slog.LevelWarn)
 
 	buildYAML(t, manifest, dependency.Options{})
 
 	var warnings []warning
-	for _, e := range hook.AllEntries() {
-		line, err := e.String()
-		require.NoError(t, err)
-		assert.NotContains(t, line, warningMarker)
+	for _, record := range logs.Records() {
+		assert.NotContains(t, record.String(), warningMarker)
 
-		require.Len(t, e.Data, 3)
-		function, _ := e.Data["func"].(string)
-		id, _ := e.Data["id"].(string)
-		cause, ok := e.Data[log.ErrorKey].(error)
+		require.Len(t, record.Attrs, 2)
+		id, _ := record.Attrs["id"].(string)
+		cause, ok := record.Attrs["error"].(error)
 		require.True(t, ok)
-		warnings = append(warnings, warning{e.Message, function, id, cause.Error()})
+		warnings = append(warnings, warning{record.Message, id, cause.Error()})
 	}
 	return warnings
 }
@@ -67,9 +57,9 @@ func TestBuild_WarningsQuoteNoValue(t *testing.T) {
 		env    = "{containers: [{name: a, env: [{name: PASSWORD, value: hunter-2!x}]}]}"
 		nested = "{app: {password: hunter-2!x}}"
 	)
-	podSpec := func(id, why string) warning { return warning{podSpecWarning, "addReferences", id, why} }
-	podLabels := func(id, why string) warning { return warning{labelsWarning, "addTarget", id, why} }
-	selector := func(id, why string) warning { return warning{selectorWarning, "addSelectorEdges", id, why} }
+	podSpec := func(id, why string) warning { return warning{podSpecWarning, id, why} }
+	podLabels := func(id, why string) warning { return warning{labelsWarning, id, why} }
+	selector := func(id, why string) warning { return warning{selectorWarning, id, why} }
 
 	const (
 		deployment = "default/Deployment/web"
@@ -201,4 +191,23 @@ func TestBuild_WellFormedObjectsLogNoWarning(t *testing.T) {
 	}, "---\n")
 
 	assert.Empty(t, buildWarnings(t, manifest))
+}
+
+// Progress is not logged: a well formed input gives debug lines at most.
+func TestBuild_LogsNoProgress(t *testing.T) {
+	logs := logtest.Capture(t, slog.LevelDebug)
+
+	g := buildYAML(t, serviceHead+"spec: {selector: {app: web}}\n---\n"+podHead+"metadata: {name: web, labels: {app: web}}\n", dependency.Options{})
+	dependency.GenerateDOT(g)
+	dependency.GenerateMermaid(g)
+	dependency.GenerateJSON(g)
+	dependency.GenerateTree(g, dependency.TreeOptions{})
+	dependency.Compare(g, g)
+
+	want := []string{
+		"Generated DOT graph", "Generated Mermaid graph", "Generated JSON graph",
+		"Generated tree", "Compared graphs",
+	}
+	assert.Equal(t, want, logs.Messages(slog.LevelDebug))
+	assert.Len(t, logs.Records(), len(want), "nothing above debug level")
 }

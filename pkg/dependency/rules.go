@@ -3,9 +3,9 @@ package dependency
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"strings"
 
-	log "github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -227,10 +227,7 @@ func (b *builder) addReferences(src source, obj *unstructured.Unstructured) {
 
 	spec, err := PodSpec(obj)
 	if err != nil {
-		log.WithFields(log.Fields{
-			"func": "addReferences",
-			"id":   src.ref.ID(),
-		}).WithError(err).Warn("Error retrieving podSpec")
+		slog.Warn("Error retrieving podSpec", "id", src.ref.ID(), "error", err)
 		return
 	}
 	b.applyRules(src, spec, podSpecRules)

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -162,8 +161,6 @@ func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, d
 	}
 
 	in := inputs[0]
-	logger := log.WithFields(log.Fields{"func": "analyze", "input": in.title})
-	logger.WithField("count", len(in.objs)).Info("Loaded resources")
 	g := in.graph()
 	if draw.pattern != nil {
 		roots, err := mustMatch(in, g, *draw.pattern, "--focus ")
@@ -172,7 +169,6 @@ func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, d
 		}
 		g = g.Neighborhood(roots, draw.depth)
 	}
-	logger.WithField("nodes", len(g.Connected())).Info("Built dependency graph")
 	if len(g.Connected()) == 0 && !global.quiet {
 		printNotices(cmd.ErrOrStderr(), []string{noLinks(len(g.Nodes))})
 	}
