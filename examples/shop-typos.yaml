@@ -1,6 +1,7 @@
 # examples/shop.yaml with two more mistakes. Ingress names port 8080 of Service
 # "api", which has port 80 only. Deployment "api" reads the key "passwrd" of
-# Secret "db-creds", which has the key "password".
+# Secret "db-creds", which has the key "password". As in shop.yaml, no file
+# declares the ConfigMap "backup-script".
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
