@@ -379,8 +379,7 @@ func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
 // quotes the file is rebuilt, so that nothing wraps the original.
 func loadError(err error) error {
 	errs := []error{err}
-	var aggregate utilerrors.Aggregate
-	if errors.As(err, &aggregate) {
+	if aggregate, ok := errors.AsType[utilerrors.Aggregate](err); ok {
 		errs = slices.Clone(aggregate.Errors())
 	}
 	rebuilt := false
@@ -570,8 +569,7 @@ func (f listFailure) cause() error {
 	if apierrors.IsForbidden(f.err) {
 		return nil
 	}
-	var urlErr *url.Error
-	if errors.As(f.err, &urlErr) {
+	if urlErr, ok := errors.AsType[*url.Error](f.err); ok {
 		return urlErr.Err
 	}
 	return f.err

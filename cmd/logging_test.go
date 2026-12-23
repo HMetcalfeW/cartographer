@@ -299,7 +299,7 @@ func TestBorrowLogger_WritesPrintableLines(t *testing.T) {
 	t.Cleanup(borrowLogger(&out, &level))
 
 	runes := []string{"\xff", "\ufeff", "\U000e0001"}
-	for r := rune(0); r < 0x2100; r++ {
+	for r := range rune(0x2100) {
 		runes = append(runes, string(r))
 	}
 	for _, r := range runes {
@@ -358,7 +358,7 @@ func TestPrintableLines_ReportsAFailedWrite(t *testing.T) {
 
 	n, err := printableLines{writer}.Write([]byte("level=WARN msg=m\n"))
 
-	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
 	assert.Zero(t, n)
 }
 

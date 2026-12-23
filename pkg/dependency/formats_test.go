@@ -213,7 +213,7 @@ func drawnGroups(t *testing.T, g *dependency.Graph) (dot, mermaid map[string]str
 	dotTitle := regexp.MustCompile(`^label="(.*)";$`)
 	dot = make(map[string]string)
 	var titles []string
-	for _, line := range strings.Split(dependency.GenerateDOT(g), "\n") {
+	for line := range strings.SplitSeq(dependency.GenerateDOT(g), "\n") {
 		line = strings.TrimSpace(line)
 		if title := dotTitle.FindStringSubmatch(line); title != nil {
 			titles = append(titles, title[1])
@@ -230,7 +230,7 @@ func drawnGroups(t *testing.T, g *dependency.Graph) (dot, mermaid map[string]str
 	mermaidTitle := regexp.MustCompile(`^subgraph g\d+\["(.*)"\]$`)
 	mermaid = make(map[string]string)
 	titles = nil
-	for _, line := range strings.Split(dependency.GenerateMermaid(g), "\n") {
+	for line := range strings.SplitSeq(dependency.GenerateMermaid(g), "\n") {
 		line = strings.TrimSpace(line)
 		if title := mermaidTitle.FindStringSubmatch(line); title != nil {
 			titles = append(titles, title[1])
@@ -398,7 +398,7 @@ func TestGenerate_HostileNames(t *testing.T) {
 	}
 
 	t.Run("Mermaid adds no quote or markup", func(t *testing.T) {
-		for _, line := range strings.Split(dependency.GenerateMermaid(bad), "\n") {
+		for line := range strings.SplitSeq(dependency.GenerateMermaid(bad), "\n") {
 			if quotes := strings.Count(line, `"`); quotes > 0 {
 				assert.Equal(t, 2, quotes, line)
 			}
@@ -409,7 +409,7 @@ func TestGenerate_HostileNames(t *testing.T) {
 	})
 	t.Run("DOT closes every string", func(t *testing.T) {
 		quoted := regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-		for _, line := range strings.Split(dependency.GenerateDOT(bad), "\n") {
+		for line := range strings.SplitSeq(dependency.GenerateDOT(bad), "\n") {
 			if !strings.Contains(line, "<T") {
 				rest := quoted.ReplaceAllString(line, "S")
 				assert.NotContains(t, rest, `"`, line)

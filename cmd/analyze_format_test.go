@@ -142,7 +142,7 @@ func TestAnalyzeCommand_StdoutMatchesFile(t *testing.T) {
 
 				require.Equal(t, 0, code, stderr)
 				assert.Empty(t, stderr)
-				assert.True(t, file == stdout, "%q differs from the file", out)
+				assert.Equal(t, file, stdout, "%q differs from the file", out)
 			}
 		})
 	}
