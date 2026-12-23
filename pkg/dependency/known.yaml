@@ -1,0 +1,78 @@
+# The references of popular custom kinds, built in, in the format of --refs.
+# Of the targets of one path, the first listed is the one that a reference
+# without a kind means.
+nameReference:
+  - kind: Issuer
+    group: cert-manager.io
+    fieldSpecs:
+      - {kind: Certificate, group: cert-manager.io, path: spec/issuerRef/name}
+  - kind: ClusterIssuer
+    group: cert-manager.io
+    fieldSpecs:
+      - {kind: Certificate, group: cert-manager.io, path: spec/issuerRef/name}
+  - kind: SecretStore
+    group: external-secrets.io
+    fieldSpecs:
+      - {kind: ExternalSecret, group: external-secrets.io, path: spec/secretStoreRef/name}
+      - {kind: PushSecret, group: external-secrets.io, path: spec/secretStoreRefs/name}
+  - kind: ClusterSecretStore
+    group: external-secrets.io
+    fieldSpecs:
+      - {kind: ExternalSecret, group: external-secrets.io, path: spec/secretStoreRef/name}
+      - {kind: PushSecret, group: external-secrets.io, path: spec/secretStoreRefs/name}
+  - kind: HelmRepository
+    group: source.toolkit.fluxcd.io
+    fieldSpecs:
+      - {kind: HelmRelease, group: helm.toolkit.fluxcd.io, path: spec/chart/spec/sourceRef/name}
+  - kind: GitRepository
+    group: source.toolkit.fluxcd.io
+    fieldSpecs:
+      - {kind: Kustomization, group: kustomize.toolkit.fluxcd.io, path: spec/sourceRef/name}
+      - {kind: HelmRelease, group: helm.toolkit.fluxcd.io, path: spec/chart/spec/sourceRef/name}
+  - kind: OCIRepository
+    group: source.toolkit.fluxcd.io
+    fieldSpecs:
+      - {kind: Kustomization, group: kustomize.toolkit.fluxcd.io, path: spec/sourceRef/name}
+      - {kind: HelmRelease, group: helm.toolkit.fluxcd.io, path: spec/chartRef/name}
+  - kind: Bucket
+    group: source.toolkit.fluxcd.io
+    fieldSpecs:
+      - {kind: Kustomization, group: kustomize.toolkit.fluxcd.io, path: spec/sourceRef/name}
+      - {kind: HelmRelease, group: helm.toolkit.fluxcd.io, path: spec/chart/spec/sourceRef/name}
+  - kind: HelmChart
+    group: source.toolkit.fluxcd.io
+    fieldSpecs:
+      - {kind: HelmRelease, group: helm.toolkit.fluxcd.io, path: spec/chartRef/name}
+  - kind: Kustomization
+    group: kustomize.toolkit.fluxcd.io
+    fieldSpecs:
+      - {kind: Kustomization, group: kustomize.toolkit.fluxcd.io, path: spec/dependsOn/name}
+  - kind: HelmRelease
+    group: helm.toolkit.fluxcd.io
+    fieldSpecs:
+      - {kind: HelmRelease, group: helm.toolkit.fluxcd.io, path: spec/dependsOn/name}
+  - kind: Provider
+    group: notification.toolkit.fluxcd.io
+    fieldSpecs:
+      - {kind: Alert, group: notification.toolkit.fluxcd.io, path: spec/providerRef/name}
+  - kind: Secret
+    fieldSpecs:
+      - {kind: Issuer, group: cert-manager.io, path: spec/ca/secretName}
+      - {kind: Kustomization, group: kustomize.toolkit.fluxcd.io, path: spec/postBuild/substituteFrom/name}
+      - {kind: GitRepository, group: source.toolkit.fluxcd.io, path: spec/secretRef/name}
+      - {kind: OCIRepository, group: source.toolkit.fluxcd.io, path: spec/secretRef/name}
+      - {kind: HelmRepository, group: source.toolkit.fluxcd.io, path: spec/secretRef/name}
+      - {kind: Bucket, group: source.toolkit.fluxcd.io, path: spec/secretRef/name}
+      - {kind: Provider, group: notification.toolkit.fluxcd.io, path: spec/secretRef/name}
+      - {kind: Receiver, group: notification.toolkit.fluxcd.io, path: spec/secretRef/name}
+      - {kind: ServiceMonitor, group: monitoring.coreos.com, path: spec/endpoints/authorization/credentials/name}
+      - {kind: ServiceMonitor, group: monitoring.coreos.com, path: spec/endpoints/tlsConfig/ca/secret/name}
+      - {kind: ServiceMonitor, group: monitoring.coreos.com, path: spec/endpoints/tlsConfig/cert/secret/name}
+      - {kind: ServiceMonitor, group: monitoring.coreos.com, path: spec/endpoints/tlsConfig/keySecret/name}
+  - kind: ConfigMap
+    fieldSpecs:
+      - {kind: Kustomization, group: kustomize.toolkit.fluxcd.io, path: spec/postBuild/substituteFrom/name}
+  - kind: ServiceAccount
+    fieldSpecs:
+      - {kind: Prometheus, group: monitoring.coreos.com, path: spec/serviceAccountName}
+      - {kind: Alertmanager, group: monitoring.coreos.com, path: spec/serviceAccountName}

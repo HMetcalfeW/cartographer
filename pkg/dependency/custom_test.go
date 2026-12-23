@@ -337,16 +337,16 @@ func TestRefs_PathWithAndWithoutName(t *testing.T) {
 	const (
 		issuerPath = "kind: Certificate, path: spec/issuerRef/name"
 		shortPath  = "kind: Certificate, path: spec/issuerRef"
-		from       = "shop/Certificate.cert-manager.io/web -issuerRef-> shop/"
+		from       = "shop/Certificate.pki.example.com/web -issuerRef-> shop/"
 	)
 	certificate := func(ref string) string {
-		return "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: web, namespace: shop}\n" +
+		return "apiVersion: pki.example.com/v1\nkind: Certificate\nmetadata: {name: web, namespace: shop}\n" +
 			"spec: {issuerRef: " + ref + "}\n"
 	}
 	rules := func(issuer, cluster string) []string {
 		return []string{
-			entry("kind: Issuer, group: cert-manager.io", issuer),
-			entry("kind: ClusterIssuer, group: cert-manager.io", cluster),
+			entry("kind: Issuer, group: pki.example.com", issuer),
+			entry("kind: ClusterIssuer, group: pki.example.com", cluster),
 		}
 	}
 	// A mapping is read by the first rule that agrees, and a string at X only by
@@ -362,19 +362,19 @@ func TestRefs_PathWithAndWithoutName(t *testing.T) {
 	}
 	for name, order := range orders {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, []string{from + "Issuer.cert-manager.io/a"},
+			assert.Equal(t, []string{from + "Issuer.pki.example.com/a"},
 				refsEdges(t, certificate("{name: a}"), order.configs...))
-			assert.Equal(t, []string{from + order.string + ".cert-manager.io/a"},
+			assert.Equal(t, []string{from + order.string + ".pki.example.com/a"},
 				refsEdges(t, certificate("a"), order.configs...))
-			assert.Equal(t, []string{from + "ClusterIssuer.cert-manager.io/a"},
+			assert.Equal(t, []string{from + "ClusterIssuer.pki.example.com/a"},
 				refsEdges(t, certificate("{name: a, kind: ClusterIssuer}"), order.configs...))
 		})
 	}
 
 	t.Run("strings in a list", func(t *testing.T) {
 		assert.Equal(t, []string{
-			from + "ClusterIssuer.cert-manager.io/a",
-			from + "Issuer.cert-manager.io/b",
+			from + "ClusterIssuer.pki.example.com/a",
+			from + "Issuer.pki.example.com/b",
 		}, refsEdges(t, certificate("[a, {name: b}]"), rules(issuerPath, shortPath)...))
 	})
 
