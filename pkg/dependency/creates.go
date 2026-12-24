@@ -40,10 +40,25 @@ func (b *builder) addCreated(src source, obj *unstructured.Unstructured) {
 }
 
 // namesIssuer reports whether an annotation of obj has cert-manager issue
-// certificates for its hosts. It rejects an object that has both.
+// certificates for its hosts. It rejects an object that has both, even when one
+// is empty, and one that says more about the issuer beside a cluster issuer.
 func namesIssuer(obj *unstructured.Unstructured) bool {
-	return (annotation(obj, "cert-manager.io/cluster-issuer") != "") !=
-		(annotation(obj, "cert-manager.io/issuer") != "")
+	const (
+		issuer        = "cert-manager.io/issuer"
+		clusterIssuer = "cert-manager.io/cluster-issuer"
+	)
+	if !hasAnnotation(obj, clusterIssuer) {
+		return annotation(obj, issuer) != ""
+	}
+	others := []string{issuer, "cert-manager.io/issuer-kind", "cert-manager.io/issuer-group"}
+	return annotation(obj, clusterIssuer) != "" &&
+		!slices.ContainsFunc(others, func(name string) bool { return hasAnnotation(obj, name) })
+}
+
+// hasAnnotation reports whether obj has the annotation name, even an empty one.
+func hasAnnotation(obj *unstructured.Unstructured, name string) bool {
+	_, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "metadata", "annotations", name)
+	return found
 }
 
 func annotation(obj *unstructured.Unstructured, name string) string {
@@ -76,12 +91,36 @@ func (b *builder) addExternalSecretTarget(src source, obj *unstructured.Unstruct
 	b.addMadeSecret(src, cmp.Or(text(obj.Object, "spec", "target", "name"), obj.GetName()))
 }
 
+// addIngressCertificates links an Ingress to the Secrets of its tls entries that
+// have hosts.
 func (b *builder) addIngressCertificates(src source, obj *unstructured.Unstructured) {
+	// cert-manager makes one Certificate for each entry, named as its Secret, so it
+	// rejects the whole Ingress when two have the same secretName.
+	if repeatsSecretName(obj) {
+		return
+	}
 	walk(obj.Object, []string{"spec", "tls", "secretName"}, func(tls map[string]any, name string) {
 		if hosts, _ := tls["hosts"].([]any); len(hosts) > 0 {
 			b.addMadeSecret(src, name)
 		}
 	})
+}
+
+// repeatsSecretName reports whether two tls entries of an Ingress have the same
+// secretName. Two entries without one count too.
+func repeatsSecretName(obj *unstructured.Unstructured) bool {
+	v, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "tls")
+	entries, _ := v.([]any)
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		fields, _ := entry.(map[string]any)
+		name := text(fields, "secretName")
+		if seen[name] {
+			return true
+		}
+		seen[name] = true
+	}
+	return false
 }
 
 // addListenerCertificates links a Gateway or ListenerSet to the Secrets that its

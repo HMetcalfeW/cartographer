@@ -119,8 +119,7 @@ func readConfig(file string) (config, error) {
 	}
 
 	// A PathError would print the path a second time.
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 		err = pathErr.Err
 	}
 	return config{}, fmt.Errorf("config file %q: %w", file, err)

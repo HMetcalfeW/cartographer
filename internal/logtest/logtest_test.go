@@ -3,8 +3,10 @@ package logtest_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,6 +56,42 @@ func TestCapture_DerivedLoggersKeepTheirOwnAttributes(t *testing.T) {
 	require.Len(t, records, 2)
 	assert.Equal(t, "first", records[0].Attrs["d"])
 	assert.Equal(t, "second", records[1].Attrs["d"])
+}
+
+// Code under test may log from several goroutines, and a test may read what is
+// recorded while they do. -race, which `make test` sets, sees a missing lock.
+func TestCapture_SeveralGoroutines(t *testing.T) {
+	const (
+		writers = 8
+		lines   = 100
+	)
+	logs := logtest.Capture(t, slog.LevelInfo)
+
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			logger := slog.With("writer", i)
+			for n := range lines {
+				logger.Info("line", "n", n)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range lines {
+				_ = logs.Messages(slog.LevelInfo)
+			}
+		}()
+	}
+	wg.Wait()
+
+	seen := map[string]bool{}
+	for _, r := range logs.Records() {
+		seen[fmt.Sprint(r.Attrs["writer"], " ", r.Attrs["n"])] = true
+	}
+	assert.Len(t, logs.Records(), writers*lines)
+	assert.Len(t, seen, writers*lines, "a line is lost and another recorded twice")
 }
 
 func TestCapture_RestoresGlobals(t *testing.T) {

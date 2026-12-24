@@ -209,8 +209,7 @@ func readRefs(file string) ([]dependency.Rule, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		// A PathError would print the path a second time.
-		var pathErr *fs.PathError
-		if errors.As(err, &pathErr) {
+		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 			err = pathErr.Err
 		}
 		return nil, err
@@ -435,7 +434,7 @@ func (in *input) readStdin(stdin io.Reader) error {
 func (in *input) readPath(path string, asFound bool) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("failed to read input file: %w", err)
+		return fmt.Errorf("failed to read input file: %w", printablePath(err))
 	}
 	in.title = baseName(path)
 	if info.IsDir() {
@@ -447,13 +446,22 @@ func (in *input) readPath(path string, asFound bool) error {
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("failed to read input file: %w", err)
+		return fmt.Errorf("failed to read input file: %w", printablePath(err))
 	}
 	if err := in.parse(data, path); err != nil {
 		return err
 	}
 	nameFile(in.sources, path)
 	return nil
+}
+
+// printablePath makes an error of the os package name its path on one line: the
+// path comes from outside, and a line break in it would split the message.
+func printablePath(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		pathErr.Path = dependency.PrintableText(pathErr.Path)
+	}
+	return err
 }
 
 // nameFile gives the sources the file that parser.ParseYAML is not told.
@@ -494,10 +502,10 @@ func (in *input) noteSkipped(skipped []parser.Skipped) {
 func (in *input) parse(data []byte, source string) error {
 	objs, sources, err := parser.ParseYAML(data)
 	if err != nil {
-		return fmt.Errorf("failed to parse YAML content: %s: %w", source, err)
+		return fmt.Errorf("failed to parse YAML content: %s: %w", dependency.PrintableText(source), err)
 	}
 	if len(objs) == 0 {
-		return fmt.Errorf("no Kubernetes objects in %s", source)
+		return fmt.Errorf("no Kubernetes objects in %s", dependency.PrintableText(source))
 	}
 	in.objs, in.sources = objs, sources
 	return nil

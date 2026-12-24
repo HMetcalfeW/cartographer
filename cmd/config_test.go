@@ -381,7 +381,7 @@ func TestLoadConfig_BadHomeFileIsAnError(t *testing.T) {
 			cfg, err := loadConfig("")
 
 			require.ErrorContains(t, err, fmt.Sprintf("config file %q: ", path))
-			assert.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, tc.want)
 			assert.Equal(t, config{}, cfg)
 			assert.Empty(t, s.warnings())
 		})

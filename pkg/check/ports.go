@@ -112,7 +112,8 @@ type servicePorts struct {
 type podPorts struct {
 	names    []string
 	declares bool
-	// owned is set when another source of the same Service is its owner.
+	// owned is set when another source of the same Service that can be blamed is
+	// its owner.
 	owned bool
 }
 
@@ -394,14 +395,18 @@ func readSources(
 ) ([]podPorts, bool) {
 	pods := make([]podPorts, len(sources))
 	for i, ref := range sources {
-		pods[i].owned = slices.ContainsFunc(owners[ref], func(o dependency.Ref) bool {
-			return slices.Contains(sources, o)
-		})
 		for _, obj := range g.Objects(ref) {
 			if !pods[i].add(obj) {
 				return nil, false
 			}
 		}
+	}
+	// Only after every source is read, because that tells which can be blamed.
+	for i, ref := range sources {
+		pods[i].owned = slices.ContainsFunc(owners[ref], func(o dependency.Ref) bool {
+			j := slices.Index(sources, o)
+			return j >= 0 && blameRank(o.GroupKind, pods[j].declares) > 0
+		})
 	}
 	return pods, true
 }
@@ -435,7 +440,7 @@ func (p *podPorts) add(obj *unstructured.Unstructured) bool {
 }
 
 // sourcesWithout returns the sources to report when none of them has the port
-// name: those of the highest blameRank above zero. One that another source owns
+// name: those of the highest blameRank above zero. One whose owner can be blamed
 // is not among them, because its ports are changed at its owner.
 func sourcesWithout(sources []dependency.Ref, pods []podPorts, name string) []dependency.Ref {
 	var blamed []dependency.Ref

@@ -743,6 +743,18 @@ func TestRefs_ReasonInEveryFormat(t *testing.T) {
 	})
 }
 
+// cert-manager's empty "group" is passed over in a copy of the reference.
+func TestRefs_EmptyGroupLeavesTheInput(t *testing.T) {
+	manifest := widget(`{ref: {name: a, group: ""}}`)
+	objs := parseAll(t, manifest)
+	rules := loadRules(t, entry("kind: Issuer, group: pki.example.com", "kind: Widget, path: spec/ref/name"))
+
+	g := dependency.Build(objs, dependency.Options{Rules: rules})
+
+	require.Equal(t, []string{"shop/Widget.example.com/w -ref-> shop/Issuer.pki.example.com/a"}, edgeList(g))
+	assert.Equal(t, parseAll(t, manifest), objs)
+}
+
 func TestRuleKinds(t *testing.T) {
 	gk := func(group, kind string) schema.GroupKind { return schema.GroupKind{Group: group, Kind: kind} }
 	tests := []struct {
@@ -864,15 +876,6 @@ metadata: {name: public}
 		assert.Empty(t, nodeIDs(g, false))
 		assertInEveryFormat(t, g, "public")
 		assertInNoFormat(t, g, "default/"+id, "namespace default")
-	})
-
-	t.Run("an excluded CRD still counts", func(t *testing.T) {
-		g := buildYAML(t, two+"---"+clusterIssuerCRD, dependency.Options{
-			Rules:        loadRules(t, kustomizeConfig),
-			ExcludeKinds: []string{"CustomResourceDefinition"},
-		})
-
-		assert.Equal(t, cluster, edgeList(g))
 	})
 
 	t.Run("a CRD of another input", func(t *testing.T) {

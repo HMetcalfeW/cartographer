@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -372,7 +373,7 @@ func TestBuildRESTConfig_NoClientRateLimit(t *testing.T) {
 
 	config, err := buildRESTConfig(newClientConfig(path, ""))
 	require.NoError(t, err)
-	assert.Equal(t, float32(-1), config.QPS)
+	assert.InDelta(t, -1, config.QPS, 0)
 }
 
 func TestApplyDefaultTimeout(t *testing.T) {
@@ -583,7 +584,13 @@ func TestFetch_NotFoundIsSkippedQuietly(t *testing.T) {
 	assert.Len(t, result.Listed, 18)
 
 	assert.Empty(t, logs.At(slog.LevelWarn), "NotFound must not warn")
-	assert.Contains(t, logs.Messages(slog.LevelDebug), "Resource type not served")
+	assert.Equal(t, []logtest.Record{{
+		Level:   slog.LevelDebug,
+		Message: "Resource type not served",
+		Attrs:   map[string]any{"gvr": "networking.k8s.io/v1, Resource=ingresses"},
+	}}, slices.DeleteFunc(logs.At(slog.LevelDebug), func(r logtest.Record) bool {
+		return r.Message != "Resource type not served"
+	}))
 	assert.Empty(t, logs.At(slog.LevelInfo), "progress is not logged")
 }
 
@@ -820,7 +827,7 @@ func TestFetch_AllTypesFailing(t *testing.T) {
 		result, err := fetchObjects(context.Background(), client, Options{Namespace: "default"})
 		require.Error(t, err)
 		assert.Nil(t, result)
-		assert.ErrorIs(t, err, cause)
+		require.ErrorIs(t, err, cause)
 		assert.True(t, apierrors.IsServiceUnavailable(err))
 		assert.Contains(t, err.Error(), "failed to list any resource type (19 failed)")
 		assert.Contains(t, err.Error(), "failed to list deployments")
@@ -1004,7 +1011,7 @@ func TestFetch_OutcomeTable(t *testing.T) {
 				}
 			}
 			if tc.wantIs != nil {
-				assert.ErrorIs(t, err, tc.wantIs)
+				require.ErrorIs(t, err, tc.wantIs)
 			}
 			assert.Equal(t, tc.wantSkipped, result.Skipped)
 

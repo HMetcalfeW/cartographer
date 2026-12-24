@@ -198,7 +198,7 @@ func (o *checkOptions) validate(cmd *cobra.Command, paths []string) ([]dependenc
 func readBaseline(path string) ([]check.Finding, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open baseline: %w", err)
+		return nil, fmt.Errorf("failed to open baseline: %w", printablePath(err))
 	}
 	defer func() { _ = file.Close() }()
 

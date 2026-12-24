@@ -24,8 +24,7 @@ func writeOutput(stdout io.Writer, path string, data []byte) error {
 	}
 
 	// A PathError would print the path a second time.
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 		err = pathErr.Err
 	}
 	return fmt.Errorf("failed to write %q: %w", path, err)

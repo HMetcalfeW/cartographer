@@ -53,8 +53,7 @@ metadata: {name: api-flags, namespace: shop}
 )
 
 func shopRef(kind, name string) dependency.Ref {
-	r := dependency.Ref{Namespace: "shop", Name: name}
-	r.Kind = kind
+	r := dependency.Ref{Namespace: "shop", Name: name, Kind: kind}
 	return r
 }
 
@@ -118,7 +117,7 @@ func countContaining(lines []string, part string) int {
 
 func tableRows(markdown string) []string {
 	var rows []string
-	for _, l := range strings.Split(markdown, "\n") {
+	for l := range strings.SplitSeq(markdown, "\n") {
 		if strings.HasPrefix(l, "| + ") || strings.HasPrefix(l, "| - ") ||
 			strings.HasPrefix(l, "| ~ ") || strings.HasPrefix(l, "| needs it ") {
 			rows = append(rows, l)
@@ -448,7 +447,7 @@ func TestDiff_HostileNames(t *testing.T) {
 		), d.Text())
 	})
 
-	t.Run("JSON keeps the raw text", func(t *testing.T) {
+	t.Run("JSON escapes unprintable runes and decodes to the names", func(t *testing.T) {
 		type link struct{ From, To, Reason string }
 		var doc struct {
 			Resources struct{ Added []string }
@@ -550,8 +549,7 @@ func TestDiff_DiagramLabels(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			from := dependency.Ref{Namespace: tt.namespace, Name: "a"}
-			from.Kind = "ConfigMap"
+			from := dependency.Ref{Namespace: tt.namespace, Name: "a", Kind: "ConfigMap"}
 			d := dependency.Diff{AddedLinks: []dependency.Link{
 				{From: from, To: shopRef("Secret", "s"), Reason: tt.namespace},
 			}}

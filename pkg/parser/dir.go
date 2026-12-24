@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -72,10 +73,10 @@ func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, err
 		return p.visit(path, filepath.Join(dir, rel), d)
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, showPath(err)
 	}
 	if len(p.objs) == 0 {
-		return nil, p.skipped, nil, fmt.Errorf("no Kubernetes objects found under %s", dir)
+		return nil, p.skipped, nil, fmt.Errorf("no Kubernetes objects found under %s", shownPath(dir))
 	}
 	return p.objs, p.skipped, p.sources, nil
 }
@@ -95,10 +96,10 @@ func ParseFile(path string) ([]*unstructured.Unstructured, []Skipped, Sources, e
 func dirRoot(dir string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return "", err
+		return "", showPath(err)
 	}
 	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == chartFile }) {
-		return "", fmt.Errorf("%s is a Helm chart; render it first: "+helmRender, dir, dir)
+		return "", fmt.Errorf("%s is a Helm chart; render it first: "+helmRender, shownPath(dir), shownPath(dir))
 	}
 	return filepath.EvalSymlinks(dir)
 }
@@ -112,7 +113,7 @@ func (p *dirParser) visit(path, name string, d fs.DirEntry) error {
 			if !isManifest(path) {
 				return nil
 			}
-			return fmt.Errorf("%s: broken symlink: %w", name, err)
+			return fmt.Errorf("%s: broken symlink: %w", shownPath(name), showPath(err))
 		}
 		if target.IsDir() {
 			p.skip(name, symlinkDirReason)
@@ -133,7 +134,7 @@ func (p *dirParser) readManifest(path, name string) error {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return showPath(err)
 	}
 	objs, sources, err := parseDocuments(data, name, func(why error) error {
 		p.skip(name, why.Error())
@@ -163,8 +164,29 @@ func isManifest(path string) bool {
 // looks like a template. The chart is left unnamed: dir is known not to be one.
 func fileError(name string, data []byte, err error) error {
 	var invalid decodeError
+	name = shownPath(name)
 	if errors.As(err, &invalid) && bytes.Contains(data, []byte("{{")) {
 		return fmt.Errorf("%s: %w; if this is a Helm template, render the chart first: "+helmRender, name, err, "<chart>")
 	}
 	return fmt.Errorf("%s: %w", name, err)
+}
+
+// shownPath is path as an error names it. A line break or another character that
+// is not printable is written as its Go escape, so that it cannot split the
+// message. Not dependency.PrintableText: the tests of that package import this
+// one.
+func shownPath(path string) string {
+	if !strings.ContainsFunc(path, func(r rune) bool { return !strconv.IsPrint(r) }) {
+		return path
+	}
+	quoted := strconv.Quote(path)
+	return quoted[1 : len(quoted)-1]
+}
+
+// showPath makes an error of the os package name its path as shownPath does.
+func showPath(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		pathErr.Path = shownPath(pathErr.Path)
+	}
+	return err
 }

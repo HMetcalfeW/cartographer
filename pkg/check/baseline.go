@@ -24,8 +24,7 @@ func ReadBaseline(r io.Reader) ([]Finding, error) {
 	}
 	err = json.Unmarshal(data, &file)
 	// The decoder's own message names Go types.
-	var mismatch *json.UnmarshalTypeError
-	if errors.As(err, &mismatch) {
+	if _, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		return nil, errors.New("read baseline: not a report from check -o json")
 	}
 	if err != nil {

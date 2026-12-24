@@ -179,6 +179,20 @@ func TestMain_VerboseLines(t *testing.T) {
 			want: `level=DEBUG msg="Generated tree" lines=`,
 		},
 		{
+			name: "an SVG",
+			run: func(t *testing.T) (int, string) {
+				t.Helper()
+				if !graphvizAvailable() {
+					t.Skip("graphviz not installed")
+				}
+				code, stdout, stderr := run(t, "", "analyze", manifest, "-o", "svg", "--out", "-", "-v")
+				assert.Contains(t, stdout, "<svg")
+				assert.NotContains(t, stdout, "level=")
+				return code, stderr
+			},
+			want: `level=DEBUG msg="GraphViz render complete" format=svg dotPath=`,
+		},
+		{
 			name: "a cluster",
 			run: func(t *testing.T) (int, string) {
 				t.Helper()
@@ -299,7 +313,7 @@ func TestBorrowLogger_WritesPrintableLines(t *testing.T) {
 	t.Cleanup(borrowLogger(&out, &level))
 
 	runes := []string{"\xff", "\ufeff", "\U000e0001"}
-	for r := rune(0); r < 0x2100; r++ {
+	for r := range rune(0x2100) {
 		runes = append(runes, string(r))
 	}
 	for _, r := range runes {
@@ -358,9 +372,14 @@ func TestPrintableLines_ReportsAFailedWrite(t *testing.T) {
 
 	n, err := printableLines{writer}.Write([]byte("level=WARN msg=m\n"))
 
-	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
 	assert.Zero(t, n)
 }
+
+// panicking is a stdin that makes the command that reads it panic.
+type panicking struct{}
+
+func (panicking) Read([]byte) (int, error) { panic("stdin") }
 
 // Main puts back slog's default logger and the log package's writer and flags,
 // which slog.SetDefault changes too.
@@ -369,10 +388,12 @@ func TestMain_RestoresGlobals(t *testing.T) {
 		name     string
 		args     []string
 		wantCode int
+		panics   bool
 	}{
 		{name: "after success", args: []string{"version", "--quiet"}},
 		{name: "after an error", args: []string{"analyze", "no-such-file", "-v"}, wantCode: 2},
 		{name: "after a usage error", args: []string{"--no-such-flag"}, wantCode: 2},
+		{name: "after a panic", args: []string{"analyze", "-"}, panics: true},
 	}
 	callers := []struct {
 		name    string
@@ -394,9 +415,19 @@ func TestMain_RestoresGlobals(t *testing.T) {
 				caller.prepare(t)
 				logger, out, flags := slog.Default(), log.Writer(), log.Flags()
 
-				code, _, stderr := run(t, "", tt.args...)
+				if tt.panics {
+					// Not run, which takes stdin as a string, nor isolate, which
+					// replaces the logger.
+					t.Setenv("HOME", t.TempDir())
+					t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "kubeconfig"))
+					require.PanicsWithValue(t, "stdin", func() {
+						Main(tt.args, panicking{}, io.Discard, io.Discard)
+					})
+				} else {
+					code, _, stderr := run(t, "", tt.args...)
+					require.Equal(t, tt.wantCode, code, stderr)
+				}
 
-				require.Equal(t, tt.wantCode, code, stderr)
 				assert.Same(t, logger, slog.Default())
 				assert.Same(t, out, log.Writer())
 				assert.Equal(t, flags, log.Flags())

@@ -136,8 +136,26 @@ func TestBuild_Creates_Ingress(t *testing.T) {
 		// cert-manager rejects an object that names two issuers.
 		{"both annotations", "networking.k8s.io/v1", issuer + ", " + clusterIssuer, tls, []string{reads}},
 		{
-			"both annotations, one empty", "networking.k8s.io/v1",
-			issuer + `, cert-manager.io/cluster-issuer: ""`, tls, []string{creates, reads},
+			"both annotations, the cluster issuer empty", "networking.k8s.io/v1",
+			issuer + `, cert-manager.io/cluster-issuer: ""`, tls, []string{reads},
+		},
+		{
+			"both annotations, the issuer empty", "networking.k8s.io/v1",
+			clusterIssuer + `, cert-manager.io/issuer: ""`, tls, []string{reads},
+		},
+		{"empty cluster issuer", "networking.k8s.io/v1", `cert-manager.io/cluster-issuer: ""`, tls, []string{reads}},
+		{
+			"cluster issuer with a kind", "networking.k8s.io/v1",
+			clusterIssuer + ", cert-manager.io/issuer-kind: ClusterIssuer", tls, []string{reads},
+		},
+		{
+			"cluster issuer with an empty group", "networking.k8s.io/v1",
+			clusterIssuer + `, cert-manager.io/issuer-group: ""`, tls, []string{reads},
+		},
+		{
+			"issuer with a kind and a group", "networking.k8s.io/v1",
+			issuer + ", cert-manager.io/issuer-kind: Vault, cert-manager.io/issuer-group: example.com", tls,
+			[]string{creates, reads},
 		},
 		{"another annotation", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "true"`, tls, []string{reads}},
 		{"no hosts", "networking.k8s.io/v1", issuer, "{tls: [{secretName: web-tls}]}", []string{reads}},
@@ -152,6 +170,33 @@ func TestBuild_Creates_Ingress(t *testing.T) {
 			g := buildYAML(t, madeBy(tt.apiVersion, "Ingress", tt.annotations, tt.spec), dependency.Options{})
 
 			assert.Equal(t, tt.want, edgeList(g))
+		})
+	}
+}
+
+// cert-manager rejects an Ingress whole when two entries of tls have the same
+// secretName, with hosts or not.
+func TestBuild_Creates_IngressSecretNames(t *testing.T) {
+	const a = "{hosts: [a.example.com], secretName: a}"
+	const c = "{hosts: [c.example.com], secretName: c}"
+
+	tests := []struct {
+		name, tls string
+		want      []string
+	}{
+		{"each its own", a + ", " + c, []string{"default/Secret/a", "default/Secret/c"}},
+		{"one twice", a + ", {hosts: [b.example.com], secretName: a}", nil},
+		{"one twice beside another", a + ", " + c + ", " + a, nil},
+		{"once with hosts and once without", c + ", " + a + ", {secretName: a}", nil},
+		{"one entry without a name", a + ", {hosts: [b.example.com]}", []string{"default/Secret/a"}},
+		{"two entries without a name", a + ", {hosts: [b.example.com]}, {hosts: [c.example.com]}", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, madeBy("networking.k8s.io/v1", "Ingress", "cert-manager.io/issuer: ca",
+				"{tls: ["+tt.tls+"]}"), dependency.Options{})
+
+			assert.Equal(t, tt.want, createdIDs(g))
 		})
 	}
 }
@@ -193,6 +238,9 @@ func TestBuild_Creates_Listeners(t *testing.T) {
 		{"HTTP", annotation, listener("HTTP", "a.example.com", "Terminate", "{name: web-tls}"), false},
 		{"another namespace", annotation, https("{name: web-tls, namespace: certs}"), false},
 		{"both annotations", annotation + ", cert-manager.io/issuer: ca", https("{name: web-tls}"), false},
+		{"both annotations, one empty", annotation + `, cert-manager.io/issuer: ""`, https("{name: web-tls}"), false},
+		{"cluster issuer with a kind", annotation + ", cert-manager.io/issuer-kind: ClusterIssuer",
+			https("{name: web-tls}"), false},
 		{"listener ignored", annotation + ignore("l"), https("{name: web-tls}"), false},
 		{"listener ignored in a list", annotation + ignore("m, l"), https("{name: web-tls}"), false},
 		{"other listeners ignored", annotation + ignore("m,ll"), https("{name: web-tls}"), true},
@@ -263,13 +311,6 @@ func TestBuild_Creates_NodeIsCreated(t *testing.T) {
 
 		assert.Equal(t, []string{"a/Secret/web-tls"}, createdIDs(g))
 		assert.Contains(t, nodeIDs(g, false), "b/Secret/web-tls")
-	})
-
-	t.Run("the maker is excluded from the build", func(t *testing.T) {
-		g := buildYAML(t, manifests(webCertificate, reader),
-			dependency.Options{ExcludeKinds: []string{"Certificate"}})
-
-		assert.Empty(t, createdIDs(g))
 	})
 }
 

@@ -75,10 +75,11 @@ func GenerateJSON(g *Graph) string {
 }
 
 // PrintableJSON writes as \u escapes the runes of an encoded JSON document that
-// strconv.IsPrint rejects: encoding/json leaves those from DEL up raw, and a
-// terminal may obey them. It also writes the "[" of "##[" so, which the GitHub
-// runner reads as a command anywhere in a line. The document decodes to the same
-// text. It must be ASCII outside its strings, as what encoding/json writes is.
+// strconv.IsPrint rejects: of those from DEL up, encoding/json escapes only
+// U+2028 and U+2029, and a terminal may obey the raw ones. It also writes the
+// "[" of "##[" so, which the GitHub runner reads as a command anywhere in a
+// line. The document decodes to the same text. It must be ASCII outside its
+// strings, as what encoding/json writes is.
 func PrintableJSON(doc string) string {
 	var b strings.Builder
 	for _, r := range doc {

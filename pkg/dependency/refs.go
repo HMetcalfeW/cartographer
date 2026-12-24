@@ -113,8 +113,7 @@ func fromFirstDocument(data []byte) ([]byte, error) {
 // decodeError words a YAML error. Its text may quote the file, and for a value
 // of the wrong type it names Go types.
 func decodeError(err error) error {
-	var mismatch *json.UnmarshalTypeError
-	if errors.As(err, &mismatch) {
+	if mismatch, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		return fmt.Errorf("%s has a value of the wrong type (%s)",
 			cmp.Or(mismatch.Field, "the document"), PrintableText(mismatch.Value))
 	}

@@ -204,7 +204,7 @@ func TestFetch_ResultsFollowTableOrder(t *testing.T) {
 func dropConnection(t *testing.T, w http.ResponseWriter) {
 	t.Helper()
 	conn, _, err := w.(http.Hijacker).Hijack()
-	if !assert.NoError(t, err) {
+	if !assert.NoError(t, err) { //nolint:testifylint // require must not be called from a handler
 		return
 	}
 	_, _ = conn.Write([]byte("garbage\r\n\r\n"))
@@ -302,7 +302,7 @@ func TestFetch_ContinueTokenOnPageTwo(t *testing.T) {
 			var skipped []string
 			for _, s := range result.Skipped {
 				skipped = append(skipped, s.Kind.Kind+" "+s.Reason)
-				assert.Error(t, s.Err)
+				require.Error(t, s.Err)
 			}
 			assert.Equal(t, tc.wantSkipped, skipped)
 
