@@ -17,6 +17,8 @@ permissions:
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
 
   release:
     needs: ci
@@ -29,7 +31,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
+
+      # An older tag would move Homebrew and the latest image back.
+      - name: Check that the tag is the newest and not published
+        if: inputs.tag
+        run: |
+          newest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | sed -n 1p)
+          published=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
+          if [ "$TAG" != "$newest" ] || grep -qxF -- "$TAG" <<<"$published"; then
+            echo "::error::Only the newest tag, $newest, can be published, and only once"
+            exit 1
+          fi
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
 
       # GoReleaser pushes the cask after the release is public, so a missing or
       # refused app has to stop the job here.
