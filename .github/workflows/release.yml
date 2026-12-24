@@ -32,23 +32,40 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
 
-      # An older tag would move Homebrew and the latest image back. The ci job of a
-      # manual run tests main as it is now, so the commit of the tag needs its own run.
-      - name: Check that the tag is the newest, tested and not published
-        if: inputs.tag
+      # An older tag would move Homebrew and the latest image back, and a run of another
+      # ref would sign with an identity that the README's `cosign verify` refuses. The ci
+      # job does not show that the commit passed CI on main: a manual run tests main as
+      # it is now, and a tag can be pushed on any commit.
+      - name: Check that this run may publish the tag
         run: |
-          newest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | sed -n 1p)
-          published=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
-          tested=$(gh run list --workflow ci.yml --branch main --event push --status success \
-            --commit "$(git rev-parse HEAD)" --json databaseId --jq length)
-          if [ "$TAG" != "$newest" ] || grep -qxF -- "$TAG" <<<"$published" || [ "$tested" = 0 ]; then
-            echo "::error::Only the newest tag, $newest, can be published, only once and only if CI passed for its commit on main"
+          refuse() {
+            echo "::error::$1"
             exit 1
+          }
+          if [ "$GITHUB_REF" != refs/heads/main ] && [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
+            refuse "This run is of $GITHUB_REF. Start it from main: gh workflow run release.yml -f tag=$TAG"
+          fi
+          newest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | sed -n 1p)
+          if [ "$TAG" != "$newest" ]; then
+            refuse "Only the newest tag, '$newest', can be published, not '$TAG'. Publish that one, or tag a new version"
+          fi
+          published=$(gh release list --limit 100 --json tagName --jq '.[].tagName') && [ -n "$published" ] ||
+            refuse "Could not list the releases. Re-run the job"
+          if grep -qxF -- "$TAG" <<<"$published"; then
+            refuse "$TAG has a release already. Tag a new version, or first delete the release if it is a draft of a failed run"
+          fi
+          commit=$(git rev-parse HEAD)
+          tested=$(gh run list --workflow ci.yml --branch main --event push --status success \
+            --commit "$commit" --json databaseId --jq length) ||
+            refuse "Could not list the CI runs. Re-run the job"
+          if ! [[ $tested =~ ^[1-9][0-9]*$ ]]; then
+            refuse "CI has not passed on main for $commit. If it is still running, re-run this job once it has passed. Else tag a commit of main that passed"
           fi
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
 
       # GoReleaser pushes the cask after the release is public, so a missing or
@@ -63,10 +80,13 @@ jobs:
           repositories: homebrew-tap
           permission-contents: write
 
+      # No caches: any run on main, with its third-party code, can write what this job
+      # would build into the signed release.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -77,6 +97,7 @@ jobs:
         with:
           image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: arm64
+          cache-image: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -96,5 +117,7 @@ jobs:
           version: v2.20.6
           args: release --clean
         env:
+          # The tag that was checked: of two on one commit GoReleaser may pick the other.
+          GORELEASER_CURRENT_TAG: ${{ inputs.tag || github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ steps.tap.outputs.token }}
