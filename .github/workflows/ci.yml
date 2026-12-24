@@ -64,12 +64,13 @@ jobs:
           driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       # Builds the archives, the cask and the images, and publishes nothing. Only a release
-      # joins the images into one manifest and adds their SBOM.
+      # joins the images into one manifest, adds their SBOM and signs, so signing is skipped:
+      # it needs the identity of the release workflow.
       - name: Snapshot release
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.6
-          args: release --snapshot --clean
+          args: release --snapshot --clean --skip=sign
 
   # Not a required check: a newly published advisory must not block an unrelated PR.
   # It does block a release, which needs this whole workflow to pass.

@@ -36,6 +36,17 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
+# Keyless: cosign signs with the GitHub identity of the release workflow.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+
 dockers_v2:
   - id: cartographer
     ids:
@@ -59,6 +70,13 @@ dockers_v2:
       org.opencontainers.image.licenses: "Apache-2.0"
       org.opencontainers.image.description: "CLI tool for visualizing Kubernetes resource dependencies"
 
+# The default args sign with a key.
+docker_signs:
+  - args:
+      - sign
+      - "${artifact}@${digest}"
+      - --yes
+
 homebrew_casks:
   - name: cartographer
     binaries:
@@ -71,7 +89,7 @@ homebrew_casks:
       token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     hooks:
       post:
-        # The binaries are not signed or notarized, so Gatekeeper refuses to run them while quarantined.
+        # The binaries have no Apple signature, so Gatekeeper refuses to run them while quarantined.
         install_steps: |
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/cartographer"]
