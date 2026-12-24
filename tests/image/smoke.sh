@@ -70,6 +70,29 @@ expect_image() {
     fi
 }
 
+# mode PATH: the mode of PATH in the image, or nothing. A folder ends in /.
+mode() {
+    awk -v path="$1" '$NF == path { print substr($1, 1, 10) }' "$WORK/modes"
+}
+
+# The image's user owns none of these files, so what counts is that others may
+# search each folder above FILE and read FILE.
+others_can_read() {
+    local dir
+    dir="$(dirname "$1")"
+    while [ "$dir" != "." ]; do
+        [[ "$(mode "$dir/")" == d????????[xt] ]] || return 1
+        dir="$(dirname "$dir")"
+    done
+    [[ "$(mode "$1")" == -??????r?? ]]
+}
+
+# Leaves the content of the image's files in $WORK/out. A file that is not
+# there is left out.
+image_cat() {
+    tar -xOf "$WORK/image.tar" "$@" >"$WORK/out" 2>"$WORK/err" || true
+}
+
 # ---------- input ----------
 
 cat >"$WORK/missing.yaml" <<'YAML'
@@ -117,12 +140,55 @@ else
     fail "the image runs as a numeric user that is not root" "its user is '$user'"
 fi
 
-licenses=/usr/share/licenses/cartographer
-run --entrypoint cat "$IMAGE" "$licenses/LICENSE" "$licenses/NOTICE"
-if [ "$STATUS" -eq 0 ] && grep -qF "Apache License" "$WORK/out" && grep -qF "Kustomize" "$WORK/out"; then
+# The image has no tools to look at itself with, so read its file system from here.
+RUNS=$((RUNS + 1))
+docker create --name "$PREFIX-$RUNS" "$IMAGE" >/dev/null
+docker export "$PREFIX-$RUNS" >"$WORK/image.tar"
+tar -tf "$WORK/image.tar" >"$WORK/files"
+tar -tvf "$WORK/image.tar" >"$WORK/modes"
+
+licenses=usr/share/licenses/cartographer
+image_cat "$licenses/LICENSE" "$licenses/NOTICE"
+if others_can_read "$licenses/LICENSE" && others_can_read "$licenses/NOTICE" &&
+    grep -qF "Apache License" "$WORK/out" && grep -qF "Kustomize" "$WORK/out"; then
     pass "its user can read LICENSE and NOTICE"
 else
-    fail "its user can read LICENSE and NOTICE" "exit code $STATUS"
+    fail "its user can read LICENSE and NOTICE" "mode '$(mode "$licenses/LICENSE")' and '$(mode "$licenses/NOTICE")'"
+fi
+
+bundle=etc/ssl/certs/ca-certificates.crt
+image_cat "$bundle"
+if others_can_read "$bundle" && grep -qF -- "BEGIN CERTIFICATE" "$WORK/out"; then
+    pass "its user can read the CA certificates, which --cluster needs"
+else
+    fail "its user can read the CA certificates, which --cluster needs" "mode '$(mode "$bundle")'"
+fi
+
+# A scanner that does not know the Alpine release reports no vulnerabilities.
+image_cat etc/os-release usr/lib/os-release
+cp "$WORK/out" "$WORK/os-release"
+image_cat lib/apk/db/installed
+if grep -q '^ID=alpine$' "$WORK/os-release" && grep -q '^VERSION_ID=' "$WORK/os-release" &&
+    grep -qx "P:graphviz" "$WORK/out"; then
+    pass "scanners can read the Alpine release and the package list"
+else
+    fail "scanners can read the Alpine release and the package list" "os-release or lib/apk/db/installed"
+fi
+
+: >"$WORK/err"
+found="$(grep -E '(^|/)(busybox[^/]*|apk|(a|ba|da|k|z|c|tc)?sh)$' "$WORK/files" | tr '\n' ' ' || true)"
+if [ -z "$found" ]; then
+    pass "the image holds no BusyBox, shell or apk"
+else
+    fail "the image holds no BusyBox, shell or apk" "it holds $found"
+fi
+
+# 127 is Docker's exit code for a command that is not there.
+run --entrypoint /bin/sh "$IMAGE" -c 'exit 0'
+if [ "$STATUS" -eq 127 ]; then
+    pass "a shell cannot be started"
+else
+    fail "a shell cannot be started" "exit code $STATUS"
 fi
 
 run "$IMAGE" version
@@ -150,6 +216,10 @@ for format in png svg; do
     run -i --user "$OTHER_USER" --read-only --entrypoint dot "$IMAGE" "-T$format" <"$WORK/graph.dot"
     expect_image "dot draws $format without a warning as another user, read-only" "$format" "$WORK/out"
 done
+
+run -i --read-only --cap-drop ALL --network none --security-opt no-new-privileges \
+    "$IMAGE" analyze - -o png --out - <"$WORK/complete.yaml"
+expect_image "png with a read-only root, no capabilities, no network and no new privileges" png "$WORK/out"
 
 # A relative path, so that the file lands in the image's working directory.
 # The user is the caller's, who owns the mounted folder on Linux.
