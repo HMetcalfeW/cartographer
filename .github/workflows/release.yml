@@ -117,5 +117,7 @@ jobs:
           version: v2.20.6
           args: release --clean
         env:
+          # The tag that was checked: of two on one commit GoReleaser may pick the other.
+          GORELEASER_CURRENT_TAG: ${{ inputs.tag || github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ steps.tap.outputs.token }}
