@@ -7,6 +7,8 @@ DATE=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILD_DIR=build
 IMAGE_CONTEXT=$(BUILD_DIR)/docker
 IMAGE_ARCH=$(shell go env GOHOSTARCH)
+# What `make scan-image` scans: by default the image that `make docker` builds
+IMAGE=cartographer:latest
 VERSION_PKG=github.com/HMetcalfeW/cartographer/cmd/version
 LDFLAGS=-ldflags="-s -w -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).Date=$(DATE)"
 
@@ -19,7 +21,7 @@ INTEGRATION_NS=cartographer-test
 INTEGRATION_BINARY=$(BUILD_DIR)/integration-test/$(BINARY_NAME)
 
 # Targets
-.PHONY: all deps update-deps clean lint test coverhtml build docker docker-test \
+.PHONY: all deps update-deps clean lint test coverhtml build docker docker-test vuln scan-image \
 	integration-cluster-up integration-cluster-down integration-test
 
 all: deps lint test build
@@ -110,3 +112,13 @@ docker:
 # Build the image and check that it works. Nothing is pushed.
 docker-test: docker
 	./tests/image/smoke.sh cartographer:$(VERSION) $(VERSION)
+
+# Known vulnerabilities in the Go code that is called
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+# Known vulnerabilities in the Alpine packages of an image, which is pulled if it is not there.
+# The Go modules are left to `make vuln`: this scanner also reports code that is never called.
+scan-image:
+	go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan image \
+		--x-no-default-plugins --x-plugins os/apk $(IMAGE)
