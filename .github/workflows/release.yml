@@ -17,8 +17,6 @@ permissions:
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
-    with:
-      ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
 
   release:
     needs: ci
@@ -33,14 +31,16 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
 
-      # An older tag would move Homebrew and the latest image back.
-      - name: Check that the tag is the newest and not published
+      # An older tag would move Homebrew and the latest image back. The ci job of a
+      # manual run tests main, so the tag has to be a commit that main took in.
+      - name: Check that the tag is the newest, on main and not published
         if: inputs.tag
         run: |
           newest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | sed -n 1p)
           published=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
-          if [ "$TAG" != "$newest" ] || grep -qxF -- "$TAG" <<<"$published"; then
-            echo "::error::Only the newest tag, $newest, can be published, and only once"
+          if [ "$TAG" != "$newest" ] || grep -qxF -- "$TAG" <<<"$published" ||
+            ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Only the newest tag, $newest, can be published, only once and only from main"
             exit 1
           fi
         env:
