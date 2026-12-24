@@ -68,7 +68,7 @@ cosign verify --certificate-identity-regexp "$id" --certificate-oidc-issuer "$is
 
 cosign verify-blob --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer" \
   --bundle checksums.txt.sigstore.json checksums.txt &&
-  shasum -a 256 --ignore-missing -c checksums.txt
+  shasum -a 256 --ignore-missing -c checksums.txt  # Linux: sha256sum --ignore-missing -c checksums.txt
 ```
 
 ## Quick start
