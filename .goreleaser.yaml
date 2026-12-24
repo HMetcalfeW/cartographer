@@ -77,10 +77,27 @@ homebrew_casks:
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/cartographer"]
           end
 
+release:
+  # The tag message has the highlights.
+  header: |
+    {{ .TagBody }}
+
 changelog:
   sort: asc
+  format: "{{ .Message }}"
   filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
-      - "^ci:"
+    # Only the merge commits, which have the title and number of the pull request.
+    # A feature needs a scope: #33, which has none, was merged after its release.
+    include:
+      - '^(feat\([^)]+\)|fix(\([^)]+\))?): .* \(#\d+\)$'
+      - '^[a-z]+(\([^)]+\))?!: .* \(#\d+\)$'
+  groups:
+    - title: Breaking changes
+      regexp: '^[a-z]+(\([^)]+\))?!:'
+      order: 0
+    - title: Features
+      regexp: '^feat(\([^)]+\))?:'
+      order: 1
+    - title: Fixes
+      regexp: '^fix(\([^)]+\))?:'
+      order: 2

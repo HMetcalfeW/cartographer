@@ -8,8 +8,6 @@
 
 Cartographer reads Kubernetes manifests and shows which objects refer to which, and what is missing: objects, keys and ports.
 
-This page describes the next release. Homebrew and `go install` still give v0.6.0, which has other flags: [README for v0.6.0](https://github.com/HMetcalfeW/cartographer/blob/v0.6.0/README.md).
-
 This picture is made by `cartographer analyze examples/shop.yaml -o mermaid`. The ConfigMap with the dashed border is missing: a CronJob mounts it, and no file declares it.
 
 ```mermaid
@@ -50,7 +48,7 @@ go install github.com/HMetcalfeW/cartographer@latest
 
 You can also download a binary from the [releases page](https://github.com/HMetcalfeW/cartographer/releases). PNG and SVG output need [Graphviz](https://graphviz.org/download/) (`brew install graphviz`).
 
-**Container image.** `ghcr.io/hmetcalfew/cartographer` is published from the next release on. It has Graphviz and no Helm. Its working directory is `/work`, and it does not run as root. Use `-i` to pipe manifests in, and mount a folder to read or write files. These commands use an example from a clone of this repository:
+**Container image.** `ghcr.io/hmetcalfew/cartographer` has Graphviz and no Helm. Its working directory is `/work`, and it does not run as root. Use `-i` to pipe manifests in, and mount a folder to read or write files. These commands use an example from a clone of this repository:
 
 ```bash
 docker run --rm -i ghcr.io/hmetcalfew/cartographer analyze - -o png --out - < examples/shop.yaml > shop.png
@@ -574,7 +572,7 @@ nameReference:
 
 Go 1.27 or later. `make lint` runs golangci-lint. `make test` runs the tests with the race detector, which needs a C compiler, and fails under 85% coverage. `make build` puts binaries in `build/`. `make docker` builds the image.
 
-A pushed version tag runs the release workflow: binaries, a GitHub release, the Homebrew cask and the container image. The binaries are not signed, so the cask removes the macOS quarantine attribute.
+A pushed version tag runs the release workflow: binaries, a GitHub release, the Homebrew cask and the container image. The message of the tag, without its first line, opens the release notes. The binaries are not signed, so the cask removes the macOS quarantine attribute.
 
 Issues and pull requests are welcome. Please include tests.
 
