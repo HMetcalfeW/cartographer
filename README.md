@@ -584,7 +584,7 @@ nameReference:
 
 ## Development
 
-Go 1.27 or later. `make lint` runs golangci-lint. `make test` runs the tests with the race detector, which needs a C compiler, and fails under 85% coverage. `make build` puts binaries in `build/`. `make docker` builds the image.
+Go 1.27 or later. `make lint` runs golangci-lint. `make test` runs the tests with the race detector, which needs a C compiler, and fails under 85% coverage. `make build` puts binaries in `build/`. `make docker` builds the image. `make vuln` runs govulncheck, and `make scan-image` scans that image with OSV-Scanner.
 
 A pushed version tag runs the release workflow: binaries, a GitHub release, the Homebrew cask and the container image. The message of the tag, without its first line, opens the release notes. cosign signs the checksums and the image. The binaries have no Apple signature, so the cask removes the macOS quarantine attribute. A GitHub App with write access to `homebrew-tap` pushes the cask; the workflow reads its client ID from the variable `HOMEBREW_APP_CLIENT_ID` and its key from the secret `HOMEBREW_APP_PRIVATE_KEY`. If the workflow of the newest tag has to be fixed before anything is published, `gh workflow run release.yml -f tag=v1.2.3` publishes that tag with the workflow of `main`.
 
