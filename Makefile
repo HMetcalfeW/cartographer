@@ -117,6 +117,8 @@ docker-test: docker
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
-# Known vulnerabilities in the packages of an image. The image is pulled if it is not there.
+# Known vulnerabilities in the Alpine packages of an image, which is pulled if it is not there.
+# The Go modules are left to `make vuln`: this scanner also reports code that is never called.
 scan-image:
-	go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan image $(IMAGE)
+	go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan image \
+		--x-no-default-plugins --x-plugins os/apk $(IMAGE)
