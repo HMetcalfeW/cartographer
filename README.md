@@ -48,7 +48,7 @@ go install github.com/HMetcalfeW/cartographer@latest
 
 You can also download a binary from the [releases page](https://github.com/HMetcalfeW/cartographer/releases). PNG and SVG output need [Graphviz](https://graphviz.org/download/) (`brew install graphviz`).
 
-**Container image.** `ghcr.io/hmetcalfew/cartographer` has Graphviz and no Helm. Its working directory is `/work`, and it does not run as root. Use `-i` to pipe manifests in, and mount a folder to read or write files. These commands use an example from a clone of this repository:
+**Container image.** `ghcr.io/hmetcalfew/cartographer` has Graphviz, and no Helm or shell, so CI jobs that run inside an image (`container:` in GitHub Actions, `image:` in GitLab) cannot use it; use `docker run`. Its working directory is `/work`, it does not run as root, and it works with `--read-only --cap-drop ALL --network none --security-opt no-new-privileges`. Use `-i` to pipe manifests in, and mount a folder to read or write files. These commands use an example from a clone of this repository:
 
 ```bash
 docker run --rm -i ghcr.io/hmetcalfew/cartographer analyze - -o png --out - < examples/shop.yaml > shop.png
