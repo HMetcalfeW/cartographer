@@ -25,6 +25,8 @@ jobs:
       actions: read
       contents: write
       packages: write
+      # cosign asks for the identity that it signs with.
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

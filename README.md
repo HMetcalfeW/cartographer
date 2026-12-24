@@ -57,6 +57,20 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/hmetcalfew/ca
 
 On Linux, `--user` is needed to write into a mounted folder, or to read a kubeconfig that only you can read.
 
+**Signatures.** Releases after v0.7.0 sign the container image and `checksums.txt` with [cosign](https://github.com/sigstore/cosign), as the release workflow of this repository. Older releases are not signed. To check them with cosign 3, download `checksums.txt`, `checksums.txt.sigstore.json` and your archive from the releases page into one folder, and run this in it:
+
+```bash
+id='^https://github\.com/HMetcalfeW/cartographer/\.github/workflows/release\.yml@refs/(tags/v[^/]+|heads/main)$'
+issuer=https://token.actions.githubusercontent.com
+
+cosign verify --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer" \
+  ghcr.io/hmetcalfew/cartographer:latest
+
+cosign verify-blob --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer" \
+  --bundle checksums.txt.sigstore.json checksums.txt &&
+  shasum -a 256 --ignore-missing -c checksums.txt
+```
+
 ## Quick start
 
 ### Draw a Helm chart
@@ -572,7 +586,7 @@ nameReference:
 
 Go 1.27 or later. `make lint` runs golangci-lint. `make test` runs the tests with the race detector, which needs a C compiler, and fails under 85% coverage. `make build` puts binaries in `build/`. `make docker` builds the image.
 
-A pushed version tag runs the release workflow: binaries, a GitHub release, the Homebrew cask and the container image. The message of the tag, without its first line, opens the release notes. The binaries are not signed, so the cask removes the macOS quarantine attribute. A GitHub App with write access to `homebrew-tap` pushes the cask; the workflow reads its client ID from the variable `HOMEBREW_APP_CLIENT_ID` and its key from the secret `HOMEBREW_APP_PRIVATE_KEY`. If the workflow of the newest tag has to be fixed before anything is published, `gh workflow run release.yml -f tag=v1.2.3` publishes that tag with the workflow of `main`.
+A pushed version tag runs the release workflow: binaries, a GitHub release, the Homebrew cask and the container image. The message of the tag, without its first line, opens the release notes. cosign signs the checksums and the image. The binaries have no Apple signature, so the cask removes the macOS quarantine attribute. A GitHub App with write access to `homebrew-tap` pushes the cask; the workflow reads its client ID from the variable `HOMEBREW_APP_CLIENT_ID` and its key from the secret `HOMEBREW_APP_PRIVATE_KEY`. If the workflow of the newest tag has to be fixed before anything is published, `gh workflow run release.yml -f tag=v1.2.3` publishes that tag with the workflow of `main`.
 
 Issues and pull requests are welcome. Please include tests.
 
