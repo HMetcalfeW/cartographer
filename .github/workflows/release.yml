@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  # For a tag whose own run could not publish it: runs the workflow of main.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish
+        required: true
 
 permissions:
   contents: read
@@ -23,13 +29,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
-      # GoReleaser pushes the cask after the release is public, so an expired token
-      # would leave Homebrew on the old version.
-      - name: Check the Homebrew token
-        run: test "$(gh api repos/HMetcalfeW/homebrew-tap --jq .permissions.push)" = true
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      # GoReleaser pushes the cask after the release is public, so a missing or
+      # refused app has to stop the job here.
+      - name: Get a token for the Homebrew tap
+        id: tap
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: HMetcalfeW
+          repositories: homebrew-tap
+          permission-contents: write
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -65,4 +77,4 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ steps.tap.outputs.token }}
