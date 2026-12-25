@@ -87,6 +87,8 @@ homebrew_casks:
       owner: HMetcalfeW
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    # Homebrew users stay on the last full release while the newest tag is a pre-release.
+    skip_upload: auto
     hooks:
       post:
         # The binaries have no Apple signature, so Gatekeeper refuses to run them while quarantined.
@@ -96,6 +98,8 @@ homebrew_casks:
           end
 
 release:
+  # A release candidate must stay out of GitHub's "latest", so a pre-release tag is marked as a pre-release.
+  prerelease: auto
   # The tag message has the highlights.
   header: |
     {{ .TagBody }}
