@@ -370,7 +370,7 @@ func missingTargetPorts(g *dependency.Graph) []partCandidate {
 func selectedSources(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
 	selected := make(map[dependency.Ref][]dependency.Ref)
 	for _, e := range g.Edges {
-		if slices.ContainsFunc(e.Reasons, func(r dependency.Reason) bool { return r.Name == reasonSelector }) {
+		if slices.ContainsFunc(e.Reasons, isSelector) {
 			selected[e.From] = append(selected[e.From], e.To)
 		}
 	}
@@ -381,7 +381,7 @@ func selectedSources(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
 func ownersOf(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
 	owners := make(map[dependency.Ref][]dependency.Ref)
 	for _, e := range g.Edges {
-		if slices.ContainsFunc(e.Reasons, func(r dependency.Reason) bool { return r.Name == reasonOwner }) {
+		if slices.ContainsFunc(e.Reasons, isOwner) {
 			owners[e.To] = append(owners[e.To], e.From)
 		}
 	}

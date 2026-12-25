@@ -403,7 +403,7 @@ func TestPath_Reasons(t *testing.T) {
 	got := g.Path(nodeRef(t, g, "front"), nodeRef(t, g, "tls"))
 
 	require.Len(t, got, 2)
-	assert.Equal(t, []dependency.Reason{{Name: "selector"}}, got[0].Reasons)
+	assert.Equal(t, []dependency.Reason{{Name: "selector", Class: dependency.SelectorLink}}, got[0].Reasons)
 	assert.Equal(t, []dependency.Reason{{Name: "volume"}}, got[1].Reasons)
 }
 
