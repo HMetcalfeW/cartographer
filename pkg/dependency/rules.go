@@ -452,7 +452,7 @@ func (b *builder) addOwners(src source, obj *unstructured.Unstructured) {
 			looseGroup: true,
 			referrer:   src.ref,
 		})
-		b.link(from, src.ref, Reason{Name: "ownerRef"})
+		b.link(from, src.ref, Reason{Name: "ownerRef", Class: OwnerLink})
 	}
 }
 

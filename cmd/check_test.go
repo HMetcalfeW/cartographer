@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1142,4 +1143,83 @@ func TestCheckCommand_ImagesHelp(t *testing.T) {
 	assert.Contains(t, stdout, `no digest and either no tag or the tag "latest"`)
 	assert.Contains(t, stdout, "cartographer check ./manifests --images")
 	assert.Contains(t, stdout, "Also report images that have no digest and either no tag or the tag latest")
+}
+
+// Without -o, the extension of --out picks the format of the report.
+func TestCheckCommand_FormatFromExtension(t *testing.T) {
+	input := writeTestInput(t, brokenShop)
+
+	tests := []struct {
+		file   string
+		args   []string
+		format string
+	}{
+		{file: "report.json", format: formatJSON},
+		{file: "REPORT.JSON", format: formatJSON},
+		{file: "report.txt", format: formatText},
+		{file: "report", format: formatText},
+		{file: "comment.md", format: formatText},
+		{file: "report.log", format: formatText},
+		{file: "report.json", args: []string{"-o", "text"}, format: formatText},
+		{file: "report.json", args: []string{"-o", "github"}, format: formatGitHub},
+		{file: "report.txt", args: []string{"-o", "json"}, format: formatJSON},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(append([]string{tt.file}, tt.args...), " "), func(t *testing.T) {
+			_, want, _ := run(t, "", "check", input, "-o", tt.format)
+			file := filepath.Join(t.TempDir(), tt.file)
+
+			code, stdout, stderr := run(t, "", append([]string{"check", input, "--out", file}, tt.args...)...)
+
+			require.Equal(t, exitFound, code, stderr)
+			assert.Empty(t, stdout)
+			assert.Empty(t, stderr)
+			assertContent(t, file, want)
+		})
+	}
+
+	t.Run("a .json report is accepted as a baseline", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "baseline.json")
+		code, _, stderr := run(t, "", "check", input, "--out", file)
+		require.Equal(t, exitFound, code, stderr)
+
+		code, _, stderr = run(t, "", "check", input, "--baseline", file)
+
+		assert.Equal(t, exitOK, code, stderr)
+	})
+
+	for name, args := range map[string][]string{"no --out": nil, "--out -": {"--out", "-"}} {
+		t.Run(name+" is text on stdout", func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			_, want, _ := run(t, "", "check", input, "-o", formatText)
+
+			code, stdout, stderr := run(t, "", append([]string{"check", input}, args...)...)
+
+			require.Equal(t, exitFound, code, stderr)
+			assert.Equal(t, want, stdout)
+			assert.NoFileExists(t, "-")
+		})
+	}
+
+	for _, format := range []string{"xml", ""} {
+		t.Run("unknown format "+strconv.Quote(format), func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "report.json")
+
+			code, stdout, stderr := run(t, "", "check", input, "-o", format, "--out", file)
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, fmt.Sprintf("unknown output format %q: use text, json or github", format))
+			assert.NoFileExists(t, file)
+		})
+	}
+
+	t.Run("help", func(t *testing.T) {
+		code, stdout, stderr := run(t, "", "check", "--help")
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.Contains(t, stdout, "-o, --output format")
+		assert.Contains(t, stdout, "Report format: text, json or github (default: from the extension of --out, else text)")
+		assert.NotContains(t, stdout, `(default "text")`)
+	})
 }

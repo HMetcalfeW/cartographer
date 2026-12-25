@@ -93,7 +93,7 @@ func (w *dotWriter) writeNode(n Node, indent string) {
 
 func writeDOTEdge(sb *strings.Builder, e Edge) {
 	style := ""
-	if class := classOf(e); class != referenceEdge {
+	if class := classOf(e); class != ReferenceLink {
 		style = ", style=" + edgeStyles[class].line
 	}
 	fmt.Fprintf(sb, "  %s -> %s [tooltip=\"%s\"%s];\n",
@@ -112,7 +112,7 @@ func writeDOTLegend(sb *strings.Builder, nodes []Node, edges []Edge) {
 			missing = true
 		}
 	}
-	drawn := make(map[edgeClass]bool)
+	drawn := make(map[LinkClass]bool)
 	for _, e := range edges {
 		drawn[classOf(e)] = true
 	}
@@ -128,7 +128,7 @@ func writeDOTLegend(sb *strings.Builder, nodes []Node, edges []Edge) {
 		}
 	}
 	for class, style := range edgeStyles {
-		if drawn[edgeClass(class)] {
+		if drawn[LinkClass(class)] {
 			fmt.Fprintf(sb, "    <TR><TD>%s</TD><TD>%s</TD></TR>\n", style.line, style.name)
 		}
 	}
