@@ -287,6 +287,10 @@ func (b *builder) linkReference(src source, r rule, holder map[string]any, ref r
 		return
 	}
 	b.link(src.ref, to, Reason{Name: r.reason, Optional: optional})
+	// Without a default kind, as at a resource backend, no port or section is named.
+	if !r.fromFile && r.target != (schema.GroupKind{}) {
+		b.mentions = append(b.mentions, mention{reasonLink{src.ref, to, r.reason}, holder})
+	}
 }
 
 // reference returns what the name in holder means under r, and false if it
