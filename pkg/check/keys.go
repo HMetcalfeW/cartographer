@@ -46,23 +46,17 @@ type keyVolume struct {
 	items    []map[string]any
 }
 
-// keyLink finds the target of a keyRead among the links of the graph.
-type keyLink struct {
-	from         dependency.Ref
-	kind         schema.GroupKind
-	name, reason string
-}
-
 // missingKeys returns the keys that are read from a declared ConfigMap or
 // Secret which does not have them.
 func (c *checker) missingKeys(g *dependency.Graph) []partCandidate {
-	targets := keyTargets(g)
 	var found []partCandidate
 	for _, n := range g.Nodes {
 		for _, obj := range g.Objects(n.Ref) {
 			for _, r := range requiredKeys(obj) {
-				for _, to := range targets[keyLink{n.Ref, r.kind, r.name, r.reason}] {
-					if !c.declared[to] {
+				for _, to := range c.targets[targetLink{r.kind, namedLink{n.Ref, r.reason, r.name}}] {
+					// A pod reads from its own namespace only, but the graph may
+					// guess that a name is meant in another.
+					if to.Namespace != n.Namespace || !c.declared[to] {
 						continue
 					}
 					missing, assumed := lacksKey(to, g.Objects(to), r.key)
@@ -76,22 +70,6 @@ func (c *checker) missingKeys(g *dependency.Graph) []partCandidate {
 		}
 	}
 	return found
-}
-
-func keyTargets(g *dependency.Graph) map[keyLink][]dependency.Ref {
-	targets := make(map[keyLink][]dependency.Ref)
-	for _, e := range g.Edges {
-		// A pod reads from its own namespace only, but the graph may guess that
-		// a name is meant in another.
-		if keyFields[e.To.GroupKind] == nil || e.To.Namespace != e.From.Namespace {
-			continue
-		}
-		for _, r := range e.Reasons {
-			link := keyLink{e.From, e.To.GroupKind, e.To.Name, r.Name}
-			targets[link] = append(targets[link], e.To)
-		}
-	}
-	return targets
 }
 
 // lacksKey reports whether key is missing from objs, the declarations of to,

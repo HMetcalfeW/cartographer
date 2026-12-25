@@ -155,6 +155,12 @@ type partCandidate struct {
 	unread   bool
 }
 
+// targetLink is a namedLink to objects of one kind.
+type targetLink struct {
+	kind schema.GroupKind
+	namedLink
+}
+
 type checker struct {
 	opts     Options
 	declared map[dependency.Ref]bool
@@ -165,6 +171,10 @@ type checker struct {
 	baseline     map[Finding]bool
 	// made holds the objects that something in the input makes, declared or not.
 	made map[dependency.Ref]bool
+	// The links of the graph, as the rules about parts of objects look them up:
+	// by name, what each object selects, and what owns each object.
+	targets          map[targetLink][]dependency.Ref
+	selected, owners map[dependency.Ref][]dependency.Ref
 }
 
 // Run reports the references of g to objects that g does not declare. It does
@@ -248,11 +258,12 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 		ignores:      make(map[dependency.Ref][]dependency.Pattern),
 		baseline:     make(map[Finding]bool, len(opts.Baseline)),
 		made:         make(map[dependency.Ref]bool),
+		targets:      make(map[targetLink][]dependency.Ref),
+		selected:     make(map[dependency.Ref][]dependency.Ref),
+		owners:       make(map[dependency.Ref][]dependency.Ref),
 	}
 	for _, e := range g.Edges {
-		if slices.ContainsFunc(e.Reasons, creates) {
-			c.made[e.To] = true
-		}
+		c.index(e)
 	}
 	for _, n := range g.Nodes {
 		// A derived graph may have left out the maker and its link.
@@ -273,6 +284,23 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 		c.baseline[f] = true
 	}
 	return c
+}
+
+// index records what e links.
+func (c *checker) index(e dependency.Edge) {
+	for _, r := range e.Reasons {
+		if creates(r) {
+			c.made[e.To] = true
+		}
+		link := targetLink{e.To.GroupKind, namedLink{e.From, r.Name, e.To.Name}}
+		c.targets[link] = append(c.targets[link], e.To)
+	}
+	if slices.ContainsFunc(e.Reasons, isSelector) {
+		c.selected[e.From] = append(c.selected[e.From], e.To)
+	}
+	if slices.ContainsFunc(e.Reasons, isOwner) {
+		c.owners[e.To] = append(c.owners[e.To], e.From)
+	}
 }
 
 func (c *checker) candidates(g *dependency.Graph) []candidate {

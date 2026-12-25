@@ -119,9 +119,9 @@ type podPorts struct {
 
 // missingPorts returns the ports that are named and not there.
 func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
-	found := missingBackendPorts(g)
+	found := c.missingBackendPorts(g)
 	unread := !c.readsPodSources()
-	for _, x := range missingTargetPorts(g) {
+	for _, x := range c.missingTargetPorts(g) {
 		x.unread = unread
 		found = append(found, x)
 	}
@@ -130,8 +130,7 @@ func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
 
 // missingBackendPorts returns the ports that an object names and the Service it
 // names does not have.
-func missingBackendPorts(g *dependency.Graph) []partCandidate {
-	services := linkedTargets(g, serviceKind)
+func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, n := range g.Nodes {
 		rule, ok := backendRules[n.GroupKind]
@@ -146,7 +145,8 @@ func missingBackendPorts(g *dependency.Graph) []partCandidate {
 				if !known || !ok {
 					continue
 				}
-				to, lacks := lackingService(g, services[namedLink{n.Ref, rule.reason, name}], namespace, want)
+				services := c.targets[targetLink{serviceKind, namedLink{n.Ref, rule.reason, name}}]
+				to, lacks := lackingService(g, services, namespace, want)
 				if !lacks {
 					continue
 				}
@@ -333,8 +333,7 @@ func entries(v any) (found []map[string]any, ok bool) {
 
 // missingTargetPorts returns the named targetPorts of a Service that no pod it
 // selects has.
-func missingTargetPorts(g *dependency.Graph) []partCandidate {
-	selected, owners := selectedSources(g), ownersOf(g)
+func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, n := range g.Nodes {
 		if n.GroupKind != serviceKind {
@@ -345,13 +344,13 @@ func missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if !ok || s.external || s.headless || len(s.targets) == 0 {
 			continue
 		}
-		sources := selected[n.Ref]
+		sources := c.selected[n.Ref]
 		// A Service selects pods of its own namespace only. The graph also guesses
 		// sources elsewhere, and one of those may be the one that has the name.
 		if slices.ContainsFunc(sources, func(r dependency.Ref) bool { return r.Namespace != n.Namespace }) {
 			continue
 		}
-		pods, ok := readSources(g, sources, owners)
+		pods, ok := readSources(g, sources, c.owners)
 		if !ok {
 			continue
 		}
@@ -363,29 +362,6 @@ func missingTargetPorts(g *dependency.Graph) []partCandidate {
 		}
 	}
 	return found
-}
-
-// selectedSources returns the pod sources that the graph links to each object
-// by its selector.
-func selectedSources(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
-	selected := make(map[dependency.Ref][]dependency.Ref)
-	for _, e := range g.Edges {
-		if slices.ContainsFunc(e.Reasons, isSelector) {
-			selected[e.From] = append(selected[e.From], e.To)
-		}
-	}
-	return selected
-}
-
-// ownersOf returns the owners that the graph links to each object.
-func ownersOf(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
-	owners := make(map[dependency.Ref][]dependency.Ref)
-	for _, e := range g.Edges {
-		if slices.ContainsFunc(e.Reasons, isOwner) {
-			owners[e.To] = append(owners[e.To], e.From)
-		}
-	}
-	return owners
 }
 
 // readSources reads the ports of each source. ok is false when one cannot be
