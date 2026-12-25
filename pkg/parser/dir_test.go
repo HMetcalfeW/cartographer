@@ -2,9 +2,12 @@ package parser_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
 	"github.com/stretchr/testify/assert"
@@ -14,6 +17,7 @@ import (
 
 const (
 	kustomizeSkip = "files are read as written; for the built result run kustomize build"
+	irregularSkip = "not a regular file"
 	helmHint      = "; if this is a Helm template, render the chart first: helm template <chart> | cartographer analyze -"
 	valuesYAML    = "replicaCount: 2\nimage:\n  repository: nginx\n"
 )
@@ -34,6 +38,32 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 func symlink(t *testing.T, target, link string) {
 	t.Helper()
 	require.NoError(t, os.Symlink(target, link))
+}
+
+func mkfifo(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no FIFO files")
+	}
+	out, err := exec.CommandContext(t.Context(), "mkfifo", path).CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+// finishes ends the run when read does not return soon. It panics, because only
+// the end of the process stops a read of a device, which takes more memory all
+// the time.
+func finishes(t *testing.T, read func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		read()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		panic(t.Name() + ": the read did not return")
+	}
 }
 
 func objectNames(objs []*unstructured.Unstructured) []string {
@@ -271,6 +301,107 @@ func TestParseDir_Symlinks(t *testing.T) {
 		assert.Nil(t, objs)
 		assert.Nil(t, skipped)
 	})
+}
+
+// Reading a pipe or a device may never end.
+func TestParseDir_NotARegularFile(t *testing.T) {
+	skippedEntry := []parser.Skipped{{Path: "b.yaml", Reason: irregularSkip}}
+
+	tests := []struct {
+		name string
+		// setup adds an entry to dir, which holds the ConfigMap "a".
+		setup   func(t *testing.T, dir string)
+		want    []string
+		skipped []parser.Skipped
+	}{
+		{
+			name: "a FIFO",
+			setup: func(t *testing.T, dir string) {
+				t.Helper()
+				mkfifo(t, filepath.Join(dir, "b.yaml"))
+			},
+			want: []string{"a"}, skipped: skippedEntry,
+		},
+		{
+			name: "a link to a FIFO",
+			setup: func(t *testing.T, dir string) {
+				t.Helper()
+				pipe := filepath.Join(t.TempDir(), "pipe")
+				mkfifo(t, pipe)
+				symlink(t, pipe, filepath.Join(dir, "b.yaml"))
+			},
+			want: []string{"a"}, skipped: skippedEntry,
+		},
+		{
+			name: "a link to a device",
+			setup: func(t *testing.T, dir string) {
+				t.Helper()
+				if runtime.GOOS == "windows" {
+					t.Skip("Windows has no /dev/zero")
+				}
+				symlink(t, "/dev/zero", filepath.Join(dir, "b.yaml"))
+			},
+			want: []string{"a"}, skipped: skippedEntry,
+		},
+		{
+			name: "a link to a regular file is read",
+			setup: func(t *testing.T, dir string) {
+				t.Helper()
+				outside := t.TempDir()
+				writeFiles(t, outside, map[string]string{"b.yaml": configMap("linked")})
+				symlink(t, filepath.Join(outside, "b.yaml"), filepath.Join(dir, "b.yaml"))
+			},
+			want: []string{"a", "linked"},
+		},
+		{
+			name: "a FIFO with another extension is ignored",
+			setup: func(t *testing.T, dir string) {
+				t.Helper()
+				mkfifo(t, filepath.Join(dir, "b.txt"))
+			},
+			want: []string{"a"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"a.yaml": configMap("a")})
+			tt.setup(t, dir)
+
+			var (
+				objs    []*unstructured.Unstructured
+				skipped []parser.Skipped
+				err     error
+			)
+			finishes(t, func() { objs, skipped, _, err = parser.ParseDir(dir) })
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, objectNames(objs))
+			assert.Equal(t, under(dir, tt.skipped...), skipped)
+		})
+	}
+}
+
+// A path that the caller names is read whatever it is, such as /dev/stdin.
+func TestParseFile_Pipe(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	mkfifo(t, pipe)
+
+	var (
+		objs              []*unstructured.Unstructured
+		writeErr, readErr error
+	)
+	finishes(t, func() {
+		written := make(chan error)
+		go func() { written <- os.WriteFile(pipe, []byte(configMap("piped")), 0o600) }()
+		objs, _, _, readErr = parser.ParseFile(pipe)
+		writeErr = <-written
+	})
+
+	require.NoError(t, writeErr)
+	require.NoError(t, readErr)
+	assert.Equal(t, []string{"piped"}, objectNames(objs))
 }
 
 func TestParseDir_FileErrors(t *testing.T) {

@@ -20,6 +20,7 @@ const (
 	helmRender       = "helm template %s | cartographer analyze -"
 	kustomizeReason  = "files are read as written; for the built result run kustomize build"
 	symlinkDirReason = "symlink to a directory"
+	irregularReason  = "not a regular file"
 )
 
 // Skipped is a file, document or link that ParseDir or ParseFile did not read
@@ -38,7 +39,8 @@ type dirParser struct {
 // as ParseYAML does, except that a document which is not a Kubernetes object is
 // returned as Skipped instead of failing. Entries whose names start with a dot
 // are not read, kustomization files are Skipped, and symlinked directories are
-// not entered. The Sources name each file as dir joined with its path below dir.
+// not entered. A manifest name that is not a regular file, after a symlink, is
+// Skipped too. The Sources name each file as dir joined with its path below dir.
 // A Helm chart and a directory without any object are errors. The latter is
 // returned with the Skipped entries, so that the caller can say why; with any
 // other error they are nil.
@@ -82,7 +84,8 @@ func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, err
 }
 
 // ParseFile reads one file as ParseDir reads a manifest that it finds, whatever
-// the name of the file ends in. A file without any object is not an error.
+// the name of the file ends in. The caller chose path, so a pipe or a device,
+// such as /dev/stdin, is read too. A file without any object is not an error.
 func ParseFile(path string) ([]*unstructured.Unstructured, []Skipped, Sources, error) {
 	p := dirParser{sources: Sources{}}
 	if err := p.readManifest(path, path); err != nil {
@@ -107,7 +110,8 @@ func dirRoot(dir string) (string, error) {
 // visit handles one entry that is not a directory. path is what to read and name
 // is what to report; they differ when dir was a symlink.
 func (p *dirParser) visit(path, name string, d fs.DirEntry) error {
-	if d.Type()&fs.ModeSymlink != 0 {
+	mode := d.Type()
+	if mode&fs.ModeSymlink != 0 {
 		target, err := os.Stat(path)
 		if err != nil {
 			if !isManifest(path) {
@@ -119,8 +123,14 @@ func (p *dirParser) visit(path, name string, d fs.DirEntry) error {
 			p.skip(name, symlinkDirReason)
 			return nil
 		}
+		mode = target.Mode()
 	}
 	if !isManifest(path) {
+		return nil
+	}
+	// Reading a pipe or a device may never end.
+	if !mode.IsRegular() {
+		p.skip(name, irregularReason)
 		return nil
 	}
 	return p.readManifest(path, name)
