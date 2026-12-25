@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/check"
 	"github.com/HMetcalfeW/cartographer/pkg/cluster"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -204,7 +205,7 @@ func (o *checkOptions) validate(cmd *cobra.Command, paths []string) ([]dependenc
 func readBaseline(path string) ([]check.Finding, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open baseline: %w", printablePath(err))
+		return nil, fmt.Errorf("failed to open baseline: %w", printable.PathError(err))
 	}
 	defer func() { _ = file.Close() }()
 

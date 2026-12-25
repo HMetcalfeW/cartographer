@@ -413,7 +413,7 @@ func (in *input) readStdin(stdin io.Reader) error {
 func (in *input) readPath(path string, asFound bool) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("failed to read input file: %w", printablePath(err))
+		return fmt.Errorf("failed to read input file: %w", printable.PathError(err))
 	}
 	in.title = baseName(path)
 	if info.IsDir() {
@@ -425,22 +425,13 @@ func (in *input) readPath(path string, asFound bool) error {
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("failed to read input file: %w", printablePath(err))
+		return fmt.Errorf("failed to read input file: %w", printable.PathError(err))
 	}
 	if err := in.parse(data, path); err != nil {
 		return err
 	}
 	nameFile(in.sources, path)
 	return nil
-}
-
-// printablePath makes an error of the os package name its path on one line: the
-// path comes from outside, and a line break in it would split the message.
-func printablePath(err error) error {
-	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-		pathErr.Path = printable.Text(pathErr.Path)
-	}
-	return err
 }
 
 // nameFile gives the sources the file that parser.ParseYAML is not told.
