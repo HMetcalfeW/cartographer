@@ -119,6 +119,13 @@ func TestRun_BackendPorts(t *testing.T) {
 			"shop/Ingress/in", "ingressBackend", "http"},
 		{"Ingress namespace field means nothing", ingress("{service: {name: web, namespace: other, port: {number: 80}}}"),
 			"shop/Ingress/in", "ingressBackend", "80"},
+		{"Ingress service block beside serviceName",
+			ingress("{serviceName: web, name: web, port: {number: 9}, service: {name: web, port: {number: 80}}}"),
+			"shop/Ingress/in", "ingressBackend", "80"},
+		{"Ingress service block with a serviceName", ingress("{service: {name: web, serviceName: web, port: {number: 80}}}"),
+			"shop/Ingress/in", "ingressBackend", "80"},
+		{"route that writes a serviceName", route("HTTPRoute", "{name: web, serviceName: web, port: 80}"),
+			"shop/HTTPRoute/in", "backendRef", "80"},
 		{"HTTPRoute", route("HTTPRoute", "{name: web, port: 80}"), "shop/HTTPRoute/in", "backendRef", "80"},
 		{"GRPCRoute", route("GRPCRoute", "{name: web, port: 80}"), "shop/GRPCRoute/in", "backendRef", "80"},
 		{"TLSRoute", route("TLSRoute", "{name: web, port: 80}"), "shop/TLSRoute/in", "backendRef", "80"},
@@ -153,8 +160,11 @@ func TestRun_BackendPorts(t *testing.T) {
 // The graph links each of these to the Service, and none has a port to check.
 func TestRun_BackendPortsOfOtherFields(t *testing.T) {
 	for name, manifest := range map[string]string{
-		"serviceName": ingress("{serviceName: web, port: {number: 80}}"),
-		"resource":    ingress("{resource: {kind: Service, name: web, port: {number: 80}}}"),
+		"serviceName":                          ingress("{serviceName: web, port: {number: 80}}"),
+		"serviceName beside a name, in a rule": ingress("{serviceName: web, name: web, port: {number: 80}}"),
+		"serviceName beside a name, as the default": inShop("networking.k8s.io/v1", "Ingress",
+			"{backend: {serviceName: web, name: web, port: {number: 80}}}"),
+		"resource": ingress("{resource: {kind: Service, name: web, port: {number: 80}}}"),
 		"extensions Ingress": inShop("extensions/v1beta1", "Ingress",
 			"{rules: [{http: {paths: [{backend: {service: {name: web, port: {number: 80}}}}]}}]}"),
 	} {

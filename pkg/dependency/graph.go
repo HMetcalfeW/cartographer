@@ -141,8 +141,9 @@ type reasonLink struct {
 // References returns the mappings in the objects of from that name to for
 // reason, in input order: those that hold the name, so a "port" or "sectionName"
 // is next to it. Only built-in field rules whose field has a default kind record
-// them: selectors, owners, bindings, scale targets and refs files have none. The
-// caller must not modify them.
+// them: selectors, owners, bindings, scale targets and refs files have none, nor
+// has the "serviceName" of an old Ingress backend. The caller must not modify
+// them.
 func (g *Graph) References(from, to Ref, reason string) []map[string]any {
 	return g.references[reasonLink{from, to, reason}]
 }

@@ -316,6 +316,29 @@ func TestGraph_References_None(t *testing.T) {
 	}
 }
 
+// An old Ingress backend is linked, and the "name" and "port" beside its
+// "serviceName" are not read.
+func TestGraph_References_OldIngressBackend(t *testing.T) {
+	const backend = "{serviceName: web, name: web, port: {number: 9}}"
+	ingress := func(apiVersion, spec string) string {
+		return object(apiVersion, "Ingress", "in", "", "spec: "+spec)
+	}
+
+	for name, manifest := range map[string]string{
+		"in a rule":      ingress("networking.k8s.io/v1", "{rules: [{http: {paths: [{backend: "+backend+"}]}}]}"),
+		"as the default": ingress("networking.k8s.io/v1", "{backend: "+backend+"}"),
+		"extensions":     ingress("extensions/v1beta1", "{backend: "+backend+"}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := buildYAML(t, manifest, dependency.Options{})
+			require.Equal(t, []string{"default/Ingress/in -ingressBackend-> default/Service/web"}, edgeList(g))
+
+			assert.Empty(t, g.References(refFrom(t, g, "default/Ingress/in"),
+				refFrom(t, g, "default/Service/web"), "ingressBackend"))
+		})
+	}
+}
+
 func TestBuiltInGroup(t *testing.T) {
 	for group, want := range map[string]bool{
 		"":                  true,
