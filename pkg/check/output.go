@@ -82,7 +82,8 @@ func (r Report) Text() string {
 
 // warns reports whether f is a warning, and not a break.
 func (f Finding) warns() bool {
-	return f.Reason == reasonUnpinnedImage || f.Reason == reasonEmptySelector
+	_, ok := optInRuleOf(f.Reason)
+	return ok
 }
 
 // message says what f found, without its level, as one printable line.
@@ -104,12 +105,10 @@ func (f Finding) reference() string {
 
 // problem says what is wrong with the reference, as one printable line.
 func (f Finding) problem() string {
-	switch {
-	case f.Reason == reasonUnpinnedImage:
-		return "image has no fixed tag or digest"
-	case f.Reason == reasonEmptySelector:
-		return "selects no pods in the input"
-	case f.ofOwnPort():
+	if rule, ok := optInRuleOf(f.Reason); ok {
+		return rule.problem
+	}
+	if f.ofOwnPort() {
 		return fmt.Sprintf(`port "%s" not in its container`, dependency.PrintableText(f.Port))
 	}
 	return f.part() + "not in input"
@@ -143,19 +142,19 @@ func (r Report) summaryLine() string {
 }
 
 func (r Report) summary() string {
-	var parts []string
-	images, selectors := r.count(reasonUnpinnedImage), r.count(reasonEmptySelector)
+	var parts, warnings []string
+	broken := len(r.Findings)
+	for _, rule := range optInRules {
+		if n := r.count(rule.reason); n > 0 {
+			broken -= n
+			warnings = append(warnings, counted(n, rule.singular, rule.plural))
+		}
+	}
 	// With skips, "0 broken references" says that the run passed.
 	if len(r.Findings) > 0 || len(r.Skipped) > 0 {
-		broken := len(r.Findings) - images - selectors
 		parts = append(parts, counted(broken, "broken reference", "broken references"))
 	}
-	if images > 0 {
-		parts = append(parts, counted(images, "unpinned image", "unpinned images"))
-	}
-	if selectors > 0 {
-		parts = append(parts, counted(selectors, "empty selector", "empty selectors"))
-	}
+	parts = append(parts, warnings...)
 	if len(r.Skipped) > 0 {
 		parts = append(parts, fmt.Sprintf("%d skipped (%s)", len(r.Skipped), r.skipCounts()))
 	}

@@ -23,7 +23,22 @@ const (
 	whyBaselined = "baselined"
 )
 
+// optInRule is a rule that runs only when Options turn it on. What it finds is a
+// warning, and not a break.
+type optInRule struct {
+	reason, problem, singular, plural string
+	enabled                           func(Options) bool
+}
+
 var (
+	// optInRules has the order of the summary.
+	optInRules = []optInRule{
+		{reasonUnpinnedImage, "image has no fixed tag or digest", "unpinned image", "unpinned images",
+			func(o Options) bool { return o.Images }},
+		{reasonEmptySelector, "selects no pods in the input", "empty selector", "empty selectors",
+			func(o Options) bool { return o.Selectors }},
+	}
+
 	persistentVolumeKind = schema.GroupKind{Kind: "PersistentVolume"}
 
 	// whyOrder is the order in which the escapes apply.
@@ -203,14 +218,22 @@ func Run(g *dependency.Graph, opts Options) Report {
 	// over is not reported as out of date.
 	for _, f := range opts.Baseline {
 		// An entry of an opt-in rule can only be judged when the rule ran.
-		ran := (opts.Images || f.Reason != reasonUnpinnedImage) &&
-			(opts.Selectors || f.Reason != reasonEmptySelector)
-		if !matched[f] && ran {
+		rule, optIn := optInRuleOf(f.Reason)
+		if !matched[f] && (!optIn || rule.enabled(opts)) {
 			report.Stale++
 		}
 	}
 
 	return report
+}
+
+// optInRuleOf returns the opt-in rule that reports reason.
+func optInRuleOf(reason string) (optInRule, bool) {
+	i := slices.IndexFunc(optInRules, func(r optInRule) bool { return r.reason == reason })
+	if i < 0 {
+		return optInRule{}, false
+	}
+	return optInRules[i], true
 }
 
 // sourcesByID takes the source of the first declaration of each object of g.
