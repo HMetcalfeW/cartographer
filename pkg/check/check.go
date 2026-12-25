@@ -24,6 +24,8 @@ const (
 )
 
 var (
+	persistentVolumeKind = schema.GroupKind{Kind: "PersistentVolume"}
+
 	// whyOrder is the order in which the escapes apply.
 	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated, whyBaselined}
 
@@ -293,9 +295,9 @@ func (c *checker) escape(x candidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
-	// A volume works without its claim, and may be reserved for one that a
-	// StatefulSet creates later.
-	case x.reason.Optional || x.reason.Name == "claimRef":
+	// A PersistentVolume works without its claim, and may be reserved for a claim
+	// that a StatefulSet creates later.
+	case x.reason.Optional || x.reason.Name == "claimRef" && x.from.GroupKind == persistentVolumeKind:
 		return whyOptional
 	case c.opts.Read != nil && !c.opts.Read(x.to.GroupKind):
 		return whyUnread

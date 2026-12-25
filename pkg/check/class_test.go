@@ -139,3 +139,33 @@ func TestRun_EmptySelectorsBesideRefsRules(t *testing.T) {
 		})
 	}
 }
+
+func TestRun_ClaimRefOfOtherKinds(t *testing.T) {
+	const (
+		refs = "{kind: PersistentVolumeClaim, fieldSpecs: [{kind: Widget, path: spec/claimRef/name}, " +
+			"{kind: PersistentVolume, group: example.com, path: spec/claimRef/name}]}"
+		claim = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: other, namespace: shop}"
+	)
+	custom := func(kind string) string {
+		return "apiVersion: example.com/v1\nkind: " + kind + "\nmetadata: {name: w, namespace: shop}\n" +
+			"spec: {claimRef: {name: data}}"
+	}
+
+	for kind, id := range map[string]string{
+		"Widget":           "shop/Widget.example.com/w",
+		"PersistentVolume": "shop/PersistentVolume.example.com/w",
+	} {
+		t.Run("a custom "+kind+" needs its claim", func(t *testing.T) {
+			g := buildRefs(t, []string{refs}, custom(kind), claim)
+
+			assertFindings(t, check.Run(g, check.Options{}),
+				check.Finding{From: id, To: "shop/PersistentVolumeClaim/data", Reason: "claimRef"})
+		})
+	}
+
+	t.Run("a PersistentVolume works without its claim", func(t *testing.T) {
+		report := check.Run(build(t, reservedVolume, claim), check.Options{})
+
+		assertOutcome(t, report, missingClaim, "optional")
+	})
+}

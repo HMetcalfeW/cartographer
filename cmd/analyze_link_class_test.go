@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -87,6 +88,24 @@ nameReference:
     fieldSpecs:
       - {kind: Deployment, path: metadata/annotations/ownerRef}
 `
+	claimRefs = `
+nameReference:
+  - kind: PersistentVolumeClaim
+    fieldSpecs:
+      - {kind: Widget, path: spec/claimRef/name}
+`
+	claimWidget = `
+apiVersion: example.com/v1
+kind: Widget
+metadata: {name: w, namespace: shop}
+spec: {claimRef: {name: data}}
+`
+	claimData = `
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data, namespace: shop}
+`
+	claimFinding = "shop/Widget.example.com/w -> shop/PersistentVolumeClaim/data (claimRef): not in input"
 )
 
 // refsFlag writes refs to a file and returns the flag that reads the file.
@@ -169,6 +188,62 @@ func TestAnalyzeCommand_RealLinks(t *testing.T) {
 			assert.Equal(t, 4, strings.Count(mermaid, " -.-> "), mermaid)
 			assert.Equal(t, 1, strings.Count(mermaid, " ==> "), mermaid)
 			assert.NotContains(t, mermaid, " --> ")
+		})
+	}
+}
+
+func TestAnalyzeCommand_RefsClaimRef_Check(t *testing.T) {
+	refs := refsFlag(t, claimRefs)
+	wants := map[string]string{
+		"text":   claimFinding,
+		"json":   `"reason": "claimRef"`,
+		"github": "::error ",
+	}
+	for format, want := range wants {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, claimWidget, "check", "-", "-o", format, refs)
+
+			require.Equal(t, 1, code, stderr)
+			assert.Contains(t, stdout, want)
+			assert.Contains(t, stdout, "claimRef")
+		})
+	}
+
+	t.Run("the claim is in the input", func(t *testing.T) {
+		code, stdout, stderr := run(t, claimWidget+"---"+claimData, "check", "-", refs)
+
+		require.Equal(t, 0, code, stderr)
+		assert.Empty(t, stdout)
+	})
+
+	t.Run("a PersistentVolume works without its claim", func(t *testing.T) {
+		const volume = "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: v}\n" +
+			"spec: {claimRef: {namespace: shop, name: data}}\n"
+
+		code, stdout, stderr := run(t, claimWidget+"---"+claimData+"---\n"+volume+
+			"---\napiVersion: v1\nkind: PersistentVolume\nmetadata: {name: u}\n"+
+			"spec: {claimRef: {namespace: shop, name: gone}}\n", "check", "-", refs)
+
+		require.Equal(t, 0, code, stderr)
+		assert.Equal(t, "0 broken references; 1 skipped (1 optional)\n", stdout)
+	})
+}
+
+func TestAnalyzeCommand_RefsClaimRef_Diff(t *testing.T) {
+	refs := refsFlag(t, claimRefs)
+	dir := writeDir(t, map[string]string{"old.yaml": claimWidget + "---" + claimData, "new.yaml": claimWidget})
+	wants := map[string]string{
+		"text":     "! broken reference " + claimFinding,
+		"json":     `"broken": [` + "\n    {",
+		"markdown": "### Broken by this change",
+	}
+	for format, want := range wants {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, "", "diff",
+				filepath.Join(dir, "old.yaml"), filepath.Join(dir, "new.yaml"), "-o", format, refs)
+
+			require.Equal(t, exitFound, code, stderr)
+			assert.Contains(t, stdout, want)
 		})
 	}
 }
