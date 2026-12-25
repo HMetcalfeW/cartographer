@@ -89,7 +89,6 @@ func TestMain_UsageErrors(t *testing.T) {
 	}
 }
 
-// A runtime error is printed once, without the usage hint.
 // An empty value, as an unset shell variable gives, is not a flag left out.
 func TestMain_EmptyFlagValue(t *testing.T) {
 	manifest := writeTestInput(t, multiResourceYAML)
@@ -231,6 +230,7 @@ func TestRejectEmptyFlags(t *testing.T) {
 	}
 }
 
+// A runtime error is printed once, without the usage hint.
 func TestMain_RuntimeErrors(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent.yaml")
 
