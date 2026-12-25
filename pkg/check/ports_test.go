@@ -150,6 +150,23 @@ func TestRun_BackendPorts(t *testing.T) {
 	}
 }
 
+// The graph links each of these to the Service, and none has a port to check.
+func TestRun_BackendPortsOfOtherFields(t *testing.T) {
+	for name, manifest := range map[string]string{
+		"serviceName": ingress("{serviceName: web, port: {number: 80}}"),
+		"resource":    ingress("{resource: {kind: Service, name: web, port: {number: 80}}}"),
+		"extensions Ingress": inShop("extensions/v1beta1", "Ingress",
+			"{rules: [{http: {paths: [{backend: {service: {name: web, port: {number: 80}}}}]}}]}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := build(t, manifest, portService("{ports: [{port: 81}]}"))
+			require.Len(t, g.Edges, 1)
+
+			assertNothing(t, check.Run(g, check.Options{}))
+		})
+	}
+}
+
 func TestRun_BackendPortsOfAServiceWithoutAny(t *testing.T) {
 	for name, service := range map[string]string{
 		"no spec":  "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}",
