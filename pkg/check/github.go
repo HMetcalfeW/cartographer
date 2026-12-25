@@ -5,11 +5,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 // What GitHub decodes in a workflow command. Neither has the line breaks, as
-// dependency.PrintableText leaves none.
+// printable.Text leaves none.
 var (
 	messageEscapes = strings.NewReplacer("%", "%25")
 	// A ":" or "," would end a property.
@@ -35,7 +35,7 @@ func (r Report) GitHub() string {
 		if at.File != "" {
 			// GitHub matches it with the path in the repository.
 			file := filepath.ToSlash(filepath.Clean(at.File))
-			mark = fmt.Sprintf("file=%s,line=%d,", propertyEscapes.Replace(dependency.PrintableText(file)), at.Line)
+			mark = fmt.Sprintf("file=%s,line=%d,", propertyEscapes.Replace(printable.Text(file)), at.Line)
 		}
 		fmt.Fprintf(&b, "::%s %stitle=cartographer::%s\n", command, mark, messageEscapes.Replace(message))
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
@@ -675,7 +676,7 @@ func TestRefs_ReasonInEveryFormat(t *testing.T) {
 	require.Len(t, g.Edges, 1)
 	require.Equal(t, reason, g.Edges[0].Reasons[0].Name)
 
-	printable := dependency.PrintableText(reason)
+	escaped := printable.Text(reason)
 	assertPrintable := func(t *testing.T, output string) {
 		t.Helper()
 		for _, raw := range []string{"\x1b", "\u009b", "\u202e"} {
@@ -687,7 +688,7 @@ func TestRefs_ReasonInEveryFormat(t *testing.T) {
 		tree := dependency.GenerateTree(g, dependency.TreeOptions{})
 
 		assertPrintable(t, tree)
-		assert.Contains(t, tree, printable+"\n")
+		assert.Contains(t, tree, escaped+"\n")
 		assert.Equal(t, 4, strings.Count(tree, "\n"), tree)
 	})
 
@@ -737,7 +738,7 @@ func TestRefs_ReasonInEveryFormat(t *testing.T) {
 		text := diff.Text()
 
 		assertPrintable(t, text)
-		assert.Contains(t, text, "("+printable+")\n")
+		assert.Contains(t, text, "("+escaped+")\n")
 		assert.Equal(t, 3, strings.Count(text, "\n"), text)
 	})
 

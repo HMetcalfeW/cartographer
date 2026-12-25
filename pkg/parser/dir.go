@@ -183,8 +183,7 @@ func fileError(name string, data []byte, err error) error {
 
 // shownPath is path as an error names it. A line break or another character that
 // is not printable is written as its Go escape, so that it cannot split the
-// message. Not dependency.PrintableText: the tests of that package import this
-// one.
+// message.
 func shownPath(path string) string {
 	if !strings.ContainsFunc(path, func(r rune) bool { return !strconv.IsPrint(r) }) {
 		return path

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -34,7 +36,7 @@ var (
 )
 
 // mermaidText escapes s for a quoted label.
-func mermaidText(s string) string { return mermaidEscaper.Replace(PrintableText(s)) }
+func mermaidText(s string) string { return mermaidEscaper.Replace(printable.Text(s)) }
 
 // GenerateMermaid produces a Mermaid flowchart (left-to-right) with resources
 // color-coded by category via classDef directives, in subgraphs by namespace

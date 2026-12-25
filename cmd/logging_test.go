@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/cartographer/internal/logtest"
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -54,7 +54,7 @@ func assertPrintable(t *testing.T, text string) []string {
 	require.True(t, strings.HasSuffix(text, "\n"), "%q", text)
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	for _, line := range lines {
-		assert.Equal(t, dependency.PrintableText(line), line, "%q", line)
+		assert.Equal(t, printable.Text(line), line, "%q", line)
 	}
 	return lines
 }
@@ -308,7 +308,7 @@ func TestBorrowLogger_WritesPrintableLines(t *testing.T) {
 
 		text := out.String()
 		require.Equal(t, 1, strings.Count(text, "\n"), "%q", text)
-		require.Equal(t, dependency.PrintableText(strings.TrimSuffix(text, "\n"))+"\n", text, "%q", r)
+		require.Equal(t, printable.Text(strings.TrimSuffix(text, "\n"))+"\n", text, "%q", r)
 	}
 }
 

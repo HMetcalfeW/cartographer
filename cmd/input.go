@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/cluster"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
@@ -432,7 +433,7 @@ func (in *input) readPath(path string, asFound bool) error {
 // path comes from outside, and a line break in it would split the message.
 func printablePath(err error) error {
 	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-		pathErr.Path = dependency.PrintableText(pathErr.Path)
+		pathErr.Path = printable.Text(pathErr.Path)
 	}
 	return err
 }
@@ -475,10 +476,10 @@ func (in *input) noteSkipped(skipped []parser.Skipped) {
 func (in *input) parse(data []byte, source string) error {
 	objs, sources, err := parser.ParseYAML(data)
 	if err != nil {
-		return fmt.Errorf("failed to parse YAML content: %s: %w", dependency.PrintableText(source), err)
+		return fmt.Errorf("failed to parse YAML content: %s: %w", printable.Text(source), err)
 	}
 	if len(objs) == 0 {
-		return fmt.Errorf("no Kubernetes objects in %s", dependency.PrintableText(source))
+		return fmt.Errorf("no Kubernetes objects in %s", printable.Text(source))
 	}
 	in.objs, in.sources = objs, sources
 	return nil
@@ -523,7 +524,7 @@ func printNotices(cmd *cobra.Command, global *globalOptions, notices []string) {
 		return
 	}
 	for _, notice := range notices {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", dependency.PrintableText(notice))
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", printable.Text(notice))
 	}
 }
 

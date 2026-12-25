@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/HMetcalfeW/cartographer/cmd/version"
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -88,7 +88,7 @@ func errorText(err error) string {
 	lines := strings.Split(err.Error(), "\n")
 	for i, line := range lines {
 		text := strings.TrimLeft(line, "\t")
-		lines[i] = line[:len(line)-len(text)] + dependency.PrintableText(text)
+		lines[i] = line[:len(line)-len(text)] + printable.Text(text)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -125,7 +125,7 @@ func withoutTime(groups []string, a slog.Attr) slog.Attr {
 type printableLines struct{ w io.Writer }
 
 func (p printableLines) Write(line []byte) (int, error) {
-	text := dependency.PrintableText(strings.TrimSuffix(string(line), "\n"))
+	text := printable.Text(strings.TrimSuffix(string(line), "\n"))
 	if _, err := io.WriteString(p.w, text+"\n"); err != nil {
 		return 0, err
 	}

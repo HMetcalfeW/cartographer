@@ -28,7 +28,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/tools/pager"
 
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -381,7 +381,7 @@ func loadError(loader clientcmd.ClientConfig, err error) error {
 func onOneLine(err error, paths []string) error {
 	msg := err.Error()
 	for _, path := range paths {
-		msg = strings.ReplaceAll(msg, path, dependency.PrintableText(path))
+		msg = strings.ReplaceAll(msg, path, printable.Text(path))
 	}
 	if msg == err.Error() {
 		return err

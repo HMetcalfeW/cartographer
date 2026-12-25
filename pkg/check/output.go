@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -54,9 +54,9 @@ func (l location) String() string {
 	if l.Line == 0 {
 		return ""
 	}
-	at := fmt.Sprintf("at %s:%d", dependency.PrintableText(cmp.Or(l.File, stdinName)), l.Line)
+	at := fmt.Sprintf("at %s:%d", printable.Text(cmp.Or(l.File, stdinName)), l.Line)
 	if l.Template != "" {
-		at += " (" + dependency.PrintableText(l.Template) + ")"
+		at += " (" + printable.Text(l.Template) + ")"
 	}
 	return at
 }
@@ -93,14 +93,14 @@ func (f Finding) message() string {
 
 // reference names the reference that f is about, as one printable line.
 func (f Finding) reference() string {
-	from := dependency.PrintableText(f.From)
+	from := printable.Text(f.From)
 	switch {
 	case f.warns():
-		return from + " -> " + dependency.PrintableText(f.To)
+		return from + " -> " + printable.Text(f.To)
 	case f.ofOwnPort():
-		return fmt.Sprintf("%s (%s)", from, dependency.PrintableText(f.Reason))
+		return fmt.Sprintf("%s (%s)", from, printable.Text(f.Reason))
 	}
-	return fmt.Sprintf("%s -> %s (%s)", from, dependency.PrintableText(f.To), dependency.PrintableText(f.Reason))
+	return fmt.Sprintf("%s -> %s (%s)", from, printable.Text(f.To), printable.Text(f.Reason))
 }
 
 // problem says what is wrong with the reference, as one printable line.
@@ -109,7 +109,7 @@ func (f Finding) problem() string {
 		return rule.problem
 	}
 	if f.ofOwnPort() {
-		return fmt.Sprintf(`port "%s" not in its container`, dependency.PrintableText(f.Port))
+		return fmt.Sprintf(`port "%s" not in its container`, printable.Text(f.Port))
 	}
 	return f.part() + "not in input"
 }
@@ -124,11 +124,11 @@ func (f Finding) ofOwnPort() bool {
 func (f Finding) part() string {
 	switch {
 	case f.Key != "":
-		return `key "` + dependency.PrintableText(f.Key) + `" `
+		return `key "` + printable.Text(f.Key) + `" `
 	case f.Port != "":
-		return "port " + dependency.PrintableText(f.Port) + " "
+		return "port " + printable.Text(f.Port) + " "
 	case f.Section != "":
-		return `section "` + dependency.PrintableText(f.Section) + `" `
+		return `section "` + printable.Text(f.Section) + `" `
 	}
 	return ""
 }
@@ -217,5 +217,5 @@ func (r Report) JSON() string {
 	}
 	// Encoding strings and numbers into a Builder cannot fail.
 	_ = enc.Encode(doc)
-	return dependency.PrintableJSON(b.String())
+	return printable.JSON(b.String())
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/check"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
@@ -45,7 +46,7 @@ func TestRun_ReasonFromARefsFile(t *testing.T) {
 		text := report.Text()
 
 		assertPrintable(t, text)
-		assert.Contains(t, text, "("+dependency.PrintableText(reason)+"): not in input\n")
+		assert.Contains(t, text, "("+printable.Text(reason)+"): not in input\n")
 		assert.Equal(t, 2, strings.Count(text, "\n"), text)
 	})
 
