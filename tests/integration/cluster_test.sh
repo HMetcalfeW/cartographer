@@ -77,6 +77,18 @@ if [ ! -x "$BINARY" ]; then
     exit 1
 fi
 
+# The XXXXXX has to end the template: BSD mktemp leaves it as written before a suffix.
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cartographer-integration-XXXXXX")
+# bash 3.2 exits 0 after an unbound variable when an EXIT trap is set.
+FINISHED=0
+cleanup() {
+    local rc=$?
+    rm -rf "$TMP_DIR"
+    [ "$FINISHED$rc" != 00 ] || rc=1
+    exit "$rc"
+}
+trap cleanup EXIT
+
 # ---------- test 1: namespace-scoped JSON ----------
 
 bold "1. Test: --cluster --namespace $NAMESPACE -o json"
@@ -134,7 +146,7 @@ bold "4. Test: --cluster -A -o json"
 # Write to a temp file — all-namespaces output can be hundreds of KB
 # (every system ClusterRole/Binding), which exceeds shell variable limits
 # on some CI runners.
-ALL_NS_FILE=$(mktemp /tmp/cartographer-allns-XXXXXX.json)
+ALL_NS_FILE="$TMP_DIR/all-namespaces.json"
 "$BINARY" analyze --cluster --context "$CONTEXT" -A -o json > "$ALL_NS_FILE"
 
 assert_file_contains "All-ns has nodes"      "$ALL_NS_FILE" '"nodes"'
@@ -142,7 +154,6 @@ assert_file_contains "All-ns has the version" "$ALL_NS_FILE" '"schemaVersion": 1
 assert_file_contains "All-ns has our deploy" "$ALL_NS_FILE" "$NAMESPACE/Deployment/web"
 assert_file_contains "All-ns has ClusterRoles"        "$ALL_NS_FILE" 'ClusterRole/'
 assert_file_contains "All-ns has ClusterRoleBindings" "$ALL_NS_FILE" 'ClusterRoleBinding/'
-rm -f "$ALL_NS_FILE"
 
 echo ""
 
@@ -150,7 +161,7 @@ echo ""
 
 bold "5. Test: config-driven exclusion (exclude Service kind)"
 
-FILTER_CONFIG=$(mktemp /tmp/cartographer-test-XXXXXX.yaml)
+FILTER_CONFIG="$TMP_DIR/exclude-kind.yaml"
 cat > "$FILTER_CONFIG" <<'EOF'
 exclude:
   kinds:
@@ -158,7 +169,6 @@ exclude:
 EOF
 
 FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json)
-rm -f "$FILTER_CONFIG"
 
 assert_not_contains "Service excluded by kind" "$FILTERED_OUT" "$NAMESPACE/Service/web-svc"
 assert_contains "Deployment still present"     "$FILTERED_OUT" "$NAMESPACE/Deployment/web"
@@ -169,7 +179,7 @@ echo ""
 
 bold "6. Test: config-driven exclusion (exclude web-svc by name)"
 
-NAME_CONFIG=$(mktemp /tmp/cartographer-test-XXXXXX.yaml)
+NAME_CONFIG="$TMP_DIR/exclude-name.yaml"
 cat > "$NAME_CONFIG" <<'EOF'
 exclude:
   names:
@@ -177,7 +187,6 @@ exclude:
 EOF
 
 NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json)
-rm -f "$NAME_CONFIG"
 
 assert_not_contains "web-svc excluded by name" "$NAME_OUT" "$NAMESPACE/Service/web-svc"
 assert_contains "Deployment still present"      "$NAME_OUT" "$NAMESPACE/Deployment/web"
@@ -194,7 +203,7 @@ assert_not_contains "no custom kinds in Mermaid without --refs" "$MERMAID_OUT" '
 PLAIN_ALL_NS=$("$BINARY" analyze --cluster --context "$CONTEXT" -A -o json | { grep -F 'Widget' || true; })
 assert_not_contains "no custom kinds with -A without --refs"    "$PLAIN_ALL_NS" 'Widget'
 
-ERR_FILE=$(mktemp /tmp/cartographer-stderr-XXXXXX)
+ERR_FILE="$TMP_DIR/stderr"
 
 REFS_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" --refs "$REFS" -o json 2>"$ERR_FILE") ||
     { cat "$ERR_FILE" >&2; exit 1; }
@@ -210,9 +219,15 @@ assert_contains "Widget names its Secret"      "$REFS_OUT" '"reason": "secretNam
 CHECK_RC=0
 CHECK_OUT=$("$BINARY" check --cluster --context "$CONTEXT" -A --refs "$REFS" 2>"$ERR_FILE") || CHECK_RC=$?
 CHECK_ERR=$(cat "$ERR_FILE")
-rm -f "$ERR_FILE"
 
-assert_contains "check exits 1" "exit $CHECK_RC" "exit 1"
+if [ "$CHECK_RC" -eq 1 ]; then
+    green "  PASS: check exits 1"
+    PASS=$((PASS + 1))
+else
+    red "  FAIL: check exits 1 — got exit $CHECK_RC"
+    printf '%s\n' "$CHECK_ERR" >&2
+    FAIL=$((FAIL + 1))
+fi
 assert_contains "check finds the missing WidgetClass" "$CHECK_OUT" \
     "$NAMESPACE/Widget.example.com/loose -> WidgetClass.example.com/missing (className): not in input"
 assert_not_contains "check does not report the existing class" "$CHECK_OUT" 'WidgetClass.example.com/standard'
@@ -224,6 +239,7 @@ echo ""
 
 # ---------- summary ----------
 
+FINISHED=1
 bold "=== Results ==="
 green "Passed: $PASS"
 if [ "$FAIL" -gt 0 ]; then
