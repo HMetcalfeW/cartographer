@@ -1223,3 +1223,24 @@ func TestCheckCommand_FormatFromExtension(t *testing.T) {
 		assert.NotContains(t, stdout, `(default "text")`)
 	})
 }
+
+// A check without findings writes nothing, which would leave the manifest empty.
+func TestCheckCommand_OutIsInput(t *testing.T) {
+	t.Run("a manifest without findings", func(t *testing.T) {
+		input := writeTestInput(t, lonelyYAML)
+
+		assertRefused(t, input, map[string]string{input: lonelyYAML}, "check", input)
+	})
+
+	t.Run("a baseline is refreshed in place", func(t *testing.T) {
+		input := writeTestInput(t, brokenShop)
+		baseline := writeBaseline(t, brokenShop)
+
+		code, _, stderr := run(t, "", "check", input, "--baseline", baseline, "--out", baseline)
+
+		assert.Equal(t, exitOK, code, stderr)
+		data, err := os.ReadFile(baseline)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"schemaVersion"`)
+	})
+}

@@ -141,6 +141,9 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 	if err != nil {
 		return err
 	}
+	if err := opts.output.checkNotRead(in); err != nil {
+		return err
+	}
 
 	g := in.fullGraph()
 	report := check.Run(g, check.Options{

@@ -4,13 +4,20 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/HMetcalfeW/cartographer/pkg/parser"
 )
 
 func assertContent(t *testing.T, path, want string) {
@@ -185,4 +192,263 @@ spec: {containers: [{name: api, image: "api:1"}]}
 			assert.Equal(t, loud, quiet)
 		})
 	}
+}
+
+func TestCheckNotRead(t *testing.T) {
+	file := writeTestInput(t, multiResourceYAML)
+	from := func(path string) *input {
+		return &input{sources: parser.Sources{&unstructured.Unstructured{}: {File: path}}}
+	}
+
+	tests := []struct {
+		name    string
+		out     string
+		inputs  []*input
+		refused bool
+	}{
+		{name: "the file of the second input", out: file, inputs: []*input{from(""), from(file)}, refused: true},
+		{name: "no --out", inputs: []*input{from(file)}},
+		{name: "objects of stdin", out: file, inputs: []*input{from("")}},
+		{name: "objects of a cluster", out: file, inputs: []*input{{}}},
+		{name: "a device that was read", out: os.DevNull, inputs: []*input{from(os.DevNull)}},
+		{name: "an --out that is absent", out: filepath.Join(t.TempDir(), "absent"), inputs: []*input{from(file)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			options := outputOptions{out: tt.out}
+
+			err := options.checkNotRead(tt.inputs...)
+
+			if !tt.refused {
+				assert.NoError(t, err)
+				return
+			}
+			var usage usageError
+			require.ErrorAs(t, err, &usage)
+			assert.EqualError(t, err, fmt.Sprintf("--out %q is a file that objects were read from", tt.out))
+		})
+	}
+}
+
+// refusedOut is the message for an --out that would replace a manifest.
+func refusedOut(path string) string {
+	return fmt.Sprintf("Error: --out %q is a file that objects were read from\n", path)
+}
+
+// assertRefused asserts that args exit 2 because of out, and that no file in
+// keep has changed.
+func assertRefused(t *testing.T, out string, keep map[string]string, args ...string) {
+	t.Helper()
+	code, stdout, stderr := run(t, "", append(args, "--out", out)...)
+
+	assert.Equal(t, exitError, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, refusedOut(out))
+	for path, content := range keep {
+		assertContent(t, path, content)
+	}
+}
+
+func TestMain_OutIsAFileThatWasRead(t *testing.T) {
+	commands := []struct {
+		name    string
+		formats []string
+		args    func(path, other string) []string
+	}{
+		{name: "analyze", formats: graphFormats, args: func(path, _ string) []string { return []string{"analyze", path, "-o", "tree"} }},
+		{name: "check", formats: reportFormats, args: func(path, _ string) []string { return []string{"check", path} }},
+		{name: "diff OLD", formats: diffFormats, args: func(path, other string) []string { return []string{"diff", path, other} }},
+		{name: "diff NEW", formats: diffFormats, args: func(path, other string) []string { return []string{"diff", other, path} }},
+	}
+	// Each names the manifest dir/app.yaml twice: as the PATH and as --out.
+	spellings := []struct {
+		name  string
+		names func(t *testing.T, dir, app string) (path, out string)
+	}{
+		{name: "the same path", names: func(_ *testing.T, _, app string) (string, string) { return app, app }},
+		{name: "another spelling", names: func(_ *testing.T, dir, app string) (string, string) {
+			return app, dir + "/../" + filepath.Base(dir) + "/./app.yaml"
+		}},
+		{name: "a relative path", names: func(t *testing.T, dir, app string) (string, string) {
+			t.Helper()
+			t.Chdir(dir)
+			return app, "app.yaml"
+		}},
+		{name: "a symlink as --out", names: func(t *testing.T, dir, app string) (string, string) {
+			t.Helper()
+			link := filepath.Join(dir, "link")
+			require.NoError(t, os.Symlink(app, link))
+			return app, link
+		}},
+		{name: "a symlink as PATH", names: func(t *testing.T, dir, app string) (string, string) {
+			t.Helper()
+			link := filepath.Join(t.TempDir(), "link.yaml")
+			require.NoError(t, os.Symlink(app, link))
+			return link, app
+		}},
+		{name: "a hard link", names: func(t *testing.T, dir, app string) (string, string) {
+			t.Helper()
+			link := filepath.Join(dir, "link")
+			require.NoError(t, os.Link(app, link))
+			return app, link
+		}},
+		{name: "a file found in a folder", names: func(_ *testing.T, dir, app string) (string, string) { return dir, app }},
+	}
+
+	for _, command := range commands {
+		for _, spelling := range spellings {
+			t.Run(command.name+" "+spelling.name, func(t *testing.T) {
+				dir := writeDir(t, map[string]string{"app.yaml": multiResourceYAML})
+				app := filepath.Join(dir, "app.yaml")
+				path, out := spelling.names(t, dir, app)
+				other := writeTestInput(t, lonelyYAML)
+
+				assertRefused(t, out, map[string]string{app: multiResourceYAML, other: lonelyYAML},
+					command.args(path, other)...)
+			})
+		}
+
+		for _, format := range command.formats {
+			t.Run(command.name+" -o "+format, func(t *testing.T) {
+				app, other := writeTestInput(t, multiResourceYAML), writeTestInput(t, lonelyYAML)
+
+				assertRefused(t, app, map[string]string{app: multiResourceYAML, other: lonelyYAML},
+					append(command.args(app, other), "-o", format)...)
+			})
+		}
+	}
+
+	for _, name := range []string{"analyze", "check"} {
+		t.Run(name+" one of several paths", func(t *testing.T) {
+			first, second := writeTestInput(t, multiResourceYAML), writeTestInput(t, lonelyYAML)
+
+			assertRefused(t, second, map[string]string{first: multiResourceYAML, second: lonelyYAML},
+				name, first, second, "-o", "json")
+		})
+	}
+}
+
+func TestMain_OutThatWasNotRead(t *testing.T) {
+	app := writeTestInput(t, multiResourceYAML)
+
+	for _, args := range [][]string{{"analyze"}, {"check"}, {"diff", writeTestInput(t, lonelyYAML)}} {
+		args = append(args, app, "-o", "json")
+
+		t.Run(args[0]+" a new file and then the same file", func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out.json")
+			for _, state := range []string{"new", "existing"} {
+				code, stdout, stderr := run(t, "", append(slices.Clone(args), "--out", out)...)
+
+				require.NotEqual(t, exitError, code, "%s: %s", state, stderr)
+				assert.Empty(t, stdout)
+				assert.FileExists(t, out)
+			}
+		})
+
+		t.Run(args[0]+" a file that is no input", func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "other.yaml")
+			writeFile(t, out, lonelyYAML)
+
+			code, _, stderr := run(t, "", append(slices.Clone(args), "--out", out)...)
+
+			require.NotEqual(t, exitError, code, stderr)
+			data, err := os.ReadFile(out)
+			require.NoError(t, err)
+			assert.NotEqual(t, lonelyYAML, string(data))
+		})
+	}
+
+	// The second run finds the report of the first in the folder, and skips it.
+	for name, args := range map[string]func(dir string) []string{
+		"analyze": func(dir string) []string { return []string{"analyze", dir} },
+		"check":   func(dir string) []string { return []string{"check", dir} },
+		"diff":    func(dir string) []string { return []string{"diff", app, dir} },
+	} {
+		t.Run(name+" a skipped file in the folder", func(t *testing.T) {
+			dir := writeDir(t, map[string]string{"app.yaml": multiResourceYAML})
+			out := filepath.Join(dir, "report.json")
+
+			first, _, stderr := run(t, "", append(args(dir), "--out", out)...)
+			require.NotEqual(t, exitError, first, stderr)
+			report, err := os.ReadFile(out)
+			require.NoError(t, err)
+
+			second, _, stderr := run(t, "", append(args(dir), "--out", out)...)
+
+			assert.Equal(t, first, second, stderr)
+			assert.Contains(t, stderr, "report.json")
+			assertContent(t, out, string(report))
+		})
+	}
+
+	t.Run("- is stdout, whatever files are named", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeFile(t, "-", multiResourceYAML)
+
+		code, stdout, stderr := run(t, "", "analyze", "./-", "--out", "-")
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.NotEmpty(t, stdout)
+		assertContent(t, "-", multiResourceYAML)
+	})
+
+	for _, name := range []string{"analyze", "check"} {
+		t.Run(name+" --cluster", func(t *testing.T) {
+			isolate(t)
+			useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+				items := ""
+				if filepath.Base(r.URL.Path) == "configmaps" {
+					items = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"flags","namespace":"default"}}`
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"List","items":[%s]}`, items)
+			})
+			writeFile(t, "out.json", "left from an earlier run")
+
+			code, _, stderr := call("", name, "--cluster", "--out", "out.json")
+
+			require.Equal(t, exitOK, code, stderr)
+			data, err := os.ReadFile("out.json")
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "earlier run")
+		})
+	}
+}
+
+// Only regular files count, so the standard streams can be PATH and --out.
+func TestMain_OutToStandardStreams(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no /dev/stdin")
+	}
+	binary := filepath.Join(t.TempDir(), "cartographer")
+	built, err := exec.Command("go", "build", "-o", binary, "github.com/HMetcalfeW/cartographer").CombinedOutput()
+	require.NoError(t, err, string(built))
+	args := []string{"analyze", "/dev/stdin", "-o", "dot", "--out", "/dev/stdout"}
+
+	t.Run("pipes", func(t *testing.T) {
+		cmd := exec.Command(binary, args...)
+		cmd.Stdin = strings.NewReader(multiResourceYAML)
+
+		out, err := cmd.Output()
+
+		require.NoError(t, err)
+		assert.Contains(t, string(out), "digraph")
+	})
+
+	t.Run("files", func(t *testing.T) {
+		in, err := os.Open(writeTestInput(t, multiResourceYAML))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = in.Close() })
+		out, err := os.Create(filepath.Join(t.TempDir(), "graph.dot"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = out.Close() })
+		cmd := exec.Command(binary, args...)
+		cmd.Stdin, cmd.Stdout = in, out
+
+		require.NoError(t, cmd.Run())
+
+		data, err := os.ReadFile(out.Name())
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "digraph")
+	})
 }

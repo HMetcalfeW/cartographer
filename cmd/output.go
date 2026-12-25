@@ -48,6 +48,34 @@ func (o *outputOptions) implied() string {
 	return o.extensions[strings.ToLower(filepath.Ext(o.out))]
 }
 
+// checkNotRead rejects an --out that is a file that objects of inputs were read
+// from, as writing there would lose the manifest. Only a regular file counts, so
+// that /dev/stdin and /dev/stdout go on working, and a file that was only
+// skipped may be written.
+func (o *outputOptions) checkNotRead(inputs ...*input) error {
+	if o.out == "" || o.out == stdinPath {
+		return nil
+	}
+	target, err := os.Stat(o.out)
+	if err != nil || !target.Mode().IsRegular() {
+		return nil
+	}
+	// Many objects share a file.
+	seen := make(map[string]bool)
+	for _, in := range inputs {
+		for _, source := range in.sources {
+			if seen[source.File] {
+				continue
+			}
+			seen[source.File] = true
+			if info, err := os.Stat(source.File); err == nil && os.SameFile(target, info) {
+				return usagef("--out %q is a file that objects were read from", o.out)
+			}
+		}
+	}
+	return nil
+}
+
 func unknownFormat(format string, known []string) error {
 	last := len(known) - 1
 	return usagef("unknown output format %q: use %s or %s", format, strings.Join(known[:last], ", "), known[last])
