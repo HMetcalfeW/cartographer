@@ -36,7 +36,7 @@ func (c *checker) checkImages(g *dependency.Graph, report *Report, matched map[F
 	for _, n := range g.Nodes {
 		images[n.Ref] = unpinnedImages(g.Objects(n.Ref))
 	}
-	copied := c.copiedImages(g, images)
+	copied := c.copiedImages(images)
 	for _, n := range g.Nodes {
 		for _, image := range images[n.Ref] {
 			f := imageFinding(n.Ref, image)
@@ -52,14 +52,16 @@ func (c *checker) checkImages(g *dependency.Graph, report *Report, matched map[F
 // copiedImages returns what would repeat a finding of the controller that made
 // an object: a CronJob gives its image to each of its Jobs, and only the
 // CronJob's can be changed. An excluded controller has no finding to repeat.
-func (c *checker) copiedImages(g *dependency.Graph, images map[dependency.Ref][]string) map[Finding]bool {
+func (c *checker) copiedImages(images map[dependency.Ref][]string) map[Finding]bool {
 	copied := make(map[Finding]bool)
-	for _, e := range g.Edges {
-		if !slices.ContainsFunc(e.Reasons, isOwner) || !makes(e.From, e.To) || c.excluded(e.From) {
-			continue
-		}
-		for _, image := range images[e.From] {
-			copied[imageFinding(e.To, image)] = true
+	for made, owners := range c.owners {
+		for _, owner := range owners {
+			if !makes(owner, made) || c.excluded(owner) {
+				continue
+			}
+			for _, image := range images[owner] {
+				copied[imageFinding(made, image)] = true
+			}
 		}
 	}
 	return copied
@@ -100,18 +102,10 @@ func unpinnedImages(objs []*unstructured.Unstructured) []string {
 
 // containerImages returns the images of obj's containers and init containers.
 func containerImages(obj *unstructured.Unstructured) []string {
-	// Build has already warned about a pod spec that cannot be reached.
-	spec, _ := dependency.PodSpec(obj)
-	fields, _ := spec.(map[string]any)
-
 	var images []string
-	for _, list := range []string{"containers", "initContainers"} {
-		containers, _ := fields[list].([]any)
-		for _, c := range containers {
-			container, _ := c.(map[string]any)
-			if image, ok := container["image"].(string); ok {
-				images = append(images, image)
-			}
+	for _, container := range containersOf(podSpec(obj), "containers", "initContainers") {
+		if image, ok := container["image"].(string); ok {
+			images = append(images, image)
 		}
 	}
 	return images

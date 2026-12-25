@@ -26,7 +26,6 @@ var (
 // PodMonitor scrapes and nothing that it selects has. Broad selectors are
 // normal, so one object with the name is enough.
 func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
-	selected, owners := selectedSources(g), ownersOf(g)
 	included := func(r dependency.Ref) bool { return !c.excluded(r) }
 	var found []partCandidate
 	for _, n := range g.Nodes {
@@ -34,13 +33,13 @@ func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
 		if !ok {
 			continue
 		}
-		objs, linked := g.Objects(n.Ref), selected[n.Ref]
+		objs, linked := g.Objects(n.Ref), c.selected[n.Ref]
 		if len(linked) == 0 || !meansAll(n.Namespace, objs, linked) {
 			continue
 		}
 		blame, unread := blameServices(g, linked), c.readTooFew(n.Namespace, objs)
 		if n.GroupKind == podMonitorKind {
-			blame, unread = blameSources(g, linked, owners), unread || !c.readsPodSources()
+			blame, unread = blameSources(g, linked, c.owners), unread || !c.readsPodSources()
 		}
 		for _, name := range scrapedPorts(objs, field) {
 			at := blame(name)
