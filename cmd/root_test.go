@@ -110,14 +110,11 @@ func TestMain_EmptyFlagValue(t *testing.T) {
 	for _, tt := range tests {
 		for _, flag := range tt.flags {
 			long := flag
-			forms := [][]string{{flag, ""}}
-			// "-n=" would give the value "=".
 			if flag == "-n" {
 				long = "--namespace"
-			} else {
-				forms = append(forms, []string{flag + "="})
 			}
-			for _, form := range forms {
+			// pflag reads "-n=" as the namespace "=", which counts as empty.
+			for _, form := range [][]string{{flag, ""}, {flag + "="}} {
 				t.Run(fmt.Sprintf("%s %q", tt.path, form), func(t *testing.T) {
 					code, stdout, stderr := runWith(t, unread{t}, append(slices.Clone(tt.args), form...)...)
 
@@ -130,7 +127,8 @@ func TestMain_EmptyFlagValue(t *testing.T) {
 	}
 }
 
-// A flag left out is no error, and an empty --exclude leaves out nothing.
+// A flag left out is no error, "-n=" with a name gives that name, and an empty
+// --exclude leaves out nothing.
 func TestMain_FlagsThatMayBeAbsentOrEmpty(t *testing.T) {
 	manifest := writeTestInput(t, multiResourceYAML)
 
@@ -140,7 +138,11 @@ func TestMain_FlagsThatMayBeAbsentOrEmpty(t *testing.T) {
 		{"why", "Secret/db-creds", "-f", manifest},
 		{"diff", manifest, manifest},
 	} {
-		for name, more := range map[string][]string{"left out": nil, "empty --exclude": {"--exclude", ""}} {
+		for name, more := range map[string][]string{
+			"left out":        nil,
+			"-n= with a name": {"-n=default"},
+			"empty --exclude": {"--exclude", ""},
+		} {
 			t.Run(args[0]+" "+name, func(t *testing.T) {
 				code, stdout, stderr := run(t, "", append(slices.Clone(args), more...)...)
 
@@ -199,16 +201,21 @@ func TestRejectEmptyFlags(t *testing.T) {
 		{name: "a file", args: []string{"--out", "f"}},
 		{name: "stdout", args: []string{"--out", "-"}},
 		{name: "another flag, empty", args: []string{"--exclude", ""}},
+		{name: "a file named =", args: []string{"--out", "="}},
+		{name: "-n= with a name", args: []string{"-n=prod"}},
+		{name: "-n= without a name", args: []string{"-n="}, message: "--namespace is empty"},
+		{name: "--namespace =", args: []string{"--namespace", "="}, message: "--namespace is empty"},
 		{name: "empty --out", args: []string{"--out", ""}, message: "--out is empty"},
 		{name: "empty --config", args: []string{"--config", ""}, message: "--config is empty"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := &cobra.Command{}
-			// Without --context and --namespace, as version is.
+			// Without --context, as diff is.
 			for _, name := range []string{"out", "config", "exclude"} {
 				cmd.Flags().String(name, "", "")
 			}
+			cmd.Flags().StringP("namespace", "n", "", "")
 			require.NoError(t, cmd.ParseFlags(tt.args))
 
 			err := rejectEmptyFlags(cmd)

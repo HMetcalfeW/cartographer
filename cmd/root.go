@@ -138,7 +138,12 @@ func (p printableLines) Write(line []byte) (int, error) {
 func rejectEmptyFlags(cmd *cobra.Command) error {
 	for _, name := range needValue {
 		flag := cmd.Flags().Lookup(name)
-		if flag != nil && flag.Changed && flag.Value.String() == "" {
+		if flag == nil || !flag.Changed {
+			continue
+		}
+		value := flag.Value.String()
+		// pflag keeps the = of -n=$NS, so an unset variable gives "=" there.
+		if value == "" || (name == "namespace" && value == "=") {
 			return usagef("--%s is empty", name)
 		}
 	}
