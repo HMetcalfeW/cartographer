@@ -26,10 +26,10 @@ type outputOptions struct {
 	fallback string
 }
 
-// addFlags adds -o, with shown as its default in the help, and --out.
-func (o *outputOptions) addFlags(cmd *cobra.Command, shown, formatUsage, outUsage string) {
+// addFlags adds -o and --out.
+func (o *outputOptions) addFlags(cmd *cobra.Command, formatUsage, outUsage string) {
 	fs := cmd.Flags()
-	fs.StringVarP(&o.format, "output", "o", shown, formatUsage)
+	fs.StringVarP(&o.format, "output", "o", "", formatUsage)
 	fs.StringVar(&o.out, "out", "", outUsage)
 }
 

@@ -15,6 +15,13 @@ const (
 
 var (
 	diffFormats = []string{formatText, formatJSON, formatMarkdown}
+	// diffExtensions holds its extensions in lower case.
+	diffExtensions = map[string]string{
+		".txt":      formatText,
+		".json":     formatJSON,
+		".md":       formatMarkdown,
+		".markdown": formatMarkdown,
+	}
 )
 
 type diffOptions struct {
@@ -23,7 +30,9 @@ type diffOptions struct {
 }
 
 func newDiffCmd(global *globalOptions) *cobra.Command {
-	opts := &diffOptions{output: outputOptions{formats: diffFormats, fallback: formatText}}
+	opts := &diffOptions{output: outputOptions{
+		formats: diffFormats, extensions: diffExtensions, fallback: formatText,
+	}}
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",
 		Short: "Show which resources and links a change adds, removes or changes",
@@ -75,7 +84,8 @@ error. --out writes its file whether or not something changed.`,
 	}
 
 	opts.input.addObjectFlags(cmd, "Namespace of objects that name none")
-	opts.output.addFlags(cmd, formatText, "Output format: text, json or markdown",
+	opts.output.addFlags(cmd,
+		"Output `format`: text, json or markdown (default: from the extension of --out, else text)",
 		"File to write the changes to instead of stdout")
 	return cmd
 }

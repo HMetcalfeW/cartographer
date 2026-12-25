@@ -44,7 +44,7 @@ type drawOptions struct {
 
 func (o *drawOptions) addFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
-	o.output.addFlags(cmd, "",
+	o.output.addFlags(cmd,
 		"Output `format`: tree, dot, mermaid, json, png or svg (default: from the extension of --out, else tree)",
 		"Write to this `file`, or to stdout with -; png and svg need it (default: stdout)")
 	fs.StringVar(&o.focus, "focus", "",

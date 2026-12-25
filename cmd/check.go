@@ -20,7 +20,11 @@ const (
 	formatGitHub = "github"
 )
 
-var reportFormats = []string{formatText, formatJSON, formatGitHub}
+var (
+	reportFormats = []string{formatText, formatJSON, formatGitHub}
+	// reportExtensions holds its extensions in lower case.
+	reportExtensions = map[string]string{".txt": formatText, ".json": formatJSON}
+)
 
 type checkOptions struct {
 	input             inputOptions
@@ -31,7 +35,9 @@ type checkOptions struct {
 }
 
 func newCheckCmd(global *globalOptions) *cobra.Command {
-	opts := &checkOptions{output: outputOptions{formats: reportFormats, fallback: formatText}}
+	opts := &checkOptions{output: outputOptions{
+		formats: reportFormats, extensions: reportExtensions, fallback: formatText,
+	}}
 	cmd := &cobra.Command{
 		Use:   "check [PATH... | -]",
 		Short: "Find references to objects, keys and ports that the input lacks",
@@ -111,7 +117,8 @@ error.`,
 	flags.BoolVar(&opts.images, "images", false, "Also report images that have no digest and either no tag or the tag latest")
 	flags.BoolVar(&opts.selectors, "selectors", false, "Also report selectors that match no pods")
 	flags.StringVar(&opts.baseline, "baseline", "", "Earlier JSON report whose findings are not reported again")
-	opts.output.addFlags(cmd, formatText, "Report format: text, json or github",
+	opts.output.addFlags(cmd,
+		"Report `format`: text, json or github (default: from the extension of --out, else text)",
 		"File to write the report to instead of stdout")
 	return cmd
 }

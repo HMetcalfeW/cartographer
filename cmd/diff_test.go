@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -468,4 +470,61 @@ func TestDiffCommand_Changed_NoValues(t *testing.T) {
 			assert.NotContains(t, stdout+stderr, "marker-")
 		})
 	}
+}
+
+// Without -o, the extension of --out picks the format of the changes.
+func TestDiffCommand_FormatFromExtension(t *testing.T) {
+	before, after := writeTestInput(t, diffOld), writeTestInput(t, diffNew)
+
+	tests := []struct {
+		file   string
+		args   []string
+		format string
+	}{
+		{file: "changes.json", format: formatJSON},
+		{file: "CHANGES.JSON", format: formatJSON},
+		{file: "comment.md", format: formatMarkdown},
+		{file: "comment.markdown", format: formatMarkdown},
+		{file: "COMMENT.Md", format: formatMarkdown},
+		{file: "changes.txt", format: formatText},
+		{file: "changes", format: formatText},
+		{file: "changes.log", format: formatText},
+		{file: "changes.json", args: []string{"-o", "text"}, format: formatText},
+		{file: "comment.md", args: []string{"-o", "json"}, format: formatJSON},
+		{file: "changes.txt", args: []string{"-o", "markdown"}, format: formatMarkdown},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(append([]string{tt.file}, tt.args...), " "), func(t *testing.T) {
+			want := assertDiff(t, exitFound, "", before, after, "-o", tt.format)
+			file := filepath.Join(t.TempDir(), tt.file)
+
+			args := append([]string{before, after, "--out", file}, tt.args...)
+			assert.Empty(t, assertDiff(t, exitFound, "", args...))
+
+			assertContent(t, file, want)
+		})
+	}
+
+	t.Run("no --out is text on stdout", func(t *testing.T) {
+		assert.Equal(t, diffText, assertDiff(t, exitFound, "", before, after))
+	})
+
+	for _, format := range []string{"xml", ""} {
+		t.Run("unknown format "+strconv.Quote(format), func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "changes.json")
+			message := fmt.Sprintf("unknown output format %q: use text, json or markdown", format)
+
+			assertDiffError(t, "", message, before, after, "-o", format, "--out", file)
+
+			assert.NoFileExists(t, file)
+		})
+	}
+
+	t.Run("help", func(t *testing.T) {
+		out := assertDiff(t, exitOK, "", "--help")
+
+		assert.Contains(t, out, "-o, --output format")
+		assert.Contains(t, out, "Output format: text, json or markdown (default: from the extension of --out, else text)")
+		assert.NotContains(t, out, `(default "text")`)
+	})
 }
