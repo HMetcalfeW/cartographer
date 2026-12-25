@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -212,31 +211,7 @@ func readRefs(file string) ([]dependency.Rule, error) {
 		}
 		return nil, err
 	}
-	rules, err := dependency.LoadRules(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	return rules, checkOneRefsDocument(data)
-}
-
-// checkOneRefsDocument is checkOneDocument for a refs file, which may begin with
-// empty documents: LoadRules reads the first that is not empty.
-func checkOneRefsDocument(data []byte) error {
-	decoder := yamlv3.NewDecoder(bytes.NewReader(data))
-	for found := false; ; {
-		var doc any
-		switch err := decoder.Decode(&doc); {
-		case errors.Is(err, io.EOF):
-			return nil
-		case err != nil:
-			return err
-		case doc == nil:
-		case found:
-			return errors.New("it holds more than one YAML document")
-		default:
-			found = true
-		}
-	}
+	return dependency.LoadRules(bytes.NewReader(data))
 }
 
 // useRules gives in the rules of --refs, with a notice for those that have
