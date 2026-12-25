@@ -192,7 +192,7 @@ func TestAnalyzeCommand_RealLinks(t *testing.T) {
 	}
 }
 
-func TestAnalyzeCommand_RefsClaimRef_Check(t *testing.T) {
+func TestCheckCommand_RefsClaimRef_Check(t *testing.T) {
 	refs := refsFlag(t, claimRefs)
 	wants := map[string]string{
 		"text":   claimFinding,
@@ -229,7 +229,7 @@ func TestAnalyzeCommand_RefsClaimRef_Check(t *testing.T) {
 	})
 }
 
-func TestAnalyzeCommand_RefsClaimRef_Diff(t *testing.T) {
+func TestDiffCommand_RefsClaimRef_Diff(t *testing.T) {
 	refs := refsFlag(t, claimRefs)
 	dir := writeDir(t, map[string]string{"old.yaml": claimWidget + "---" + claimData, "new.yaml": claimWidget})
 	wants := map[string]string{
