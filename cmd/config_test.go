@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +30,8 @@ const (
 
 	localCluster = "cluster:\n  kubeconfig: /local/kubeconfig\n  context: local-ctx\n"
 	homeCluster  = "cluster:\n  kubeconfig: /home/kubeconfig\n  context: home-ctx\n"
+
+	oneObject = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n"
 )
 
 type sandbox struct {
@@ -406,6 +410,154 @@ func TestLoadConfig_DanglingSymlinkIsAnError(t *testing.T) {
 			assert.Equal(t, config{}, cfg)
 		})
 	}
+}
+
+func mkfifo(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no FIFO files")
+	}
+	out, err := exec.CommandContext(t.Context(), "mkfifo", path).CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+// finishes ends the run when read does not return soon. It panics, because only
+// the end of the process stops a read of a device, which takes more memory all
+// the time.
+func finishes(t *testing.T, read func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		read()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		panic(t.Name() + ": the read did not return")
+	}
+}
+
+// A repository can carry a link to a device, and reading a device or a pipe may
+// never end.
+func TestLoadConfig_ImplicitFileMustBeRegular(t *testing.T) {
+	entries := []struct {
+		name  string
+		setup func(t *testing.T, path string)
+		// wantErr is empty for an entry that is read as a config file.
+		wantErr string
+	}{
+		{
+			name: "a link to a device", wantErr: "not a regular file",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				if runtime.GOOS == "windows" {
+					t.Skip("Windows has no /dev/zero")
+				}
+				require.NoError(t, os.Symlink("/dev/zero", path))
+			},
+		},
+		{
+			name: "a FIFO", wantErr: "not a regular file",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				mkfifo(t, path)
+			},
+		},
+		{
+			name: "a link to a FIFO", wantErr: "not a regular file",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				pipe := filepath.Join(t.TempDir(), "pipe")
+				mkfifo(t, pipe)
+				require.NoError(t, os.Symlink(pipe, path))
+			},
+		},
+		{
+			name: "a directory", wantErr: "not a regular file",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				require.NoError(t, os.Mkdir(path, 0o700))
+			},
+		},
+		{
+			name: "a dangling link", wantErr: "no such file or directory",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone.yaml"), path))
+			},
+		},
+		{
+			name: "a link to a regular file",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				target := filepath.Join(t.TempDir(), "linked.yaml")
+				writeFile(t, target, "exclude:\n  kinds: [Secret]\n")
+				require.NoError(t, os.Symlink(target, path))
+			},
+		},
+	}
+	places := []struct {
+		name   string
+		inHome bool
+		// local is written to the working directory, so that the home file is
+		// read for its cluster settings alone.
+		local string
+	}{
+		{name: "working directory"},
+		{name: "home", inHome: true},
+		{name: "home beside a local file", inHome: true, local: localCluster},
+	}
+
+	for _, place := range places {
+		for _, entry := range entries {
+			t.Run(place.name+"/"+entry.name, func(t *testing.T) {
+				s := isolate(t)
+				dir := s.work
+				if place.inHome {
+					dir = s.home
+				}
+				path := filepath.Join(dir, configName)
+				entry.setup(t, path)
+				writeFile(t, filepath.Join(s.work, configName), place.local)
+
+				var (
+					code   int
+					stderr string
+				)
+				finishes(t, func() { code, _, stderr = call(oneObject, "analyze") })
+
+				if entry.wantErr == "" {
+					assert.Equal(t, 0, code, stderr)
+					return
+				}
+				assert.Equal(t, 2, code, stderr)
+				assert.Contains(t, stderr, fmt.Sprintf("Error: config file %q: %s", path, entry.wantErr))
+			})
+		}
+	}
+}
+
+// The user names the file of --config, which may be a pipe: --config <(...).
+func TestLoadConfig_ExplicitPipeIsRead(t *testing.T) {
+	isolate(t)
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	mkfifo(t, pipe)
+
+	var (
+		cfg              config
+		writeErr, loaded error
+	)
+	finishes(t, func() {
+		written := make(chan error)
+		go func() { written <- os.WriteFile(pipe, []byte(localCluster), 0o600) }()
+		cfg, loaded = loadConfig(pipe)
+		writeErr = <-written
+	})
+
+	require.NoError(t, writeErr)
+	require.NoError(t, loaded)
+	assertCluster(t, cfg, "/local/kubeconfig", "local-ctx")
 }
 
 // --config replaces both files, so a broken home file is not in use.
