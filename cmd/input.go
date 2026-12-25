@@ -146,9 +146,7 @@ func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...
 		in, err := o.load(cmd.Context(), cfg, cmd.InOrStdin(), path)
 		if in != nil {
 			in.useRules(rules)
-			if !global.quiet {
-				printNotices(cmd.ErrOrStderr(), in.notices)
-			}
+			printNotices(cmd, global, in.notices)
 		}
 		if err != nil {
 			return nil, err
@@ -543,11 +541,14 @@ func pathArgs(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-// printNotices says what the input lacks. Paths and errors come from outside, so
-// control characters are escaped.
-func printNotices(w io.Writer, notices []string) {
+// printNotices says on stderr what the input lacks, unless --quiet is given.
+// Paths and errors come from outside, so control characters are escaped.
+func printNotices(cmd *cobra.Command, global *globalOptions, notices []string) {
+	if global.quiet {
+		return
+	}
 	for _, notice := range notices {
-		_, _ = fmt.Fprintf(w, "warning: %s\n", dependency.PrintableText(notice))
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", dependency.PrintableText(notice))
 	}
 }
 

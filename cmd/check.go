@@ -20,17 +20,24 @@ const (
 	formatGitHub = "github"
 )
 
-var reportFormats = []string{formatText, formatJSON, formatGitHub}
+var (
+	reportFormats = []string{formatText, formatJSON, formatGitHub}
+	// reportExtensions holds its extensions in lower case.
+	reportExtensions = map[string]string{".txt": formatText, ".json": formatJSON}
+)
 
 type checkOptions struct {
-	input                 inputOptions
-	assumeExists          []string
-	baseline, format, out string
-	images, selectors     bool
+	input             inputOptions
+	output            outputOptions
+	assumeExists      []string
+	baseline          string
+	images, selectors bool
 }
 
 func newCheckCmd(global *globalOptions) *cobra.Command {
-	opts := &checkOptions{}
+	opts := &checkOptions{output: outputOptions{
+		formats: reportFormats, extensions: reportExtensions,
+	}}
 	cmd := &cobra.Command{
 		Use:   "check [PATH... | -]",
 		Short: "Find references to objects, keys and ports that the input lacks",
@@ -110,8 +117,9 @@ error.`,
 	flags.BoolVar(&opts.images, "images", false, "Also report images that have no digest and either no tag or the tag latest")
 	flags.BoolVar(&opts.selectors, "selectors", false, "Also report selectors that match no pods")
 	flags.StringVar(&opts.baseline, "baseline", "", "Earlier JSON report whose findings are not reported again")
-	flags.StringVarP(&opts.format, "output", "o", formatText, "Report format: text, json or github")
-	flags.StringVar(&opts.out, "out", "", "File to write the report to instead of stdout")
+	opts.output.addFlags(cmd,
+		"Report `format`: text, json or github (default: from the extension of --out, else text)",
+		"File to write the report to instead of stdout")
 	return cmd
 }
 
@@ -145,12 +153,10 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 		Selectors:    opts.selectors,
 		Sources:      in.sources,
 	})
-	if !global.quiet {
-		printNotices(cmd.ErrOrStderr(), report.Warnings)
-	}
+	printNotices(cmd, global, report.Warnings)
 
 	var data string
-	switch opts.format {
+	switch opts.output.format {
 	case formatJSON:
 		data = report.JSON()
 	case formatGitHub:
@@ -158,7 +164,7 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 	default:
 		data = report.Text()
 	}
-	if err := writeOutput(cmd.OutOrStdout(), opts.out, []byte(data)); err != nil {
+	if err := writeOutput(cmd.OutOrStdout(), opts.output.out, []byte(data)); err != nil {
 		return err
 	}
 	if len(report.Findings) > 0 {
@@ -186,10 +192,10 @@ func (o *checkOptions) validate(cmd *cobra.Command, paths []string) ([]dependenc
 	if err != nil {
 		return nil, usagef("--assume-exists: %w", err)
 	}
-	switch {
-	case !slices.Contains(reportFormats, o.format):
-		return nil, unknownFormat(o.format, reportFormats)
-	case o.baseline == stdinPath:
+	if err := o.output.resolve(cmd); err != nil {
+		return nil, err
+	}
+	if o.baseline == stdinPath {
 		return nil, usagef("--baseline takes a file, not stdin")
 	}
 	return patterns, nil
