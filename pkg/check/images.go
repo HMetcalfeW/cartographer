@@ -12,8 +12,6 @@ import (
 
 const (
 	reasonUnpinnedImage = "unpinnedImage"
-	// reasonOwner is how the graph names a link from an owner to what it owns.
-	reasonOwner = "ownerRef"
 )
 
 var (
@@ -57,8 +55,7 @@ func (c *checker) checkImages(g *dependency.Graph, report *Report, matched map[F
 func (c *checker) copiedImages(g *dependency.Graph, images map[dependency.Ref][]string) map[Finding]bool {
 	copied := make(map[Finding]bool)
 	for _, e := range g.Edges {
-		owns := slices.ContainsFunc(e.Reasons, func(r dependency.Reason) bool { return r.Name == reasonOwner })
-		if !owns || !makes(e.From, e.To) || c.excluded(e.From) {
+		if !slices.ContainsFunc(e.Reasons, isOwner) || !makes(e.From, e.To) || c.excluded(e.From) {
 			continue
 		}
 		for _, image := range images[e.From] {
