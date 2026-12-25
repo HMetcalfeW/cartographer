@@ -112,8 +112,8 @@ type Result struct {
 
 // resourceType describes one GroupVersionResource the dependency engine understands.
 type resourceType struct {
-	gvr      schema.GroupVersionResource
-	listKind string
+	gvr  schema.GroupVersionResource
+	kind string
 
 	// clusterScoped resources are listed only with allNamespaces, unless
 	// namespaceSubjects is also set.
@@ -126,89 +126,68 @@ type resourceType struct {
 }
 
 func (rt resourceType) groupKind() schema.GroupKind {
-	return schema.GroupKind{Group: rt.gvr.Group, Kind: strings.TrimSuffix(rt.listKind, "List")}
+	return schema.GroupKind{Group: rt.gvr.Group, Kind: rt.kind}
 }
 
 var supportedResources = []resourceType{
 	// Workloads
-	{gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, listKind: "DeploymentList"},
-	{gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, listKind: "DaemonSetList"},
-	{gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, listKind: "StatefulSetList"},
-	{gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, listKind: "ReplicaSetList"},
-	{gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, listKind: "JobList"},
-	{gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, listKind: "CronJobList"},
-	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, listKind: "PodList"},
+	{gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, kind: "Deployment"},
+	{gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, kind: "DaemonSet"},
+	{gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, kind: "StatefulSet"},
+	{gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, kind: "ReplicaSet"},
+	{gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, kind: "Job"},
+	{gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, kind: "CronJob"},
+	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, kind: "Pod"},
 
 	// Networking
-	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}, listKind: "ServiceList"},
-	{
-		gvr:      schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
-		listKind: "IngressList",
-	},
-	{
-		gvr:      schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"},
-		listKind: "NetworkPolicyList",
-	},
+	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}, kind: "Service"},
+	{gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, kind: "Ingress"},
+	{gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}, kind: "NetworkPolicy"},
 
 	// Config & Storage
-	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, listKind: "ConfigMapList"},
-	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}, listKind: "SecretList"},
-	{
-		gvr:      schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"},
-		listKind: "PersistentVolumeClaimList",
-	},
+	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, kind: "ConfigMap"},
+	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}, kind: "Secret"},
+	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}, kind: "PersistentVolumeClaim"},
 	{
 		gvr:           schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumes"},
-		listKind:      "PersistentVolumeList",
+		kind:          "PersistentVolume",
 		clusterScoped: true,
 	},
 	{
 		gvr:           schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"},
-		listKind:      "StorageClassList",
+		kind:          "StorageClass",
 		clusterScoped: true,
 	},
 	{
 		gvr:           schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingressclasses"},
-		listKind:      "IngressClassList",
+		kind:          "IngressClass",
 		clusterScoped: true,
 	},
 	{
 		gvr:           schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"},
-		listKind:      "PriorityClassList",
+		kind:          "PriorityClass",
 		clusterScoped: true,
 	},
 
 	// RBAC
-	{
-		gvr:      schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"},
-		listKind: "RoleList",
-	},
+	{gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, kind: "Role"},
 	{
 		gvr:           schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"},
-		listKind:      "ClusterRoleList",
+		kind:          "ClusterRole",
 		clusterScoped: true,
 	},
-	{
-		gvr:      schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"},
-		listKind: "RoleBindingList",
-	},
+	{gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}, kind: "RoleBinding"},
 	{
 		gvr:               schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"},
-		listKind:          "ClusterRoleBindingList",
+		kind:              "ClusterRoleBinding",
 		clusterScoped:     true,
 		namespaceSubjects: true,
 	},
-	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "serviceaccounts"}, listKind: "ServiceAccountList"},
+	{gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "serviceaccounts"}, kind: "ServiceAccount"},
 
 	// Autoscaling & Policy
-	{
-		gvr:      schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
-		listKind: "HorizontalPodAutoscalerList",
-	},
-	{
-		gvr:      schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"},
-		listKind: "PodDisruptionBudgetList",
-	},
+	{gvr: schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, kind: "HorizontalPodAutoscaler"},
+	{gvr: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, kind: "PodDisruptionBudget"},
 }
 
 // ListsBuiltIn reports whether Fetch lists a built-in kind of this name.
