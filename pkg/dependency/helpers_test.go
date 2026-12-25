@@ -66,6 +66,17 @@ func nodeIDs(g *dependency.Graph, declared bool) []string {
 	return ids
 }
 
+// classes holds the class that Build gives each reason of a selector or owner
+// link.
+var (
+	classes = map[string]dependency.LinkClass{
+		"selector":    dependency.SelectorLink,
+		"podSelector": dependency.SelectorLink,
+		"pdbSelector": dependency.SelectorLink,
+		"ownerRef":    dependency.OwnerLink,
+	}
+)
+
 // graphOf builds the graph that a map of "Kind/name" parents to children
 // describes, in namespace "default" except for Cluster* kinds. A parent without
 // children is a node without edges.
@@ -95,7 +106,7 @@ func graphOf(deps map[string][]dep) *dependency.Graph {
 			g.Edges = append(g.Edges, dependency.Edge{
 				From:    ref(parent),
 				To:      ref(c.ChildID),
-				Reasons: []dependency.Reason{{Name: c.Reason}},
+				Reasons: []dependency.Reason{{Name: c.Reason, Class: classes[c.Reason]}},
 			})
 		}
 	}

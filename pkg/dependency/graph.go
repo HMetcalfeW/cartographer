@@ -74,14 +74,27 @@ type Node struct {
 	Created  bool
 }
 
+// LinkClass is what kind of link a Reason is. The zero value is a reference.
+type LinkClass int
+
+// The kinds of link. An edge with reasons of differing classes is drawn as the
+// lowest class.
+const (
+	ReferenceLink LinkClass = iota
+	SelectorLink
+	OwnerLink
+)
+
 // Reason is one way an edge's From depends on its To, such as "envFrom".
 // Optional is true only if every such reference is marked optional. Creates is
-// true when From makes To and no reference of this Name needs it. The Name
-// cannot tell: a refs file names a reason after its field.
+// true when From makes To and no reference of this Name needs it. Class is the
+// highest class among the links of this Name. Read Creates and Class rather than
+// the Name: a refs file names a reason after its field.
 type Reason struct {
 	Name     string
 	Optional bool
 	Creates  bool
+	Class    LinkClass
 }
 
 // Edge joins two nodes once, however many reasons there are for it.

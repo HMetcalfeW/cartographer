@@ -186,12 +186,15 @@ func (b *builder) links() map[idPair]bool {
 }
 
 // addReason merges reasons of one name. One required use makes it required, and
-// one reference makes it a reference rather than a maker's link.
+// one reference makes it a reference rather than a maker's link. The merged
+// reason takes the higher class, so that a rule of a refs file cannot turn a
+// selector or owner link into a plain reference.
 func addReason(reasons []Reason, reason Reason) []Reason {
 	for i, r := range reasons {
 		if r.Name == reason.Name {
 			reasons[i].Optional = r.Optional && reason.Optional
 			reasons[i].Creates = r.Creates && reason.Creates
+			reasons[i].Class = max(r.Class, reason.Class)
 			return reasons
 		}
 	}
