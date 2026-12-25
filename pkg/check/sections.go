@@ -1,7 +1,6 @@
 package check
 
 import (
-	"cmp"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -24,52 +23,22 @@ var (
 	}
 )
 
-// sectionRef is a parentRef of a route that names one listener of a Gateway.
-type sectionRef struct{ namespace, gateway, section string }
-
 // missingSections returns the listener names that a route asks a Gateway for
 // and the Gateway does not have.
 func missingSections(g *dependency.Graph) []partCandidate {
-	gateways := linkedTargets(g, gatewayKind)
 	var found []partCandidate
-	for _, n := range g.Nodes {
-		if !slices.Contains(routeKinds, n.GroupKind) {
+	for _, e := range g.Edges {
+		if e.To.GroupKind != gatewayKind || !slices.Contains(routeKinds, e.From.GroupKind) {
 			continue
 		}
-		for _, r := range sectionRefs(n.Ref, g.Objects(n.Ref)) {
-			targets := gateways[namedLink{n.Ref, reasonParentRef, r.gateway}]
-			// The graph also guesses a Gateway in another namespace.
-			i := slices.IndexFunc(targets, func(to dependency.Ref) bool { return to.Namespace == r.namespace })
-			if i < 0 || !lacksListener(g.Objects(targets[i]), r.section) {
-				continue
-			}
-			f := Finding{From: n.ID(), To: targets[i].ID(), Reason: reasonParentRef, Section: r.section}
-			found = append(found, partCandidate{from: n.Ref, to: targets[i], finding: f})
-		}
-	}
-	return found
-}
-
-// sectionRefs returns the parentRefs of the route from that name a Gateway and
-// one of its listeners.
-func sectionRefs(from dependency.Ref, objs []*unstructured.Unstructured) []sectionRef {
-	var found []sectionRef
-	for _, obj := range objs {
-		for _, ref := range mappingsAt(obj.Object, []string{"spec", "parentRefs"}) {
-			kind, group := ref["kind"], ref["group"]
-			if kind != nil && kind != "" && kind != gatewayKind.Kind || group != nil && group != gatewayGroup {
-				continue
-			}
-			written, isString := ref["namespace"].(string)
-			if !isString && ref["namespace"] != nil {
-				continue
-			}
-			name, _ := ref["name"].(string)
+		for _, ref := range g.References(e.From, e.To, reasonParentRef) {
 			section, _ := ref["sectionName"].(string)
-			if section == "" || isPlaceholder(section) {
+			if section == "" || isPlaceholder(section) || !inNamespace(e, ref["namespace"]) ||
+				!lacksListener(g.Objects(e.To), section) {
 				continue
 			}
-			found = append(found, sectionRef{cmp.Or(written, from.Namespace), name, section})
+			f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: reasonParentRef, Section: section}
+			found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
 		}
 	}
 	return found

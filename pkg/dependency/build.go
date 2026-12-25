@@ -44,6 +44,7 @@ type builder struct {
 	byName       map[nameKey][]Ref // declared, whatever the API group and namespace
 	targets      []selectorTarget
 	edges        map[edgeKey][]Reason
+	mentions     []mention // in input order
 	// made holds what a maker makes, which edges cannot say once a reference of
 	// the same name has joined the maker's link.
 	made        map[Ref]bool
@@ -67,6 +68,12 @@ type declaration struct {
 type nameKey struct{ kind, name string }
 
 type edgeKey struct{ from, to Ref }
+
+// mention is a mapping that names the target of a link.
+type mention struct {
+	link   reasonLink
+	holder map[string]any
+}
 
 // source is an object whose references are being read.
 type source struct {
@@ -230,6 +237,7 @@ func (b *builder) graph() *Graph {
 		g.Edges = append(g.Edges, Edge{From: k.from, To: k.to, Reasons: reasons})
 	}
 	g.objects = b.objectsByNode(one)
+	g.references = b.referencesByLink(one)
 	g.sort()
 	return g
 }
@@ -243,6 +251,16 @@ func (b *builder) objectsByNode(one map[Ref]Ref) map[Ref][]*unstructured.Unstruc
 		objects[node] = append(objects[node], d.obj)
 	}
 	return objects
+}
+
+// referencesByLink keys the mentions by the nodes that their ends became.
+func (b *builder) referencesByLink(one map[Ref]Ref) map[reasonLink][]map[string]any {
+	references := make(map[reasonLink][]map[string]any, len(b.mentions))
+	for _, m := range b.mentions {
+		k := reasonLink{one[m.link.from], one[m.link.to], m.link.reason}
+		references[k] = append(references[k], m.holder)
+	}
+	return references
 }
 
 // nodes returns every object to put in the graph, and whether it is declared.

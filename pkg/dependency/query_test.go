@@ -184,6 +184,24 @@ func TestNeighborhood_Connected(t *testing.T) {
 	})
 }
 
+func TestGraph_References_DerivedGraphs(t *testing.T) {
+	g := buildYAML(t, shop(), dependency.Options{})
+	api, tls := nodeRef(t, g, "api"), nodeRef(t, g, "tls")
+	want := g.References(api, tls, "volume")
+	require.NotEmpty(t, want)
+
+	for name, sub := range map[string]*dependency.Graph{
+		"without": g.Without(dropNames("lonely")),
+		"around":  g.Neighborhood([]dependency.Ref{api}, 1),
+		"both":    g.Without(dropNames("lonely")).Neighborhood([]dependency.Ref{api}, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, want, sub.References(api, tls, "volume"))
+			assert.Empty(t, sub.References(api, tls, "envFrom"))
+		})
+	}
+}
+
 // A root without an edge has to reach every generator, not only Connected.
 func TestNeighborhood_EveryFormat(t *testing.T) {
 	g := buildYAML(t, shop(), dependency.Options{})
