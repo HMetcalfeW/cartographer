@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	reasonSelector = "selector"
-	gatewayGroup   = "gateway.networking.k8s.io"
-	admissionGroup = "admissionregistration.k8s.io"
+	reasonSelector       = "selector"
+	reasonIngressBackend = "ingressBackend"
+	gatewayGroup         = "gateway.networking.k8s.io"
 	// useAnnotation is the port name by which the AWS load balancer controller
 	// takes the port from an annotation.
 	useAnnotation = "use-annotation"
@@ -33,48 +33,14 @@ var (
 		{Group: "batch", Kind: "CronJob"}: true,
 	}
 
-	routeBackends = backendRule{
-		reason:     "backendRef",
-		paths:      [][]string{{"spec", "rules", "backendRefs"}},
-		namespaced: true,
-		port:       routePort,
-	}
-	webhookBackends = backendRule{
-		reason:     "webhookService",
-		paths:      [][]string{{"webhooks", "clientConfig", "service"}},
-		namespaced: true,
-		port:       defaultedPort,
-	}
-
-	// backendRules holds the kinds that name a port of a Service, and where.
-	backendRules = map[schema.GroupKind]backendRule{
-		{Group: "networking.k8s.io", Kind: "Ingress"}: {
-			reason: "ingressBackend",
-			paths: [][]string{
-				{"spec", "defaultBackend", "service"},
-				{"spec", "rules", "http", "paths", "backend", "service"},
-			},
-			port: ingressPort,
-		},
-		{Group: gatewayGroup, Kind: "HTTPRoute"}:                        routeBackends,
-		{Group: gatewayGroup, Kind: "GRPCRoute"}:                        routeBackends,
-		{Group: gatewayGroup, Kind: "TLSRoute"}:                         routeBackends,
-		{Group: gatewayGroup, Kind: "TCPRoute"}:                         routeBackends,
-		{Group: gatewayGroup, Kind: "UDPRoute"}:                         routeBackends,
-		{Group: admissionGroup, Kind: "ValidatingWebhookConfiguration"}: webhookBackends,
-		{Group: admissionGroup, Kind: "MutatingWebhookConfiguration"}:   webhookBackends,
-		{Group: "apiregistration.k8s.io", Kind: "APIService"}: {
-			reason:     "apiService",
-			paths:      [][]string{{"spec", "service"}},
-			namespaced: true,
-			port:       defaultedPort,
-		},
-		{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}: {
-			reason:     "conversionWebhook",
-			paths:      [][]string{{"spec", "conversion", "webhook", "clientConfig", "service"}},
-			namespaced: true,
-			port:       defaultedPort,
-		},
+	// backendPorts reads the port that a reference asks a Service for, by the
+	// reason of its link. It is false when there is none to check.
+	backendPorts = map[string]func(map[string]any) (port, bool){
+		reasonIngressBackend: ingressPort,
+		"backendRef":         routePort,
+		"webhookService":     defaultedPort,
+		"apiService":         defaultedPort,
+		"conversionWebhook":  defaultedPort,
 	}
 )
 
@@ -82,16 +48,6 @@ var (
 type port struct {
 	value string
 	named bool
-}
-
-// backendRule says where a kind names Services and their ports. port reads the
-// one of a mapping at paths, and is false when there is none to check.
-type backendRule struct {
-	reason string
-	paths  [][]string
-	// namespaced is set where the mapping may write the namespace of the Service.
-	namespaced bool
-	port       func(map[string]any) (port, bool)
 }
 
 // namedLink finds the targets of one name among the links of the graph.
@@ -121,7 +77,7 @@ type podPorts struct {
 func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
 	found := missingBackendPorts(g)
 	unread := !c.readsPodSources()
-	for _, x := range missingTargetPorts(g) {
+	for _, x := range c.missingTargetPorts(g) {
 		x.unread = unread
 		found = append(found, x)
 	}
@@ -131,52 +87,60 @@ func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
 // missingBackendPorts returns the ports that an object names and the Service it
 // names does not have.
 func missingBackendPorts(g *dependency.Graph) []partCandidate {
-	services := linkedTargets(g, serviceKind)
 	var found []partCandidate
-	for _, n := range g.Nodes {
-		rule, ok := backendRules[n.GroupKind]
-		if !ok {
+	for _, e := range g.Edges {
+		if e.To.GroupKind != serviceKind {
 			continue
 		}
-		for _, obj := range g.Objects(n.Ref) {
-			for _, backend := range rule.backends(obj) {
-				name, _ := backend["name"].(string)
-				namespace, known := rule.namespaceOf(n.Ref, backend)
-				want, ok := rule.port(backend)
-				if !known || !ok {
-					continue
+		s, ok := readService(g.Objects(e.To))
+		if !ok || s.external {
+			continue
+		}
+		for _, r := range e.Reasons {
+			for _, want := range askedPorts(g, e, r.Name) {
+				if !slices.Contains(s.listens, want) {
+					f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
+					found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
 				}
-				to, lacks := lackingService(g, services[namedLink{n.Ref, rule.reason, name}], namespace, want)
-				if !lacks {
-					continue
-				}
-				f := Finding{From: n.ID(), To: to.ID(), Reason: rule.reason, Port: want.value}
-				found = append(found, partCandidate{from: n.Ref, to: to, finding: f})
 			}
 		}
 	}
 	return found
 }
 
-// backends returns the mappings of obj that name a Service.
-func (r backendRule) backends(obj *unstructured.Unstructured) []map[string]any {
-	var found []map[string]any
-	for _, p := range r.paths {
-		found = append(found, mappingsAt(obj.Object, p)...)
+// askedPorts returns the ports that the references of one reason of e ask the
+// Service for.
+func askedPorts(g *dependency.Graph, e dependency.Edge, reason string) []port {
+	read, ok := backendPorts[reason]
+	ingress := reason == reasonIngressBackend
+	if !ok || ingress && e.From.Group != "networking.k8s.io" {
+		return nil
 	}
-	return found
+	var asked []port
+	for _, backend := range g.References(e.From, e.To, reason) {
+		namespace := backend["namespace"]
+		if ingress {
+			// An Ingress backend cannot say where its Service is.
+			namespace = nil
+		}
+		if !inNamespace(e, namespace) {
+			continue
+		}
+		if want, ok := read(backend); ok {
+			asked = append(asked, want)
+		}
+	}
+	return asked
 }
 
-// namespaceOf returns where the Service of backend must be: the namespace that
-// it writes, else that of from. known is false when what is written cannot be
-// read.
-func (r backendRule) namespaceOf(from dependency.Ref, backend map[string]any) (namespace string, known bool) {
-	written := backend["namespace"]
-	if !r.namespaced || written == nil || written == "" {
-		return from.Namespace, true
+// inNamespace reports whether the target of e is where a reference that writes
+// namespace says it is: there, or else where the referring object is. The graph
+// also guesses a target in another namespace, which the object could not use.
+func inNamespace(e dependency.Edge, namespace any) bool {
+	if namespace == nil || namespace == "" {
+		return e.To.Namespace == e.From.Namespace
 	}
-	namespace, known = written.(string)
-	return namespace, known
+	return namespace == e.To.Namespace
 }
 
 // mappingsAt returns the mappings at path, walking the lists on the way.
@@ -196,33 +160,6 @@ func mappingsAt(v any, path []string) []map[string]any {
 		return []map[string]any{m}
 	}
 	return mappingsAt(m[path[0]], path[1:])
-}
-
-// linkedTargets returns the links of the graph to objects of kind.
-func linkedTargets(g *dependency.Graph, kind schema.GroupKind) map[namedLink][]dependency.Ref {
-	targets := make(map[namedLink][]dependency.Ref)
-	for _, e := range g.Edges {
-		if e.To.GroupKind != kind {
-			continue
-		}
-		for _, r := range e.Reasons {
-			link := namedLink{e.From, r.Name, e.To.Name}
-			targets[link] = append(targets[link], e.To)
-		}
-	}
-	return targets
-}
-
-// lackingService returns the Service of targets in namespace, and whether it
-// surely lacks the port. The graph also guesses a Service in another namespace,
-// which the object could not use.
-func lackingService(g *dependency.Graph, targets []dependency.Ref, namespace string, want port) (dependency.Ref, bool) {
-	i := slices.IndexFunc(targets, func(r dependency.Ref) bool { return r.Namespace == namespace })
-	if i < 0 {
-		return dependency.Ref{}, false
-	}
-	s, ok := readService(g.Objects(targets[i]))
-	return targets[i], ok && !s.external && !slices.Contains(s.listens, want)
 }
 
 // ingressPort reads the "port" of an Ingress backend, which has a name or a
@@ -333,8 +270,7 @@ func entries(v any) (found []map[string]any, ok bool) {
 
 // missingTargetPorts returns the named targetPorts of a Service that no pod it
 // selects has.
-func missingTargetPorts(g *dependency.Graph) []partCandidate {
-	selected, owners := selectedSources(g), ownersOf(g)
+func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, n := range g.Nodes {
 		if n.GroupKind != serviceKind {
@@ -345,13 +281,13 @@ func missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if !ok || s.external || s.headless || len(s.targets) == 0 {
 			continue
 		}
-		sources := selected[n.Ref]
+		sources := c.selected[n.Ref]
 		// A Service selects pods of its own namespace only. The graph also guesses
 		// sources elsewhere, and one of those may be the one that has the name.
 		if slices.ContainsFunc(sources, func(r dependency.Ref) bool { return r.Namespace != n.Namespace }) {
 			continue
 		}
-		pods, ok := readSources(g, sources, owners)
+		pods, ok := readSources(g, sources, c.owners)
 		if !ok {
 			continue
 		}
@@ -363,29 +299,6 @@ func missingTargetPorts(g *dependency.Graph) []partCandidate {
 		}
 	}
 	return found
-}
-
-// selectedSources returns the pod sources that the graph links to each object
-// by its selector.
-func selectedSources(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
-	selected := make(map[dependency.Ref][]dependency.Ref)
-	for _, e := range g.Edges {
-		if slices.ContainsFunc(e.Reasons, isSelector) {
-			selected[e.From] = append(selected[e.From], e.To)
-		}
-	}
-	return selected
-}
-
-// ownersOf returns the owners that the graph links to each object.
-func ownersOf(g *dependency.Graph) map[dependency.Ref][]dependency.Ref {
-	owners := make(map[dependency.Ref][]dependency.Ref)
-	for _, e := range g.Edges {
-		if slices.ContainsFunc(e.Reasons, isOwner) {
-			owners[e.To] = append(owners[e.To], e.From)
-		}
-	}
-	return owners
 }
 
 // readSources reads the ports of each source. ok is false when one cannot be

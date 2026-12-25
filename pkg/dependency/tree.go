@@ -3,6 +3,7 @@ package dependency
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -259,17 +260,12 @@ func treeReasons(reasons []Reason) string {
 
 func writeTreeHeader(sb *strings.Builder, g *Graph, title string) {
 	declared := 0
-	namespaces := make(map[string]bool)
-	namespace := ""
 	for _, n := range g.Nodes {
 		if n.Declared {
 			declared++
 		}
-		if n.Namespace != "" {
-			namespaces[n.Namespace] = true
-			namespace = n.Namespace
-		}
 	}
+	namespaces := namespacesOf(g.Nodes)
 
 	var lead []string
 	if title != "" {
@@ -277,7 +273,7 @@ func writeTreeHeader(sb *strings.Builder, g *Graph, title string) {
 	}
 	switch {
 	case len(namespaces) == 1:
-		lead = append(lead, "(namespace "+PrintableText(namespace)+")")
+		lead = append(lead, "(namespace "+PrintableText(slices.Collect(maps.Keys(namespaces))[0])+")")
 	case len(namespaces) > 1:
 		lead = append(lead, fmt.Sprintf("(%d namespaces)", len(namespaces)))
 	}

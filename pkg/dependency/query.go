@@ -58,7 +58,7 @@ func within(start []Ref, next map[Ref][]Ref, depth int) map[Ref]bool {
 // subgraph returns the nodes of g that keep accepts and the edges between them,
 // both in the order g holds them.
 func (g *Graph) subgraph(keep func(Node) bool) *Graph {
-	sub := &Graph{Nodes: []Node{}, Edges: []Edge{}, objects: g.objects, roots: g.roots}
+	sub := &Graph{Nodes: []Node{}, Edges: []Edge{}, objects: g.objects, references: g.references, roots: g.roots}
 	kept := make(map[Ref]bool, len(g.Nodes))
 	for _, n := range g.Nodes {
 		if keep(n) {

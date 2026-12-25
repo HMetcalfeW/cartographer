@@ -123,6 +123,12 @@ func TestRun_SectionsNotReported(t *testing.T) {
 		{"ListenerSet", []string{https(", kind: ListenerSet"), http,
 			"apiVersion: gateway.networking.k8s.io/v1\nkind: ListenerSet\nmetadata: {name: gw, namespace: shop}\n" +
 				"spec: {listeners: [{name: http}]}"}},
+		{"section in the parentRef of a ListenerSet", []string{
+			"apiVersion: gateway.networking.k8s.io/v1\nkind: ListenerSet\nmetadata: {name: in, namespace: shop}\n" +
+				"spec: {parentRef: {name: gw, sectionName: https}}", http}},
+		{"section only in a second declaration of the route under v1", []string{
+			attached("HTTPRoute", "shop", "{name: gw}"),
+			strings.Replace(https(""), "gateway.networking.k8s.io/v1", "v1", 1), http}},
 		{"Service", []string{https(`, kind: Service, group: ""`), http,
 			"apiVersion: v1\nkind: Service\nmetadata: {name: gw, namespace: shop}"}},
 		{"Gateway of another group", []string{https(", group: networking.istio.io"), http}},
@@ -150,10 +156,14 @@ func TestRun_SectionsNotReported(t *testing.T) {
 // the route is linked to as well.
 func TestRun_SectionOfAnotherParentOfTheName(t *testing.T) {
 	for name, ref := range map[string]string{
-		"ListenerSet":   "kind: ListenerSet",
-		"Service":       `kind: Service, group: ""`,
-		"another group": "group: networking.istio.io",
-		"core group":    `group: ""`,
+		"ListenerSet":             "kind: ListenerSet",
+		"Service":                 `kind: Service, group: ""`,
+		"another group":           "group: networking.istio.io",
+		"core group":              `group: ""`,
+		"apiGroup of another":     "apiGroup: networking.istio.io",
+		"apiVersion of another":   "apiVersion: networking.istio.io/v1",
+		"apiGroup not a string":   "apiGroup: 7",
+		"apiVersion not a string": "apiVersion: 7",
 	} {
 		t.Run(name, func(t *testing.T) {
 			route := attached("HTTPRoute", "shop", "{name: gw}", "{name: gw, sectionName: https, "+ref+"}")

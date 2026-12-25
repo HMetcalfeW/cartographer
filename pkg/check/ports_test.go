@@ -119,7 +119,17 @@ func TestRun_BackendPorts(t *testing.T) {
 			"shop/Ingress/in", "ingressBackend", "http"},
 		{"Ingress namespace field means nothing", ingress("{service: {name: web, namespace: other, port: {number: 80}}}"),
 			"shop/Ingress/in", "ingressBackend", "80"},
+		{"Ingress service block beside serviceName",
+			ingress("{serviceName: web, name: web, port: {number: 9}, service: {name: web, port: {number: 80}}}"),
+			"shop/Ingress/in", "ingressBackend", "80"},
+		{"Ingress service block with a serviceName", ingress("{service: {name: web, serviceName: web, port: {number: 80}}}"),
+			"shop/Ingress/in", "ingressBackend", "80"},
+		{"route that writes a serviceName", route("HTTPRoute", "{name: web, serviceName: web, port: 80}"),
+			"shop/HTTPRoute/in", "backendRef", "80"},
 		{"HTTPRoute", route("HTTPRoute", "{name: web, port: 80}"), "shop/HTTPRoute/in", "backendRef", "80"},
+		{"HTTPRoute declared under apps/v1 too",
+			route("HTTPRoute", "{name: web, port: 80}") + "\n---\n" + inShop("apps/v1", "HTTPRoute", "{}"),
+			"shop/HTTPRoute/in", "backendRef", "80"},
 		{"GRPCRoute", route("GRPCRoute", "{name: web, port: 80}"), "shop/GRPCRoute/in", "backendRef", "80"},
 		{"TLSRoute", route("TLSRoute", "{name: web, port: 80}"), "shop/TLSRoute/in", "backendRef", "80"},
 		{"TCPRoute", route("TCPRoute", "{name: web, port: 80}"), "shop/TCPRoute/in", "backendRef", "80"},
@@ -146,6 +156,26 @@ func TestRun_BackendPorts(t *testing.T) {
 
 			assertNothing(t, present)
 			assertOutcome(t, absent, portFinding(tt.from, tt.reason, tt.port), "")
+		})
+	}
+}
+
+// The graph links each of these to the Service, and none has a port to check.
+func TestRun_BackendPortsOfOtherFields(t *testing.T) {
+	for name, manifest := range map[string]string{
+		"serviceName":                          ingress("{serviceName: web, port: {number: 80}}"),
+		"serviceName beside a name, in a rule": ingress("{serviceName: web, name: web, port: {number: 80}}"),
+		"serviceName beside a name, as the default": inShop("networking.k8s.io/v1", "Ingress",
+			"{backend: {serviceName: web, name: web, port: {number: 80}}}"),
+		"resource": ingress("{resource: {kind: Service, name: web, port: {number: 80}}}"),
+		"extensions Ingress": inShop("extensions/v1beta1", "Ingress",
+			"{rules: [{http: {paths: [{backend: {service: {name: web, port: {number: 80}}}}]}}]}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := build(t, manifest, portService("{ports: [{port: 81}]}"))
+			require.Len(t, g.Edges, 1)
+
+			assertNothing(t, check.Run(g, check.Options{}))
 		})
 	}
 }
@@ -217,6 +247,11 @@ func TestRun_BackendPortsNotReported(t *testing.T) {
 				"metadata: {name: in}\nwebhooks: [{clientConfig: {url: https://a.example.com}}]", other}},
 		{"Ingress of a custom group", []string{inShop("acme.io/v1", "Ingress",
 			"{defaultBackend: {service: {name: web, port: {number: 80}}}}"), other}},
+
+		{"route port only in a second declaration under v1", []string{route("HTTPRoute", "{name: web}"),
+			inShop("v1", "HTTPRoute", "{rules: [{backendRefs: [{name: web, port: 80}]}]}"), other}},
+		{"Ingress defaultBackend port only in a second declaration under v1", []string{ingress("{service: {name: web}}"),
+			inShop("v1", "Ingress", "{defaultBackend: {service: {name: web, port: {number: 80}}}}"), other}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

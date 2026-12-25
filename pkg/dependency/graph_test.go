@@ -2,6 +2,7 @@ package dependency_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -216,6 +217,125 @@ func assertObjects(t *testing.T, want, got []*unstructured.Unstructured) {
 	require.Len(t, got, len(want))
 	for i := range want {
 		assert.Same(t, want[i], got[i])
+	}
+}
+
+// refFrom returns the Ref of the node of g whose ID is id.
+func refFrom(t *testing.T, g *dependency.Graph, id string) dependency.Ref {
+	t.Helper()
+	i := slices.IndexFunc(g.Nodes, func(n dependency.Node) bool { return n.ID() == id })
+	require.GreaterOrEqual(t, i, 0, "no node %s", id)
+	return g.Nodes[i].Ref
+}
+
+// field returns what each of the mappings holds under name.
+func field(mappings []map[string]any, name string) []any {
+	var values []any
+	for _, m := range mappings {
+		values = append(values, m[name])
+	}
+	return values
+}
+
+// routeTo is the HTTPRoute "in" with the parentRefs and the backendRefs.
+func routeTo(parentRefs, backendRefs string) string {
+	return object("gateway.networking.k8s.io/v1", "HTTPRoute", "in", "",
+		"spec: {parentRefs: ["+parentRefs+"], rules: [{backendRefs: ["+backendRefs+"]}]}")
+}
+
+func TestGraph_References(t *testing.T) {
+	const gateway, route = "default/Gateway/gw", "default/HTTPRoute/in"
+	gw := object("gateway.networking.k8s.io/v1", "Gateway", "gw", "")
+
+	tests := []struct {
+		name, manifest   string
+		from, to, reason string
+		field            string
+		want             []any
+	}{
+		{"two references to one target",
+			gw + routeTo("{name: gw, sectionName: a}, {name: other}, {name: gw, sectionName: b}", ""),
+			route, gateway, "parentRef", "sectionName", []any{"a", "b"}},
+		{"one object in two files",
+			routeTo("{name: gw, sectionName: b}", "") + gw + routeTo("{name: gw, sectionName: a}", ""),
+			route, gateway, "parentRef", "sectionName", []any{"b", "a"}},
+		{"a target declared without its API group",
+			object("v1", "Gateway", "gw", "") + routeTo("{name: gw, sectionName: a}", ""),
+			route, gateway, "parentRef", "sectionName", []any{"a"}},
+		{"a source under two API groups, in input order",
+			object("extensions/v1beta1", "Ingress", "in", "", "spec: {tls: [{secretName: s, hosts: [old]}]}") +
+				object("networking.k8s.io/v1", "Ingress", "in", "", "spec: {tls: [{secretName: s, hosts: [new]}]}"),
+			"default/Ingress/in", "default/Secret/s", "tlsSecret", "hosts", []any{[]any{"old"}, []any{"new"}}},
+		{"a reference in a pod spec",
+			deployment("", "{containers: [{envFrom: [{secretRef: {name: s, optional: true}}]}]}"),
+			"default/Deployment/web", "default/Secret/s", "envFrom", "optional", []any{true}},
+		{"a target that is not in the input",
+			routeTo("", "{name: web, port: a}"),
+			route, "default/Service/web", "backendRef", "port", []any{"a"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{})
+
+			got := g.References(refFrom(t, g, tt.from), refFrom(t, g, tt.to), tt.reason)
+
+			assert.Equal(t, tt.want, field(got, tt.field))
+		})
+	}
+}
+
+func TestGraph_References_None(t *testing.T) {
+	rules := loadRules(t, "nameReference: [{kind: Secret, fieldSpecs: [{kind: Thing, path: spec/secretName}]}]")
+	service := object("v1", "Service", "web", "", "spec: {selector: {app: web}}")
+	pod := object("v1", "Pod", "p", "", "spec: {containers: [{name: c}]}")
+	labelled := "apiVersion: v1\nkind: Pod\nmetadata: {name: web, labels: {app: web}, " +
+		"ownerReferences: [{apiVersion: v1, kind: Service, name: web}]}\nspec: {containers: [{name: c}]}\n---\n"
+
+	tests := []struct {
+		name, manifest   string
+		from, to, reason string
+	}{
+		{"a selector", service + labelled, "default/Service/web", "default/Pod/web", "selector"},
+		{"an owner", service + labelled, "default/Service/web", "default/Pod/web", "ownerRef"},
+		{"a refs rule", object("example.com/v1", "Thing", "t", "", "spec: {secretName: s}"),
+			"default/Thing.example.com/t", "default/Secret/s", "secretName"},
+		{"a field without a default kind",
+			object("networking.k8s.io/v1", "Ingress", "in", "",
+				"spec: {defaultBackend: {resource: {kind: Service, name: web}}}"),
+			"default/Ingress/in", "default/Service/web", "ingressBackend"},
+		{"a pair without a link", pod + secret(""), "default/Pod/p", "default/Secret/s", "envFrom"},
+		{"another reason of a link", mounting("") + secret(""), "default/Deployment/web", "default/Secret/s", "envFrom"},
+		{"the other direction", mounting("") + secret(""), "default/Secret/s", "default/Deployment/web", "volume"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{Rules: rules})
+
+			assert.Empty(t, g.References(refFrom(t, g, tt.from), refFrom(t, g, tt.to), tt.reason))
+		})
+	}
+}
+
+// An old Ingress backend is linked, and the "name" and "port" beside its
+// "serviceName" are not read.
+func TestGraph_References_OldIngressBackend(t *testing.T) {
+	const backend = "{serviceName: web, name: web, port: {number: 9}}"
+	ingress := func(apiVersion, spec string) string {
+		return object(apiVersion, "Ingress", "in", "", "spec: "+spec)
+	}
+
+	for name, manifest := range map[string]string{
+		"in a rule":      ingress("networking.k8s.io/v1", "{rules: [{http: {paths: [{backend: "+backend+"}]}}]}"),
+		"as the default": ingress("networking.k8s.io/v1", "{backend: "+backend+"}"),
+		"extensions":     ingress("extensions/v1beta1", "{backend: "+backend+"}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := buildYAML(t, manifest, dependency.Options{})
+			require.Equal(t, []string{"default/Ingress/in -ingressBackend-> default/Service/web"}, edgeList(g))
+
+			assert.Empty(t, g.References(refFrom(t, g, "default/Ingress/in"),
+				refFrom(t, g, "default/Service/web"), "ingressBackend"))
+		})
 	}
 }
 

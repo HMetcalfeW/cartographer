@@ -4,280 +4,84 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
-// TestIngressReferences verifies Ingress backend and TLS secret edges.
-func TestIngressReferences(t *testing.T) {
-	ing := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "Ingress",
-			"metadata":   map[string]any{"name": "my-ing"},
-			"spec": map[string]any{
-				"rules": []any{
-					map[string]any{
-						"http": map[string]any{
-							"paths": []any{
-								map[string]any{
-									"path": "/api",
-									"backend": map[string]any{
-										"service": map[string]any{
-											"name": "api-svc",
-											"port": map[string]any{"number": float64(8080)},
-										},
-									},
-								},
-								map[string]any{
-									"path": "/web",
-									"backend": map[string]any{
-										"service": map[string]any{
-											"name": "web-svc",
-											"port": map[string]any{"number": float64(80)},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-				"tls": []any{
-					map[string]any{"secretName": "tls-cert"},
-				},
+// What the handlers link when a part of the object is there, and when it is not.
+// A row without want must link nothing.
+func TestHandlers(t *testing.T) {
+	ingress := func(name, spec string) string {
+		return object("networking.k8s.io/v1", "Ingress", name, "", "spec: "+spec)
+	}
+	autoscaler := func(name, spec string) string {
+		return object("autoscaling/v2", "HorizontalPodAutoscaler", name, "", "spec: "+spec)
+	}
+	binding := func(name string, fields ...string) string {
+		return object("rbac.authorization.k8s.io/v1", "RoleBinding", name, "", fields...)
+	}
+	const (
+		roleRef  = "roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app-role}"
+		subjects = "subjects: [{kind: ServiceAccount, name: some-sa}]"
+	)
+
+	tests := []struct {
+		name, manifest string
+		want           []string
+	}{
+		{
+			name: "Ingress backends and TLS secret",
+			manifest: ingress("my-ing", `{
+  rules: [{http: {paths: [
+    {path: /api, backend: {service: {name: api-svc, port: {number: 8080}}}},
+    {path: /web, backend: {service: {name: web-svc, port: {number: 80}}}}]}}],
+  tls: [{secretName: tls-cert}]}`),
+			want: []string{
+				"default/Ingress/my-ing -tlsSecret-> default/Secret/tls-cert",
+				"default/Ingress/my-ing -ingressBackend-> default/Service/api-svc",
+				"default/Ingress/my-ing -ingressBackend-> default/Service/web-svc",
 			},
 		},
-	}
-
-	deps := dependencies([]*unstructured.Unstructured{ing})
-	ingEdges := deps["Ingress/my-ing"]
-
-	require.Len(t, ingEdges, 3, "expected 2 backend services + 1 TLS secret")
-	var apiFound, webFound, tlsFound bool
-	for _, e := range ingEdges {
-		switch {
-		case e.ChildID == "Service/api-svc" && e.Reason == "ingressBackend":
-			apiFound = true
-		case e.ChildID == "Service/web-svc" && e.Reason == "ingressBackend":
-			webFound = true
-		case e.ChildID == "Secret/tls-cert" && e.Reason == "tlsSecret":
-			tlsFound = true
-		}
-	}
-	assert.True(t, apiFound, "expected ingressBackend to api-svc")
-	assert.True(t, webFound, "expected ingressBackend to web-svc")
-	assert.True(t, tlsFound, "expected tlsSecret to tls-cert")
-}
-
-// TestIngressOlderBackendStyle verifies the older .backend.serviceName format.
-func TestIngressOlderBackendStyle(t *testing.T) {
-	ing := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "extensions/v1beta1",
-			"kind":       "Ingress",
-			"metadata":   map[string]any{"name": "legacy-ing"},
-			"spec": map[string]any{
-				"rules": []any{
-					map[string]any{
-						"http": map[string]any{
-							"paths": []any{
-								map[string]any{
-									"path": "/",
-									"backend": map[string]any{
-										"serviceName": "legacy-svc",
-									},
-								},
-							},
-						},
-					},
-				},
-			},
+		{
+			name: "Ingress older backend style",
+			manifest: object("extensions/v1beta1", "Ingress", "legacy-ing", "",
+				"spec: {rules: [{http: {paths: [{path: /, backend: {serviceName: legacy-svc}}]}}]}"),
+			want: []string{"default/Ingress/legacy-ing -ingressBackend-> default/Service/legacy-svc"},
 		},
-	}
+		{name: "Ingress without rules or TLS", manifest: ingress("empty-ing", "{}")},
+		{name: "Ingress rule without http", manifest: ingress("no-http-ing", "{rules: [{host: example.com}]}")},
 
-	deps := dependencies([]*unstructured.Unstructured{ing})
-	ingEdges := deps["Ingress/legacy-ing"]
+		{name: "HPA without a scaleTargetRef", manifest: autoscaler("empty-hpa", "{}")},
+		{name: "HPA scaleTargetRef without a name",
+			manifest: autoscaler("hpa-no-name", "{scaleTargetRef: {kind: Deployment}}")},
+		{name: "HPA scaleTargetRef without a kind",
+			manifest: autoscaler("hpa-no-kind", "{scaleTargetRef: {name: my-deploy}}")},
 
-	require.Len(t, ingEdges, 1)
-	assert.Equal(t, "Service/legacy-svc", ingEdges[0].ChildID)
-	assert.Equal(t, "ingressBackend", ingEdges[0].Reason)
-}
-
-// TestHPAMissingScaleTarget verifies HPA with no scaleTargetRef produces no edges.
-func TestHPAMissingScaleTarget(t *testing.T) {
-	hpa := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "autoscaling/v2",
-			"kind":       "HorizontalPodAutoscaler",
-			"metadata":   map[string]any{"name": "empty-hpa"},
-			"spec":       map[string]any{},
+		// An absent podSelector is defaulted to {}.
+		{
+			name:     "NetworkPolicy without a spec selects every pod source",
+			manifest: object("networking.k8s.io/v1", "NetworkPolicy", "no-spec", "") + deployment(""),
+			want:     []string{"default/NetworkPolicy/no-spec -podSelector-> default/Deployment/web"},
 		},
-	}
+		{name: "PodDisruptionBudget without a spec selects nothing",
+			manifest: object("policy/v1", "PodDisruptionBudget", "no-spec", "") + deployment("")},
 
-	deps := dependencies([]*unstructured.Unstructured{hpa})
-	assert.Empty(t, deps["HorizontalPodAutoscaler/empty-hpa"])
-}
-
-// TestNetworkPolicyMissingSpecSelectsAllPods verifies NP with no .spec selects
-// every pod source, because an absent podSelector is defaulted to {}.
-func TestNetworkPolicyMissingSpecSelectsAllPods(t *testing.T) {
-	np := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "NetworkPolicy",
-			"metadata":   map[string]any{"name": "no-spec"},
+		{
+			name:     "RoleBinding without a roleRef",
+			manifest: binding("no-roleref", subjects),
+			want:     []string{"default/RoleBinding/no-roleref -subject-> default/ServiceAccount/some-sa"},
 		},
-	}
-	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
-	deps := dependencies([]*unstructured.Unstructured{np, deploy})
-	assert.Equal(t, []dep{{ChildID: "Deployment/web", Reason: "podSelector"}},
-		deps["NetworkPolicy/no-spec"])
-}
-
-// TestPDBMissingSpec verifies PDB with no .spec produces no edges.
-func TestPDBMissingSpec(t *testing.T) {
-	pdb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "policy/v1",
-			"kind":       "PodDisruptionBudget",
-			"metadata":   map[string]any{"name": "no-spec"},
+		{
+			name:     "RoleBinding without subjects",
+			manifest: binding("no-subjects", roleRef),
+			want:     []string{"default/RoleBinding/no-subjects -roleRef-> default/Role/app-role"},
 		},
+		{name: "RoleBinding with neither", manifest: binding("empty-rb")},
 	}
-	deploy := workload("Deployment", "web", map[string]any{"app": "web"})
-	deps := dependencies([]*unstructured.Unstructured{pdb, deploy})
-	assert.Empty(t, deps["PodDisruptionBudget/no-spec"])
-}
-
-// TestHPAMissingKindOrName verifies HPA with incomplete scaleTargetRef produces no edges.
-func TestHPAMissingKindOrName(t *testing.T) {
-	// Has kind but no name
-	hpaNoName := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "autoscaling/v2",
-			"kind":       "HorizontalPodAutoscaler",
-			"metadata":   map[string]any{"name": "hpa-no-name"},
-			"spec": map[string]any{
-				"scaleTargetRef": map[string]any{
-					"kind": "Deployment",
-				},
-			},
-		},
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest, dependency.Options{})
+			assert.Equal(t, tt.want, edgeList(g))
+		})
 	}
-	deps := dependencies([]*unstructured.Unstructured{hpaNoName})
-	assert.Empty(t, deps["HorizontalPodAutoscaler/hpa-no-name"])
-
-	// Has name but no kind
-	hpaNoKind := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "autoscaling/v2",
-			"kind":       "HorizontalPodAutoscaler",
-			"metadata":   map[string]any{"name": "hpa-no-kind"},
-			"spec": map[string]any{
-				"scaleTargetRef": map[string]any{
-					"name": "my-deploy",
-				},
-			},
-		},
-	}
-	deps = dependencies([]*unstructured.Unstructured{hpaNoKind})
-	assert.Empty(t, deps["HorizontalPodAutoscaler/hpa-no-kind"])
-}
-
-// TestIngressMissingRulesAndTLS verifies Ingress with no rules or TLS produces no edges.
-func TestIngressMissingRulesAndTLS(t *testing.T) {
-	ing := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "Ingress",
-			"metadata":   map[string]any{"name": "empty-ing"},
-			"spec":       map[string]any{},
-		},
-	}
-	deps := dependencies([]*unstructured.Unstructured{ing})
-	assert.Empty(t, deps["Ingress/empty-ing"])
-}
-
-// TestIngressRuleWithoutHTTP verifies that a rule without an http block is skipped.
-func TestIngressRuleWithoutHTTP(t *testing.T) {
-	ing := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "networking.k8s.io/v1",
-			"kind":       "Ingress",
-			"metadata":   map[string]any{"name": "no-http-ing"},
-			"spec": map[string]any{
-				"rules": []any{
-					map[string]any{
-						"host": "example.com",
-						// no http block
-					},
-				},
-			},
-		},
-	}
-	deps := dependencies([]*unstructured.Unstructured{ing})
-	assert.Empty(t, deps["Ingress/no-http-ing"])
-}
-
-// TestRoleBindingMissingRoleRef verifies RoleBinding with no roleRef still
-// extracts subject edges.
-func TestRoleBindingMissingRoleRef(t *testing.T) {
-	rb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "rbac.authorization.k8s.io/v1",
-			"kind":       "RoleBinding",
-			"metadata":   map[string]any{"name": "no-roleref"},
-			"subjects": []any{
-				map[string]any{
-					"kind": "ServiceAccount",
-					"name": "some-sa",
-				},
-			},
-		},
-	}
-
-	deps := dependencies([]*unstructured.Unstructured{rb})
-	edges := deps["RoleBinding/no-roleref"]
-
-	require.Len(t, edges, 1)
-	assert.Equal(t, "ServiceAccount/some-sa", edges[0].ChildID)
-	assert.Equal(t, "subject", edges[0].Reason)
-}
-
-// TestRoleBindingMissingSubjects verifies RoleBinding with no subjects
-// still extracts the roleRef edge.
-func TestRoleBindingMissingSubjects(t *testing.T) {
-	rb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "rbac.authorization.k8s.io/v1",
-			"kind":       "RoleBinding",
-			"metadata":   map[string]any{"name": "no-subjects"},
-			"roleRef": map[string]any{
-				"apiGroup": "rbac.authorization.k8s.io",
-				"kind":     "Role",
-				"name":     "app-role",
-			},
-		},
-	}
-
-	deps := dependencies([]*unstructured.Unstructured{rb})
-	edges := deps["RoleBinding/no-subjects"]
-
-	require.Len(t, edges, 1)
-	assert.Equal(t, "Role/app-role", edges[0].ChildID)
-	assert.Equal(t, "roleRef", edges[0].Reason)
-}
-
-// TestRoleBindingEmpty verifies RoleBinding with neither roleRef nor subjects
-// produces no edges.
-func TestRoleBindingEmpty(t *testing.T) {
-	rb := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "rbac.authorization.k8s.io/v1",
-			"kind":       "RoleBinding",
-			"metadata":   map[string]any{"name": "empty-rb"},
-		},
-	}
-
-	deps := dependencies([]*unstructured.Unstructured{rb})
-	assert.Empty(t, deps["RoleBinding/empty-rb"])
 }

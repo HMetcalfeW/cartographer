@@ -31,6 +31,9 @@ type rule struct {
 	// uses too. A "kind" or group that walkNames hands on with the name must
 	// agree with target.
 	fromFile bool
+	// unrecorded is set where the mapping that holds the name is kept from
+	// References: the port of an old Ingress backend is not read.
+	unrecorded bool
 }
 
 const (
@@ -104,7 +107,7 @@ var (
 
 	ingressRules = []rule{
 		{path: []string{"spec", "rules", "http", "paths", "backend", "service", "name"}, target: serviceKind, reason: "ingressBackend"},
-		{path: []string{"spec", "rules", "http", "paths", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
+		{path: []string{"spec", "rules", "http", "paths", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend", unrecorded: true},
 		{path: []string{"spec", "tls", "secretName"}, target: secretKind, reason: "tlsSecret"},
 	}
 
@@ -144,7 +147,7 @@ var (
 		{Group: "networking.k8s.io", Kind: "Ingress"}: {
 			{path: []string{"spec", "ingressClassName"}, target: ingressClassKind, reason: "ingressClass"},
 			{path: []string{"spec", "defaultBackend", "service", "name"}, target: serviceKind, reason: "ingressBackend"},
-			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
+			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend", unrecorded: true},
 			{path: []string{"spec", "rules", "http", "paths", "backend", "resource", "name"}, reason: "ingressBackend", anyKind: true},
 			{path: []string{"spec", "defaultBackend", "resource", "name"}, reason: "ingressBackend", anyKind: true},
 			{path: []string{"spec", "backend", "resource", "name"}, reason: "ingressBackend", anyKind: true},
@@ -176,7 +179,7 @@ var (
 			{path: []string{"spec", "targetRef", "name"}, reason: "targetRef", anyKind: true},
 		},
 		{Group: "extensions", Kind: "Ingress"}: {
-			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend"},
+			{path: []string{"spec", "backend", "serviceName"}, target: serviceKind, reason: "ingressBackend", unrecorded: true},
 		},
 		{Group: admissionGroup, Kind: "ValidatingWebhookConfiguration"}: webhookRules,
 		{Group: admissionGroup, Kind: "MutatingWebhookConfiguration"}:   webhookRules,
@@ -287,6 +290,10 @@ func (b *builder) linkReference(src source, r rule, holder map[string]any, ref r
 		return
 	}
 	b.link(src.ref, to, Reason{Name: r.reason, Optional: optional})
+	// Without a default kind, as at a resource backend, no port or section is named.
+	if !r.fromFile && !r.unrecorded && r.target != (schema.GroupKind{}) {
+		b.mentions = append(b.mentions, mention{reasonLink{src.ref, to, r.reason}, holder})
+	}
 }
 
 // reference returns what the name in holder means under r, and false if it
