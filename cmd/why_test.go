@@ -542,7 +542,7 @@ func TestWhyCommand_Cluster(t *testing.T) {
 
 	t.Run("that fails", func(t *testing.T) {
 		isolate(t)
-		useCluster(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+		useCluster(t, urlUser, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
 
 		code, stdout, _ := call("", "why", "x", "--cluster")
 

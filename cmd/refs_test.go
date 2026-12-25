@@ -100,13 +100,6 @@ metadata: {name: checkout-env, namespace: shop}
 	refsInput = refsCertificates + "---" + refsIssuer + "---" + refsClusterIssuer + "---" + refsCRD + "---" + refsRollout
 )
 
-func writeRefs(t *testing.T, config string) string {
-	t.Helper()
-	file := filepath.Join(t.TempDir(), "refs.yaml")
-	writeFile(t, file, config)
-	return file
-}
-
 func TestRefsFlag_EveryCommandHasIt(t *testing.T) {
 	for _, command := range []string{"analyze", "check", "why", "diff"} {
 		t.Run(command, func(t *testing.T) {
@@ -430,7 +423,7 @@ func TestRefsFlag_ClusterNotice(t *testing.T) {
 	} {
 		t.Run(command, func(t *testing.T) {
 			isolate(t)
-			useCluster(t, emptyExceptIngresses)
+			useCluster(t, urlUser, emptyExceptIngresses)
 			args = append(args, "--cluster", "--refs", config, "--refs", rollouts)
 
 			_, _, stderr := call("", args...)
@@ -446,7 +439,7 @@ func TestRefsFlag_ClusterNotice(t *testing.T) {
 
 	t.Run("a rule for a kind that was read applies", func(t *testing.T) {
 		isolate(t)
-		useCluster(t, emptyExceptIngresses)
+		useCluster(t, urlUser, emptyExceptIngresses)
 
 		code, stdout, stderr := call("", "analyze", "--cluster", "--refs", config, "-o", "json")
 
@@ -456,7 +449,7 @@ func TestRefsFlag_ClusterNotice(t *testing.T) {
 
 	t.Run("no notice when every source was read", func(t *testing.T) {
 		isolate(t)
-		useCluster(t, emptyExceptIngresses)
+		useCluster(t, urlUser, emptyExceptIngresses)
 		ingressOnly := writeRefs(t, "nameReference:\n- {kind: ClusterIssuer, fieldSpecs: "+
 			"[{kind: Ingress, path: spec/x}]}\n")
 

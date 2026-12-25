@@ -414,7 +414,7 @@ func TestMain_OutThatWasNotRead(t *testing.T) {
 	for _, name := range []string{"analyze", "check"} {
 		t.Run(name+" --cluster", func(t *testing.T) {
 			isolate(t)
-			useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+			useCluster(t, urlUser, func(w http.ResponseWriter, r *http.Request) {
 				items := ""
 				if filepath.Base(r.URL.Path) == "configmaps" {
 					items = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"flags","namespace":"default"}}`
@@ -509,6 +509,7 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "cartographer")
 	built, err := exec.Command("go", "build", "-o", binary, "github.com/HMetcalfeW/cartographer").CombinedOutput()
 	require.NoError(t, err, string(built))
+	isolateEnv(t)
 	args := []string{"analyze", "/dev/stdin", "-o", "dot", "--out", "/dev/stdout"}
 
 	t.Run("pipes", func(t *testing.T) {

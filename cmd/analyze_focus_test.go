@@ -220,7 +220,7 @@ func TestAnalyzeCommand_FocusNoMatch(t *testing.T) {
 	}
 
 	t.Run("an older file is kept", func(t *testing.T) {
-		output := tempOutputPath(t, "focus-*.dot")
+		output := tempFile(t, "focus-*.dot", "")
 		writeFile(t, output, "keep me")
 
 		code, _, _ := run(t, farYAML, "analyze", "--focus", "nope", "--out", output)

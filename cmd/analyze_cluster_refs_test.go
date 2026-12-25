@@ -125,7 +125,7 @@ func serveCustom(t *testing.T, items map[string]string, replies map[string]http.
 		"/api":  answer(http.StatusOK, noDiscovery),
 		"/apis": groupList(certificatesResource, issuersResource, clusterIssuersResource),
 	}
-	useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+	useCluster(t, urlUser, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		seen = append(seen, r.URL.Path)
 		mu.Unlock()
@@ -710,7 +710,7 @@ func TestAnalyzeCommand_ClusterRefs_Notices(t *testing.T) {
 			require.Equal(t, 0, code, stderr)
 			assert.Equal(t, tt.want, stderr)
 			assert.NotContains(t, stderr, "alice")
-			assert.NotContains(t, stderr, "someone")
+			assert.NotContains(t, stderr, urlUser)
 
 			code, _, stderr = call("", append(args, "-q")...)
 
@@ -829,7 +829,7 @@ func TestAnalyzeCommand_Cluster_WarningHeaders(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var answers atomic.Int32
 			isolate(t)
-			useCluster(t, func(w http.ResponseWriter, _ *http.Request) {
+			useCluster(t, urlUser, func(w http.ResponseWriter, _ *http.Request) {
 				answers.Add(1)
 				w.Header().Set("Warning", header)
 				answer(http.StatusOK, heldList)(w, nil)
@@ -917,7 +917,7 @@ func TestAnalyzeCommand_Cluster_FailedAnswers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			isolate(t)
-			useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+			useCluster(t, urlUser, func(w http.ResponseWriter, r *http.Request) {
 				if tt.every || path.Base(r.URL.Path) == "secrets" {
 					tt.reply(w, r)
 					return

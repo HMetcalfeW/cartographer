@@ -208,7 +208,7 @@ func TestAnalyzeCommand_OutputUsageErrors(t *testing.T) {
 		}
 		t.Run(tt.name+" cluster", func(t *testing.T) {
 			isolate(t)
-			useCluster(t, func(http.ResponseWriter, *http.Request) { t.Error("the cluster was asked") })
+			useCluster(t, urlUser, func(http.ResponseWriter, *http.Request) { t.Error("the cluster was asked") })
 
 			code, stderr := runAnalyzeCluster(tt.args...)
 

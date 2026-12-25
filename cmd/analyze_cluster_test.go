@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,7 +26,7 @@ const heldList = `{"apiVersion":"v1","kind":"List","items":[` +
 // list of one object, and 0 is a connection that breaks.
 func serveCluster(t *testing.T, status func(resource string) int) {
 	t.Helper()
-	useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+	useCluster(t, urlUser, func(w http.ResponseWriter, r *http.Request) {
 		code := status(path.Base(r.URL.Path))
 		if code == 0 {
 			breakConnection(t, w)
@@ -46,24 +45,6 @@ func serveCluster(t *testing.T, status func(resource string) int) {
 		_, _ = fmt.Fprintf(w,
 			`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"%s","code":%d}`, message, code)
 	})
-}
-
-// useCluster makes a loopback server answering with handler the current
-// cluster, with a username in its URL.
-func useCluster(t *testing.T, handler http.HandlerFunc) {
-	t.Helper()
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-
-	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
-	writeFile(t, kubeconfig, fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters: [{name: c, cluster: {server: %q}}]
-users: [{name: u, user: {}}]
-contexts: [{name: x, context: {cluster: c, user: u}}]
-current-context: x
-`, strings.Replace(server.URL, "//", "//someone@", 1)))
-	t.Setenv("KUBECONFIG", kubeconfig)
 }
 
 // breakConnection answers with bytes that are not HTTP, a transport failure
@@ -86,7 +67,7 @@ func serveObjects(t *testing.T, items map[string]string) (asked func() []string)
 		mu   sync.Mutex
 		seen []string
 	)
-	useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+	useCluster(t, urlUser, func(w http.ResponseWriter, r *http.Request) {
 		resource := path.Base(r.URL.Path)
 		mu.Lock()
 		seen = append(seen, resource)
@@ -167,7 +148,7 @@ func TestAnalyzeCommand_Cluster_ConnectionErrorIsWarnedWithoutTheUsername(t *tes
 
 	require.Equal(t, 0, code, stderr)
 	assert.Regexp(t, `(?m)^warning: secrets: unreachable: .*malformed HTTP`, stderr)
-	assert.NotContains(t, stderr, "someone")
+	assert.NotContains(t, stderr, urlUser)
 }
 
 // The skips of a read that found nothing say why it did.
@@ -194,7 +175,7 @@ func TestAnalyzeCommand_Cluster_NoObjects(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			isolate(t)
-			useCluster(t, refuseSecrets)
+			useCluster(t, urlUser, refuseSecrets)
 
 			code, stdout, stderr := call("", append([]string{"analyze", "--cluster"}, tc.args...)...)
 

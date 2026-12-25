@@ -719,7 +719,7 @@ func TestReadKinds(t *testing.T) {
 // refuses those named.
 func serveLists(t *testing.T, items map[string]string, refused ...string) {
 	t.Helper()
-	useCluster(t, func(w http.ResponseWriter, r *http.Request) {
+	useCluster(t, urlUser, func(w http.ResponseWriter, r *http.Request) {
 		resource := path.Base(r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		if slices.Contains(refused, resource) {
