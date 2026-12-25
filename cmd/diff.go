@@ -31,7 +31,7 @@ type diffOptions struct {
 
 func newDiffCmd(global *globalOptions) *cobra.Command {
 	opts := &diffOptions{output: outputOptions{
-		formats: diffFormats, extensions: diffExtensions, fallback: formatText,
+		formats: diffFormats, extensions: diffExtensions,
 	}}
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",
@@ -125,7 +125,7 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	// Of NEW only: what is wrong in OLD cannot be fixed there.
 	printNotices(cmd, global, report.Warnings)
 	d.Broken, d.Fixed = check.Changes(old, report, checkInput(inputs[1], true), d)
-	if err := opts.output.write(cmd, renderDiff(d, opts.output.format)); err != nil {
+	if err := writeOutput(cmd.OutOrStdout(), opts.output.out, renderDiff(d, opts.output.format)); err != nil {
 		return err
 	}
 	if !d.Empty() {

@@ -102,7 +102,7 @@ func (o *drawOptions) parseFocus(focused, deepened bool) error {
 func newAnalyzeCmd(global *globalOptions) *cobra.Command {
 	opts := &inputOptions{}
 	draw := &drawOptions{output: outputOptions{
-		formats: graphFormats, extensions: extensionFormats, fallback: graphTree,
+		formats: graphFormats, extensions: extensionFormats,
 	}}
 	cmd := &cobra.Command{
 		Use:   "analyze [PATH... | -]",
@@ -167,7 +167,7 @@ func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, d
 	if err != nil {
 		return err
 	}
-	return draw.output.write(cmd, data)
+	return writeOutput(cmd.OutOrStdout(), draw.output.out, data)
 }
 
 func noLinks(resources int) string {

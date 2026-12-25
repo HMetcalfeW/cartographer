@@ -36,7 +36,7 @@ type checkOptions struct {
 
 func newCheckCmd(global *globalOptions) *cobra.Command {
 	opts := &checkOptions{output: outputOptions{
-		formats: reportFormats, extensions: reportExtensions, fallback: formatText,
+		formats: reportFormats, extensions: reportExtensions,
 	}}
 	cmd := &cobra.Command{
 		Use:   "check [PATH... | -]",
@@ -164,7 +164,7 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 	default:
 		data = report.Text()
 	}
-	if err := opts.output.write(cmd, []byte(data)); err != nil {
+	if err := writeOutput(cmd.OutOrStdout(), opts.output.out, []byte(data)); err != nil {
 		return err
 	}
 	if len(report.Findings) > 0 {
