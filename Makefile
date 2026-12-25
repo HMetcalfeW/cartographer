@@ -21,7 +21,7 @@ INTEGRATION_NS=cartographer-test
 INTEGRATION_BINARY=$(BUILD_DIR)/integration-test/$(BINARY_NAME)
 
 # Targets
-.PHONY: all deps update-deps clean lint test coverhtml build docker docker-test vuln scan-image \
+.PHONY: all deps clean lint test coverhtml build docker docker-test vuln scan-image \
 	integration-cluster-up integration-cluster-down integration-test
 
 all: deps lint test build
@@ -30,12 +30,6 @@ deps:
 	@echo "Installing dependencies..."
 	@go mod tidy
 	@echo "Dependencies installed."
-
-update-deps:
-	@echo "Updating dependencies..."
-	@go get -u
-	@go mod tidy
-	@echo "Finished Updating Dependencies."
 
 clean:
 	@rm -rf $(BUILD_DIR)

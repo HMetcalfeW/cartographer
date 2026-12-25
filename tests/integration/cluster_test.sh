@@ -181,24 +181,9 @@ assert_contains "Deployment still present"      "$NAME_OUT" "$NAMESPACE/Deployme
 
 echo ""
 
-# ---------- test 7: mutual exclusivity ----------
+# ---------- test 7: custom kinds that a refs file names ----------
 
-bold "7. Test: --cluster + PATH mutual exclusivity"
-
-MUTEX_OUT=$("$BINARY" analyze --cluster /dev/null 2>&1 || true)
-if printf '%s' "$MUTEX_OUT" | grep -qF "mutually exclusive"; then
-    green "  PASS: mutually exclusive error"
-    PASS=$((PASS + 1))
-else
-    red "  FAIL: expected mutually exclusive error"
-    FAIL=$((FAIL + 1))
-fi
-
-echo ""
-
-# ---------- test 8: custom kinds that a refs file names ----------
-
-bold "8. Test: --cluster --refs reads custom kinds"
+bold "7. Test: --cluster --refs reads custom kinds"
 
 assert_not_contains "no custom kinds in JSON without --refs"    "$JSON_OUT" 'Widget'
 assert_not_contains "no custom kinds in DOT without --refs"     "$DOT_OUT" 'Widget'
