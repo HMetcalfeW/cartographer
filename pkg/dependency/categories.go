@@ -41,11 +41,6 @@ var (
 	}
 )
 
-// dot.go knows LinkClass and ReferenceLink by these names.
-type edgeClass = LinkClass
-
-const referenceEdge = ReferenceLink
-
 // edgeStyle is how the diagrams draw one edge class.
 type edgeStyle struct {
 	name  string // shown in the legend
