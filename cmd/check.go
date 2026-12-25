@@ -141,7 +141,7 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 	if err != nil {
 		return err
 	}
-	if err := opts.output.checkNotRead(in); err != nil {
+	if err := opts.output.checkNotRead(cmd.InOrStdin(), in); err != nil {
 		return err
 	}
 

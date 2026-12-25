@@ -116,7 +116,7 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	if err != nil {
 		return err
 	}
-	if err := opts.output.checkNotRead(inputs...); err != nil {
+	if err := opts.output.checkNotRead(cmd.InOrStdin(), inputs...); err != nil {
 		return err
 	}
 

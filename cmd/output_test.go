@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -199,16 +201,24 @@ func TestCheckNotRead(t *testing.T) {
 	from := func(path string) *input {
 		return &input{sources: parser.Sources{&unstructured.Unstructured{}: {File: path}}}
 	}
+	pipe, writer, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = pipe.Close(), writer.Close() })
 
 	tests := []struct {
 		name    string
 		out     string
+		stdin   io.Reader
 		inputs  []*input
 		refused bool
 	}{
 		{name: "the file of the second input", out: file, inputs: []*input{from(""), from(file)}, refused: true},
 		{name: "no --out", inputs: []*input{from(file)}},
-		{name: "objects of stdin", out: file, inputs: []*input{from("")}},
+		{name: "objects of a buffer on stdin", out: file, stdin: strings.NewReader(""), inputs: []*input{from("")}},
+		{name: "the file on stdin", out: file, stdin: openFile(t, file), inputs: []*input{from("")}, refused: true},
+		{name: "another file on stdin", out: file, stdin: openFile(t, writeTestInput(t, lonelyYAML)), inputs: []*input{from("")}},
+		{name: "a pipe on stdin", out: file, stdin: pipe, inputs: []*input{from("")}},
+		{name: "a file on stdin that was not read", out: file, stdin: openFile(t, file), inputs: []*input{from(writeTestInput(t, lonelyYAML))}},
 		{name: "objects of a cluster", out: file, inputs: []*input{{}}},
 		{name: "a device that was read", out: os.DevNull, inputs: []*input{from(os.DevNull)}},
 		{name: "an --out that is absent", out: filepath.Join(t.TempDir(), "absent"), inputs: []*input{from(file)}},
@@ -217,7 +227,7 @@ func TestCheckNotRead(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			options := outputOptions{out: tt.out}
 
-			err := options.checkNotRead(tt.inputs...)
+			err := options.checkNotRead(tt.stdin, tt.inputs...)
 
 			if !tt.refused {
 				assert.NoError(t, err)
@@ -228,6 +238,15 @@ func TestCheckNotRead(t *testing.T) {
 			assert.EqualError(t, err, fmt.Sprintf("--out %q is a file that objects were read from", tt.out))
 		})
 	}
+}
+
+// openFile opens path, to stand in for stdin that is redirected from it.
+func openFile(t *testing.T, path string) *os.File {
+	t.Helper()
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+	return file
 }
 
 // refusedOut is the message for an --out that would replace a manifest.
@@ -415,6 +434,73 @@ func TestMain_OutThatWasNotRead(t *testing.T) {
 	}
 }
 
+// The manifest that is redirected to stdin has no PATH to compare --out with.
+func TestMain_OutIsTheFileOnStdin(t *testing.T) {
+	good := writeTestInput(t, lonelyYAML)
+	commands := []struct {
+		name string
+		args []string
+	}{
+		{name: "analyze -", args: []string{"analyze", "-", "-o", "tree"}},
+		{name: "analyze without a PATH", args: []string{"analyze", "-o", "tree"}},
+		{name: "check -", args: []string{"check", "-"}},
+		{name: "check without a PATH", args: []string{"check"}},
+		{name: "check one of several paths", args: []string{"check", good, "-"}},
+		{name: "diff OLD", args: []string{"diff", "-", good}},
+		{name: "diff NEW", args: []string{"diff", good, "-"}},
+	}
+
+	for _, command := range commands {
+		t.Run(command.name, func(t *testing.T) {
+			victim := writeTestInput(t, multiResourceYAML)
+
+			code, stdout, stderr := runWith(t, openFile(t, victim), append(slices.Clone(command.args), "--out", victim)...)
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, refusedOut(victim))
+			assertContent(t, victim, multiResourceYAML)
+		})
+
+		t.Run(command.name+" with another file as --out", func(t *testing.T) {
+			victim := writeTestInput(t, multiResourceYAML)
+			out := filepath.Join(t.TempDir(), "out.json")
+			writeFile(t, out, "left from an earlier run")
+
+			code, _, stderr := runWith(t, openFile(t, victim), append(slices.Clone(command.args), "-o", "json", "--out", out)...)
+
+			require.NotEqual(t, exitError, code, stderr)
+			data, err := os.ReadFile(out)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "earlier run")
+			assertContent(t, victim, multiResourceYAML)
+		})
+
+		t.Run(command.name+" from a pipe", func(t *testing.T) {
+			stdin, writer, err := os.Pipe()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = stdin.Close() })
+			_, err = writer.WriteString(multiResourceYAML)
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			out := filepath.Join(t.TempDir(), "report")
+			writeFile(t, out, "left from an earlier run")
+
+			code, _, stderr := runWith(t, stdin, append(slices.Clone(command.args), "--out", out)...)
+
+			assert.NotEqual(t, exitError, code, stderr)
+		})
+	}
+
+	t.Run("a file on stdin that is not read may be --out", func(t *testing.T) {
+		out := writeTestInput(t, multiResourceYAML)
+
+		code, _, stderr := runWith(t, openFile(t, out), "analyze", good, "--out", out, "-o", "json")
+
+		assert.Equal(t, exitOK, code, stderr)
+	})
+}
+
 // Only regular files count, so the standard streams can be PATH and --out.
 func TestMain_OutToStandardStreams(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -451,4 +537,68 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(data), "digraph")
 	})
+
+	// /dev/stdin is the stdin of the process, so only a child can be given one.
+	good := writeTestInput(t, lonelyYAML)
+	for _, args := range [][]string{
+		{"analyze", "/dev/stdin", "-o", "tree"},
+		{"check", "/dev/stdin"},
+		{"check", "/dev/fd/0"},
+		{"check", good, "/dev/stdin"},
+		{"check", "-"},
+		{"diff", "/dev/stdin", good},
+		{"diff", good, "/dev/stdin"},
+	} {
+		name := strings.ReplaceAll(strings.Join(args, " "), good, "good")
+
+		t.Run(name+" with the file on stdin as --out", func(t *testing.T) {
+			victim := writeTestInput(t, multiResourceYAML)
+			cmd := exec.Command(binary, append(slices.Clone(args), "--out", victim)...)
+			cmd.Stdin = openFile(t, victim)
+
+			out, err := cmd.CombinedOutput()
+
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, string(out))
+			assert.Equal(t, exitError, exit.ExitCode())
+			assert.Contains(t, string(out), refusedOut(victim))
+			assertContent(t, victim, multiResourceYAML)
+		})
+
+		t.Run(name+" with another file as --out", func(t *testing.T) {
+			victim := writeTestInput(t, multiResourceYAML)
+			other := filepath.Join(t.TempDir(), "out.json")
+			writeFile(t, other, "left from an earlier run")
+			cmd := exec.Command(binary, append(slices.Clone(args), "-o", "json", "--out", other)...)
+			cmd.Stdin = openFile(t, victim)
+
+			out, err := cmd.CombinedOutput()
+
+			// diff exits 1 when the sides differ.
+			if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+				require.Equal(t, exitFound, exit.ExitCode(), string(out))
+			} else {
+				require.NoError(t, err, string(out))
+			}
+			data, err := os.ReadFile(other)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "earlier run")
+			assertContent(t, victim, multiResourceYAML)
+		})
+	}
+
+	for _, path := range []string{"-", "/dev/stdin"} {
+		t.Run("check "+path+" with /dev/stdin as --out", func(t *testing.T) {
+			victim := writeTestInput(t, multiResourceYAML)
+			cmd := exec.Command(binary, "check", path, "--out", "/dev/stdin")
+			cmd.Stdin = openFile(t, victim)
+
+			out, err := cmd.CombinedOutput()
+
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, string(out))
+			assert.Contains(t, string(out), refusedOut("/dev/stdin"))
+			assertContent(t, victim, multiResourceYAML)
+		})
+	}
 }

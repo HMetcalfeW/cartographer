@@ -49,14 +49,14 @@ func (o *outputOptions) implied() string {
 }
 
 // checkNotRead rejects an --out that is a file that objects of inputs were read
-// from, as writing there would lose the manifest. Only a regular file counts, so
-// that /dev/stdin and /dev/stdout go on working, and a file that was only
-// skipped may be written.
-func (o *outputOptions) checkNotRead(inputs ...*input) error {
+// from, as writing there would lose the manifest. Objects without a file name
+// came from stdin. Only a regular file counts, so that /dev/stdin and
+// /dev/stdout go on working, and a file that was only skipped may be written.
+func (o *outputOptions) checkNotRead(stdin io.Reader, inputs ...*input) error {
 	if o.out == "" || o.out == stdinPath {
 		return nil
 	}
-	target, err := os.Stat(o.out)
+	target, err := openedInfo(o.out)
 	if err != nil || !target.Mode().IsRegular() {
 		return nil
 	}
@@ -68,12 +68,34 @@ func (o *outputOptions) checkNotRead(inputs ...*input) error {
 				continue
 			}
 			seen[source.File] = true
-			if info, err := os.Stat(source.File); err == nil && os.SameFile(target, info) {
+			var info fs.FileInfo
+			if source.File != "" {
+				info, err = openedInfo(source.File)
+			} else if file, ok := stdin.(interface{ Stat() (fs.FileInfo, error) }); ok {
+				info, err = file.Stat()
+			}
+			if err == nil && os.SameFile(target, info) {
 				return usagef("--out %q is a file that objects were read from", o.out)
 			}
 		}
 	}
 	return nil
+}
+
+// openedInfo is os.Stat of path, taken from the opened file when that is a
+// regular one: on macOS only this identifies what is redirected to /dev/stdin.
+func openedInfo(path string) (fs.FileInfo, error) {
+	info, err := os.Stat(path)
+	// Opening a named pipe would wait for a writer.
+	if err != nil || !info.Mode().IsRegular() {
+		return info, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return file.Stat()
 }
 
 func unknownFormat(format string, known []string) error {

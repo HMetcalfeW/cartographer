@@ -147,7 +147,7 @@ func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, d
 	if err != nil {
 		return err
 	}
-	if err := draw.output.checkNotRead(in); err != nil {
+	if err := draw.output.checkNotRead(cmd.InOrStdin(), in); err != nil {
 		return err
 	}
 
