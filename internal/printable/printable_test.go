@@ -2,6 +2,8 @@ package printable_test
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +11,31 @@ import (
 
 	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
+
+func TestPathError(t *testing.T) {
+	tests := []struct {
+		name, path, want string
+	}{
+		{name: "unprintable path", path: "a\nb\x1b", want: `open a\nb\x1b: file does not exist`},
+		{name: "quote and backslash stay", path: "a\n\"b\" \\c", want: `open a\n"b" \c: file does not exist`},
+		{name: "printable path", path: `a "b" \c é`, want: `open a "b" \c é: file does not exist`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := printable.PathError(&fs.PathError{Op: "open", Path: tt.path, Err: fs.ErrNotExist})
+
+			require.EqualError(t, err, tt.want)
+			assert.ErrorIs(t, err, fs.ErrNotExist)
+		})
+	}
+
+	t.Run("any other error is left as it is", func(t *testing.T) {
+		other := errors.New("a\nb")
+
+		assert.Same(t, other, printable.PathError(other))
+		assert.NoError(t, printable.PathError(nil))
+	})
+}
 
 func TestText(t *testing.T) {
 	tests := []struct {

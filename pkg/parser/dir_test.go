@@ -736,6 +736,85 @@ func TestParse_PathsInErrorsStayOnOneLine(t *testing.T) {
 	}
 }
 
+// A folder and a file of one name are named alike: a quote and a backslash are
+// left as they are, also next to a rune that is escaped.
+func TestParse_FolderAndFileAreNamedAlike(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes no such names")
+	}
+	const (
+		name  = "a\n\"b\" \\c"
+		shown = `a\n"b" \c`
+	)
+	parseDir := func(path string) error {
+		_, _, _, err := parser.ParseDir(path)
+		return err
+	}
+	parseFile := func(path string) error {
+		_, _, _, err := parser.ParseFile(path)
+		return err
+	}
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, path string)
+		parse func(path string) error
+	}{
+		{
+			name: "a directory without objects",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				require.NoError(t, os.Mkdir(path, 0o700))
+			},
+			parse: parseDir,
+		},
+		{name: "a directory that is not there", parse: parseDir},
+		{
+			name: "a file that does not parse",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(path, []byte("kind: [\n"), 0o600))
+			},
+			parse: parseFile,
+		},
+		{name: "a file that is not there", parse: parseFile},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			if tt.setup != nil {
+				tt.setup(t, path)
+			}
+
+			err := tt.parse(path)
+
+			assert.ErrorContains(t, err, dir+string(filepath.Separator)+shown)
+		})
+	}
+}
+
+// What the GitHub runner reads as a command is escaped in a path too.
+func TestParseFile_RunnerCommandInPathIsEscaped(t *testing.T) {
+	tests := []struct {
+		name, path, shown string
+	}{
+		{name: "old command", path: "##[error]x.yaml", shown: `##\x5berror]x.yaml`},
+		{name: "command at the start", path: "::error::x.yaml", shown: `\x3a:error::x.yaml`},
+		{name: "colons inside", path: "a::b.yaml", shown: "a::b.yaml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
+			_, _, _, err := parser.ParseFile(tt.path)
+
+			require.ErrorIs(t, err, os.ErrNotExist)
+			assert.ErrorContains(t, err, "open "+tt.shown+": ")
+		})
+	}
+}
+
 // Only a path that would break up the message is escaped.
 func TestParseFile_PrintablePathIsNotEscaped(t *testing.T) {
 	path := filepath.Join(t.TempDir(), `a "b" \c é.yaml`)

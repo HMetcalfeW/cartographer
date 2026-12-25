@@ -4,12 +4,24 @@
 package printable
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
+
+// PathError makes an error of the os package name its path on one line, as Text
+// writes it: the path comes from outside, and a line break in it would split the
+// message. It changes the fs.PathError that err is or wraps, and returns err.
+func PathError(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		pathErr.Path = Text(pathErr.Path)
+	}
+	return err
+}
 
 // Text writes every rune that strconv.IsPrint rejects, and every byte that is
 // not UTF-8, as its Go escape, so that a manifest cannot send control sequences
