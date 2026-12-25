@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -111,14 +110,8 @@ func writeOutput(stdout io.Writer, path string, data []byte) error {
 		_, err := stdout.Write(data)
 		return err
 	}
-	err := os.WriteFile(path, data, 0o644)
-	if err == nil {
-		return nil
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("failed to write %q: %w", path, withoutPath(err))
 	}
-
-	// A PathError would print the path a second time.
-	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-		err = pathErr.Err
-	}
-	return fmt.Errorf("failed to write %q: %w", path, err)
+	return nil
 }

@@ -206,13 +206,18 @@ func loadRules(files []string) ([]dependency.Rule, error) {
 func readRefs(file string) ([]dependency.Rule, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
-		// A PathError would print the path a second time.
-		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-			err = pathErr.Err
-		}
-		return nil, err
+		return nil, withoutPath(err)
 	}
 	return dependency.LoadRules(bytes.NewReader(data))
+}
+
+// withoutPath is for a message that names the file itself: a PathError would
+// print the path a second time.
+func withoutPath(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return pathErr.Err
+	}
+	return err
 }
 
 // useRules gives in the rules of --refs, with a notice for those that have

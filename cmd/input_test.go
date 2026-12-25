@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -463,4 +465,23 @@ func TestInputOptions_Flags(t *testing.T) {
 		assert.Nil(t, alone.Flags().Lookup(name), name)
 	}
 	assert.Equal(t, "help for n", alone.Flags().Lookup("namespace").Usage)
+}
+
+func TestWithoutPath(t *testing.T) {
+	pathErr := &fs.PathError{Op: "open", Path: "gone", Err: fs.ErrNotExist}
+	other := errors.New("open gone: no such thing")
+	tests := []struct {
+		name      string
+		err, want error
+	}{
+		{name: "a PathError", err: pathErr, want: fs.ErrNotExist},
+		{name: "a wrapped PathError", err: fmt.Errorf("read: %w", pathErr), want: fs.ErrNotExist},
+		{name: "any other error", err: other, want: other},
+		{name: "no error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, withoutPath(tt.err))
+		})
+	}
 }
