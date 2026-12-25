@@ -543,12 +543,12 @@ func TestAnalyzeCommand_ProcessStdin(t *testing.T) {
 	binary := filepath.Join(workDir, "cartographer")
 	out, err := exec.Command("go", "build", "-o", binary, "github.com/HMetcalfeW/cartographer").CombinedOutput()
 	require.NoError(t, err, string(out))
+	isolateEnv(t)
 
 	run := func(t *testing.T, stdin io.Reader, args ...string) (string, string, error) {
 		t.Helper()
 		command := exec.Command(binary, append([]string{"analyze"}, args...)...)
 		command.Dir = workDir
-		command.Env = append(os.Environ(), "HOME="+workDir)
 		command.Stdin = stdin
 		var stdout, stderr bytes.Buffer
 		command.Stdout = &stdout

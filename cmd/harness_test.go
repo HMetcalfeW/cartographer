@@ -36,9 +36,17 @@ func run(t *testing.T, stdin string, args ...string) (code int, stdout, stderr s
 // runWith is run with any reader as stdin.
 func runWith(t *testing.T, stdin io.Reader, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	isolateEnv(t)
+	return runMain(stdin, args)
+}
+
+// isolateEnv puts the developer's config file and kubeconfig out of reach of the
+// test and of the processes it starts. A test that runs `go build` calls it
+// afterwards, since the Go caches default to directories under HOME.
+func isolateEnv(t *testing.T) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "kubeconfig"))
-	return runMain(stdin, args)
 }
 
 // call is run for a test that has set up its own HOME and KUBECONFIG.

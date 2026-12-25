@@ -509,6 +509,7 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "cartographer")
 	built, err := exec.Command("go", "build", "-o", binary, "github.com/HMetcalfeW/cartographer").CombinedOutput()
 	require.NoError(t, err, string(built))
+	isolateEnv(t)
 	args := []string{"analyze", "/dev/stdin", "-o", "dot", "--out", "/dev/stdout"}
 
 	t.Run("pipes", func(t *testing.T) {
