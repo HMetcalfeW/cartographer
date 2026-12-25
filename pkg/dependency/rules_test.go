@@ -117,7 +117,9 @@ func TestBuild_ReasonsShareAnEdge(t *testing.T) {
 
 	assert.Len(t, g.Edges, 2)
 	if assert.Len(t, owned.Edges, 1) {
-		assert.Equal(t, []dependency.Reason{{Name: "ownerRef"}, {Name: "pdbSelector"}}, owned.Edges[0].Reasons)
+		assert.Equal(t, []dependency.Reason{
+			{Name: "ownerRef", Class: dependency.OwnerLink}, {Name: "pdbSelector", Class: dependency.SelectorLink},
+		}, owned.Edges[0].Reasons)
 	}
 }
 

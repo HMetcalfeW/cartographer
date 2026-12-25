@@ -335,6 +335,10 @@ func (c *checker) partEscape(x partCandidate) string {
 
 func creates(r dependency.Reason) bool { return r.Creates }
 
+func isOwner(r dependency.Reason) bool { return r.Class == dependency.OwnerLink }
+
+func isSelector(r dependency.Reason) bool { return r.Class == dependency.SelectorLink }
+
 // created reports whether something in the input makes r. That says nothing of a
 // cluster: what it lacks is missing, whatever was meant to make it.
 func (c *checker) created(r dependency.Ref) bool {

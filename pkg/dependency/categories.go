@@ -35,21 +35,16 @@ var (
 	otherCategory = category{key: "other", label: "Other", color: "#F2F2F2"}
 
 	edgeStyles = [...]edgeStyle{
-		referenceEdge: {name: "reference", line: "solid", arrow: "-->"},
-		selectorEdge:  {name: "selector", line: "dashed", arrow: "-.->"},
-		ownerEdge:     {name: "owner", line: "dotted", arrow: "==>"},
+		ReferenceLink: {name: "reference", line: "solid", arrow: "-->"},
+		SelectorLink:  {name: "selector", line: "dashed", arrow: "-.->"},
+		OwnerLink:     {name: "owner", line: "dotted", arrow: "==>"},
 	}
 )
 
-// edgeClass is what kind of link an edge is. When the reasons of one edge
-// differ, the lowest class wins.
-type edgeClass int
+// dot.go knows LinkClass and ReferenceLink by these names.
+type edgeClass = LinkClass
 
-const (
-	referenceEdge edgeClass = iota
-	selectorEdge
-	ownerEdge
-)
+const referenceEdge = ReferenceLink
 
 // edgeStyle is how the diagrams draw one edge class.
 type edgeStyle struct {
@@ -58,16 +53,11 @@ type edgeStyle struct {
 	arrow string // Mermaid link
 }
 
-func classOf(e Edge) edgeClass {
-	class := ownerEdge
+// classOf returns the lowest class among the reasons of e.
+func classOf(e Edge) LinkClass {
+	class := OwnerLink
 	for _, r := range e.Reasons {
-		switch r.Name {
-		case "ownerRef":
-		case "selector", "podSelector", "pdbSelector":
-			class = min(class, selectorEdge)
-		default:
-			return referenceEdge
-		}
+		class = min(class, r.Class)
 	}
 	return class
 }

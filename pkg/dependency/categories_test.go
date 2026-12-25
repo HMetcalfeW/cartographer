@@ -56,32 +56,35 @@ func TestCategoryOf(t *testing.T) {
 func TestClassOf(t *testing.T) {
 	tests := []struct {
 		name    string
-		reasons []string
-		want    edgeClass
+		classes []LinkClass
+		want    LinkClass
 	}{
-		{"selector", []string{"selector"}, selectorEdge},
-		{"podSelector", []string{"podSelector"}, selectorEdge},
-		{"pdbSelector", []string{"pdbSelector"}, selectorEdge},
-		{"ownerRef", []string{"ownerRef"}, ownerEdge},
-		{"a mounted volume is a reference", []string{"volume"}, referenceEdge},
-		{"an unknown reason is a reference", []string{"somethingNew"}, referenceEdge},
-		{"reference before selector", []string{"env", "selector"}, referenceEdge},
-		{"reference after selector", []string{"selector", "volume"}, referenceEdge},
-		{"reference before owner", []string{"env", "ownerRef"}, referenceEdge},
-		{"reference after owner", []string{"ownerRef", "volume"}, referenceEdge},
-		{"selector before owner", []string{"ownerRef", "selector"}, selectorEdge},
-		{"selector after owner", []string{"podSelector", "ownerRef"}, selectorEdge},
+		{"a selector", []LinkClass{SelectorLink}, SelectorLink},
+		{"an owner", []LinkClass{OwnerLink}, OwnerLink},
+		{"a reference", []LinkClass{ReferenceLink}, ReferenceLink},
+		{"reference before selector", []LinkClass{ReferenceLink, SelectorLink}, ReferenceLink},
+		{"reference after selector", []LinkClass{SelectorLink, ReferenceLink}, ReferenceLink},
+		{"reference before owner", []LinkClass{ReferenceLink, OwnerLink}, ReferenceLink},
+		{"reference after owner", []LinkClass{OwnerLink, ReferenceLink}, ReferenceLink},
+		{"selector before owner", []LinkClass{SelectorLink, OwnerLink}, SelectorLink},
+		{"selector after owner", []LinkClass{OwnerLink, SelectorLink}, SelectorLink},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var e Edge
-			for _, name := range tt.reasons {
-				e.Reasons = append(e.Reasons, Reason{Name: name})
+			for _, class := range tt.classes {
+				e.Reasons = append(e.Reasons, Reason{Name: "r", Class: class})
 			}
 			assert.Equal(t, tt.want, classOf(e))
 		})
 	}
+
+	t.Run("the name does not decide the class", func(t *testing.T) {
+		for _, name := range []string{"selector", "podSelector", "pdbSelector", "ownerRef"} {
+			assert.Equal(t, ReferenceLink, classOf(Edge{Reasons: []Reason{{Name: name}}}), name)
+		}
+	})
 }
 
 func TestKindName(t *testing.T) {
