@@ -3,9 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -38,17 +35,18 @@ var (
 
 // drawOptions are the flags that say what analyze draws, and where to.
 type drawOptions struct {
-	format, out, focus string
-	depth              int
+	output outputOptions
+	focus  string
+	depth  int
 	// pattern is --focus parsed, and nil without it.
 	pattern *dependency.Pattern
 }
 
 func (o *drawOptions) addFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
-	fs.StringVarP(&o.format, "output", "o", "",
-		"Output `format`: tree, dot, mermaid, json, png or svg (default: from the extension of --out, else tree)")
-	fs.StringVar(&o.out, "out", "", "Write to this `file`, or to stdout with -; png and svg need it (default: stdout)")
+	o.output.addFlags(cmd, "",
+		"Output `format`: tree, dot, mermaid, json, png or svg (default: from the extension of --out, else tree)",
+		"Write to this `file`, or to stdout with -; png and svg need it (default: stdout)")
 	fs.StringVar(&o.focus, "focus", "",
 		"Show only what surrounds the resources that match this `pattern` ([[namespace/]Kind/]name globs)")
 	fs.IntVar(&o.depth, "depth", 1, "How many links to follow from a --focus match, in each direction")
@@ -60,35 +58,28 @@ func (o *drawOptions) validate(cmd *cobra.Command) error {
 	if err := rejectEmptyOut(cmd); err != nil {
 		return err
 	}
-	if err := o.resolveFormat(cmd.Flags().Changed("output")); err != nil {
+	if err := o.resolveFormat(cmd); err != nil {
 		return err
 	}
 	return o.parseFocus(cmd.Flags().Changed("focus"), cmd.Flags().Changed("depth"))
 }
 
-func (o *drawOptions) resolveFormat(given bool) error {
-	implied := extensionFormats[strings.ToLower(filepath.Ext(o.out))]
-	switch {
-	case given && !slices.Contains(graphFormats, o.format):
-		return unknownFormat(o.format, graphFormats)
-	case given && implied != "" && implied != o.format:
-		return usagef("--output %s does not fit --out %q, which names %s", o.format, o.out, implied)
-	case !given && implied != "":
-		o.format = implied
-	case !given && o.out != "" && o.out != stdinPath:
-		return usagef("--out %q: unknown extension; choose the format with -o", o.out)
-	case !given:
-		o.format = graphTree
+// resolveFormat is outputOptions.resolve with what analyze is stricter about.
+func (o *drawOptions) resolveFormat(cmd *cobra.Command) error {
+	if err := o.output.resolve(cmd); err != nil {
+		return err
 	}
-	if o.out == "" && (o.format == graphPNG || o.format == graphSVG) {
-		return usagef("-o %s needs --out FILE, or --out - for stdout", o.format)
+	given, implied := cmd.Flags().Changed("output"), o.output.implied()
+	format, out := o.output.format, o.output.out
+	switch {
+	case given && implied != "" && implied != format:
+		return usagef("--output %s does not fit --out %q, which names %s", format, out, implied)
+	case !given && implied == "" && out != "" && out != stdinPath:
+		return usagef("--out %q: unknown extension; choose the format with -o", out)
+	case out == "" && (format == graphPNG || format == graphSVG):
+		return usagef("-o %s needs --out FILE, or --out - for stdout", format)
 	}
 	return nil
-}
-
-func unknownFormat(format string, known []string) error {
-	last := len(known) - 1
-	return usagef("unknown output format %q: use %s or %s", format, strings.Join(known[:last], ", "), known[last])
 }
 
 func (o *drawOptions) parseFocus(focused, deepened bool) error {
@@ -110,7 +101,9 @@ func (o *drawOptions) parseFocus(focused, deepened bool) error {
 
 func newAnalyzeCmd(global *globalOptions) *cobra.Command {
 	opts := &inputOptions{}
-	draw := &drawOptions{}
+	draw := &drawOptions{output: outputOptions{
+		formats: graphFormats, extensions: extensionFormats, fallback: graphTree,
+	}}
 	cmd := &cobra.Command{
 		Use:   "analyze [PATH... | -]",
 		Short: "Analyze Kubernetes manifests and generate a dependency graph",
@@ -166,15 +159,15 @@ func runAnalyze(cmd *cobra.Command, global *globalOptions, opts *inputOptions, d
 		}
 		g = g.Neighborhood(roots, draw.depth)
 	}
-	if len(g.Connected()) == 0 && !global.quiet {
-		printNotices(cmd.ErrOrStderr(), []string{noLinks(len(g.Nodes))})
+	if len(g.Connected()) == 0 {
+		printNotices(cmd, global, []string{noLinks(len(g.Nodes))})
 	}
 
-	data, err := render(cmd.Context(), g, draw.format, in.title)
+	data, err := render(cmd.Context(), g, draw.output.format, in.title)
 	if err != nil {
 		return err
 	}
-	return writeOutput(cmd.OutOrStdout(), draw.out, data)
+	return draw.output.write(cmd, data)
 }
 
 func noLinks(resources int) string {

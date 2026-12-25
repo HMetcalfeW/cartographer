@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"errors"
-	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -19,12 +18,12 @@ var (
 )
 
 type diffOptions struct {
-	input       inputOptions
-	format, out string
+	input  inputOptions
+	output outputOptions
 }
 
 func newDiffCmd(global *globalOptions) *cobra.Command {
-	opts := &diffOptions{}
+	opts := &diffOptions{output: outputOptions{formats: diffFormats, fallback: formatText}}
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",
 		Short: "Show which resources and links a change adds, removes or changes",
@@ -76,9 +75,8 @@ error. --out writes its file whether or not something changed.`,
 	}
 
 	opts.input.addObjectFlags(cmd, "Namespace of objects that name none")
-	flags := cmd.Flags()
-	flags.StringVarP(&opts.format, "output", "o", formatText, "Output format: text, json or markdown")
-	flags.StringVar(&opts.out, "out", "", "File to write the changes to instead of stdout")
+	opts.output.addFlags(cmd, formatText, "Output format: text, json or markdown",
+		"File to write the changes to instead of stdout")
 	return cmd
 }
 
@@ -115,11 +113,9 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	d := dependency.Compare(inputs[0].graph(), inputs[1].graph())
 	old, report := checkInput(inputs[0], false), checkInput(inputs[1], false)
 	// Of NEW only: what is wrong in OLD cannot be fixed there.
-	if !global.quiet {
-		printNotices(cmd.ErrOrStderr(), report.Warnings)
-	}
+	printNotices(cmd, global, report.Warnings)
 	d.Broken, d.Fixed = check.Changes(old, report, checkInput(inputs[1], true), d)
-	if err := writeOutput(cmd.OutOrStdout(), opts.out, renderDiff(d, opts.format)); err != nil {
+	if err := opts.output.write(cmd, renderDiff(d, opts.output.format)); err != nil {
 		return err
 	}
 	if !d.Empty() {
@@ -146,10 +142,7 @@ func (o *diffOptions) validate(cmd *cobra.Command) error {
 	if err := o.input.validate(""); err != nil {
 		return err
 	}
-	if !slices.Contains(diffFormats, o.format) {
-		return unknownFormat(o.format, diffFormats)
-	}
-	return nil
+	return o.output.resolve(cmd)
 }
 
 // renderDiff writes d in one of diffFormats.
