@@ -198,7 +198,7 @@ func (b *builder) linkSelected(
 		}
 		inReach := len(namespaces) == 0 || t.unwritten || slices.Contains(namespaces, t.ref.Namespace)
 		if inReach && query.matches(t) {
-			b.link(src.ref, t.ref, Reason{Name: reason})
+			b.link(src.ref, t.ref, Reason{Name: reason, Class: SelectorLink})
 		}
 	}
 }

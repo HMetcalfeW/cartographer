@@ -24,6 +24,8 @@ const (
 )
 
 var (
+	persistentVolumeKind = schema.GroupKind{Kind: "PersistentVolume"}
+
 	// whyOrder is the order in which the escapes apply.
 	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated, whyBaselined}
 
@@ -293,9 +295,9 @@ func (c *checker) escape(x candidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
-	// A volume works without its claim, and may be reserved for one that a
-	// StatefulSet creates later.
-	case x.reason.Optional || x.reason.Name == "claimRef":
+	// A PersistentVolume works without its claim, and may be reserved for a claim
+	// that a StatefulSet creates later.
+	case x.reason.Optional || x.reason.Name == "claimRef" && x.from.GroupKind == persistentVolumeKind:
 		return whyOptional
 	case c.opts.Read != nil && !c.opts.Read(x.to.GroupKind):
 		return whyUnread
@@ -334,6 +336,10 @@ func (c *checker) partEscape(x partCandidate) string {
 }
 
 func creates(r dependency.Reason) bool { return r.Creates }
+
+func isOwner(r dependency.Reason) bool { return r.Class == dependency.OwnerLink }
+
+func isSelector(r dependency.Reason) bool { return r.Class == dependency.SelectorLink }
 
 // created reports whether something in the input makes r. That says nothing of a
 // cluster: what it lacks is missing, whatever was meant to make it.

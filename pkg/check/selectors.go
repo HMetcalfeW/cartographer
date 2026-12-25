@@ -47,7 +47,9 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 	linked := make(map[selecting]bool)
 	for _, e := range g.Edges {
 		for _, r := range e.Reasons {
-			linked[selecting{e.From, r.Name}] = true
+			if isSelector(r) {
+				linked[selecting{e.From, r.Name}] = true
+			}
 		}
 	}
 	// unreadable holds the namespaces where some pods may have any label, and
