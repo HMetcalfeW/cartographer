@@ -146,6 +146,48 @@ func TestWriteOutput(t *testing.T) {
 	}
 }
 
+// Each of the four places that have a notice prints it unless --quiet is given.
+func TestNotices_Quiet(t *testing.T) {
+	const badIgnore = `
+apiVersion: v1
+kind: Pod
+metadata: {name: api, annotations: {cartographer/ignore-missing: "oops"}}
+spec: {containers: [{name: api, image: "api:1"}]}
+`
+	skipping := writeDir(t, map[string]string{"app.yaml": multiResourceYAML, "values.yaml": "replicas: 1\n"})
+
+	tests := []struct {
+		name   string
+		args   []string
+		code   int
+		notice string
+	}{
+		{name: "input", args: []string{"analyze", skipping}, notice: "values.yaml"},
+		{name: "analyze without links", args: []string{"analyze", writeTestInput(t, lonelyYAML)}, notice: "no links found"},
+		{name: "check", args: []string{"check", writeTestInput(t, badIgnore)}, notice: "has no reason"},
+		{
+			name: "diff", args: []string{"diff", writeTestInput(t, lonelyYAML), writeTestInput(t, badIgnore)},
+			code: exitFound, notice: "has no reason",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, loud, stderr := run(t, "", tt.args...)
+
+			require.Equal(t, tt.code, code, stderr)
+			assert.True(t, strings.HasPrefix(stderr, "warning: "), stderr)
+			assert.Contains(t, stderr, tt.notice)
+
+			code, quiet, stderr := run(t, "", append(tt.args, "--quiet")...)
+
+			assert.Equal(t, tt.code, code)
+			assert.Empty(t, stderr)
+			assert.Equal(t, loud, quiet)
+		})
+	}
+}
+
 func TestRejectEmptyOut(t *testing.T) {
 	tests := []struct {
 		name    string

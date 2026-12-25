@@ -366,7 +366,7 @@ A reference without a namespace means the object in the same namespace. If there
 | `png` | `.png` | Needs Graphviz and `--out` (`--out -` for stdout) |
 | `svg` | `.svg` | Needs Graphviz and `--out` (`--out -` for stdout) |
 
-`check` writes `text`, `json` or `github`. `diff` writes `text`, `json` or `markdown`. Text from a manifest that GitHub Actions could read as a command, such as `##[error]`, is written with an escape.
+`check` writes `text`, `json` or `github`. `diff` writes `text`, `json` or `markdown`. Without `-o`, the extension of `--out` picks the format of `check` and `diff`: `.json` is `json`, `.txt` is `text`, and for `diff` both `.md` and `.markdown` are `markdown`. Stdout and every other extension get `text`, and an explicit `-o` wins over any extension. Text from a manifest that GitHub Actions could read as a command, such as `##[error]`, is written with an escape.
 
 Pictures and JSON hold only objects that have a link. In a picture, a solid line is a reference, a dashed line is a selector, and a dotted line is an owner (a thick arrow in Mermaid). An object that is not in the input has a dashed border. Objects are boxed by namespace and by the `app.kubernetes.io/instance` label when there is more than one.
 
