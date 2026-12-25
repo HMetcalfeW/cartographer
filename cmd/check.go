@@ -175,9 +175,6 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 
 // validate rejects wrong flags and returns the patterns of --assume-exists.
 func (o *checkOptions) validate(cmd *cobra.Command, paths []string) ([]dependency.Pattern, error) {
-	if err := rejectEmptyOut(cmd); err != nil {
-		return nil, err
-	}
 	if err := o.input.validate(paths...); err != nil {
 		return nil, err
 	}

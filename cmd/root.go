@@ -25,6 +25,8 @@ const (
 var (
 	// errFound is what a command returns for exitFound. Nothing is printed for it.
 	errFound = errors.New("found")
+	// needValue are the flags, of any command, that may not be given empty.
+	needValue = []string{"out", "config", "context", "namespace"}
 )
 
 // usageError marks a mistake in the command line that only a command can see.
@@ -130,6 +132,19 @@ func (p printableLines) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
+// rejectEmptyFlags rejects a flag that was given an empty value, as an unset
+// shell variable gives. It would count as left out: the report of --out would go
+// to stdout, and --context would read the current context.
+func rejectEmptyFlags(cmd *cobra.Command) error {
+	for _, name := range needValue {
+		flag := cmd.Flags().Lookup(name)
+		if flag != nil && flag.Changed && flag.Value.String() == "" {
+			return usagef("--%s is empty", name)
+		}
+	}
+	return nil
+}
+
 func newRootCmd() (*cobra.Command, *globalOptions) {
 	opts := &globalOptions{}
 	root := &cobra.Command{
@@ -142,7 +157,7 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
   cartographer diff ./main ./branch`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		PersistentPreRunE: func(*cobra.Command, []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			opts.parsed = true
 			switch {
 			case opts.quiet && opts.verbose:
@@ -152,7 +167,7 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
 			case opts.verbose:
 				opts.logLevel.Set(slog.LevelDebug)
 			}
-			return nil
+			return rejectEmptyFlags(cmd)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()

@@ -55,9 +55,6 @@ func (o *drawOptions) addFlags(cmd *cobra.Command) {
 // validate rejects flags that do not go with each other, and settles the format
 // and the pattern.
 func (o *drawOptions) validate(cmd *cobra.Command) error {
-	if err := rejectEmptyOut(cmd); err != nil {
-		return err
-	}
 	if err := o.resolveFormat(cmd); err != nil {
 		return err
 	}

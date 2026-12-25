@@ -146,9 +146,6 @@ func checkInput(in *input, complete bool) check.Report {
 }
 
 func (o *diffOptions) validate(cmd *cobra.Command) error {
-	if err := rejectEmptyOut(cmd); err != nil {
-		return err
-	}
 	if err := o.input.validate(""); err != nil {
 		return err
 	}
