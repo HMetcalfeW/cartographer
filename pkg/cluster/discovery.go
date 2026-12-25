@@ -157,7 +157,7 @@ func listableType(group discoveryGroup, kind string) (resourceType, bool) {
 					Version:  version.Version,
 					Resource: r.Resource,
 				},
-				listKind:      kind + "List",
+				kind:          kind,
 				clusterScoped: r.Scope == scopeCluster,
 			}, true
 		}

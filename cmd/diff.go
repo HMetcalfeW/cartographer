@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"errors"
-	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -16,15 +15,24 @@ const (
 
 var (
 	diffFormats = []string{formatText, formatJSON, formatMarkdown}
+	// diffExtensions holds its extensions in lower case.
+	diffExtensions = map[string]string{
+		".txt":      formatText,
+		".json":     formatJSON,
+		".md":       formatMarkdown,
+		".markdown": formatMarkdown,
+	}
 )
 
 type diffOptions struct {
-	input       inputOptions
-	format, out string
+	input  inputOptions
+	output outputOptions
 }
 
 func newDiffCmd(global *globalOptions) *cobra.Command {
-	opts := &diffOptions{}
+	opts := &diffOptions{output: outputOptions{
+		formats: diffFormats, extensions: diffExtensions,
+	}}
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",
 		Short: "Show which resources and links a change adds, removes or changes",
@@ -76,9 +84,9 @@ error. --out writes its file whether or not something changed.`,
 	}
 
 	opts.input.addObjectFlags(cmd, "Namespace of objects that name none")
-	flags := cmd.Flags()
-	flags.StringVarP(&opts.format, "output", "o", formatText, "Output format: text, json or markdown")
-	flags.StringVar(&opts.out, "out", "", "File to write the changes to instead of stdout")
+	opts.output.addFlags(cmd,
+		"Output `format`: text, json or markdown (default: from the extension of --out, else text)",
+		"File to write the changes to instead of stdout")
 	return cmd
 }
 
@@ -108,6 +116,9 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	if err != nil {
 		return err
 	}
+	if err := opts.output.checkNotRead(cmd.InOrStdin(), inputs...); err != nil {
+		return err
+	}
 
 	// Both sides get the scope that either declares, or a CRD that one adds would
 	// change the ID of every object of its kind.
@@ -115,11 +126,9 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	d := dependency.Compare(inputs[0].graph(), inputs[1].graph())
 	old, report := checkInput(inputs[0], false), checkInput(inputs[1], false)
 	// Of NEW only: what is wrong in OLD cannot be fixed there.
-	if !global.quiet {
-		printNotices(cmd.ErrOrStderr(), report.Warnings)
-	}
+	printNotices(cmd, global, report.Warnings)
 	d.Broken, d.Fixed = check.Changes(old, report, checkInput(inputs[1], true), d)
-	if err := writeOutput(cmd.OutOrStdout(), opts.out, renderDiff(d, opts.format)); err != nil {
+	if err := writeOutput(cmd.OutOrStdout(), opts.output.out, renderDiff(d, opts.output.format)); err != nil {
 		return err
 	}
 	if !d.Empty() {
@@ -140,16 +149,10 @@ func checkInput(in *input, complete bool) check.Report {
 }
 
 func (o *diffOptions) validate(cmd *cobra.Command) error {
-	if err := rejectEmptyOut(cmd); err != nil {
-		return err
-	}
 	if err := o.input.validate(""); err != nil {
 		return err
 	}
-	if !slices.Contains(diffFormats, o.format) {
-		return unknownFormat(o.format, diffFormats)
-	}
-	return nil
+	return o.output.resolve(cmd)
 }
 
 // renderDiff writes d in one of diffFormats.

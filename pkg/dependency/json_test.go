@@ -240,33 +240,6 @@ func TestGenerateJSON_ExactOutput(t *testing.T) {
 	assert.Equal(t, smallGraphJSON, dependency.GenerateJSON(graphOf(smallGraphDeps())))
 }
 
-// TestGenerateJSON_StructureValid verifies the JSON is valid and parseable.
-func TestGenerateJSON_StructureValid(t *testing.T) {
-	deps := map[string][]dep{
-		"Service/web": {
-			{ChildID: "Deployment/web", Reason: "selector"},
-		},
-	}
-	jsonStr := dependency.GenerateJSON(graphOf(deps))
-
-	var graph dependency.JSONGraph
-	err := json.Unmarshal([]byte(jsonStr), &graph)
-	require.NoError(t, err, "JSON output must be valid")
-
-	assert.Len(t, graph.Nodes, 2, "should have 2 nodes")
-	require.Len(t, graph.Edges, 1, "should have 1 edge")
-	assert.Equal(t, "selector", graph.Edges[0].Reason)
-}
-
-// TestGenerateJSON_DeterministicOrder verifies output is byte-identical across runs.
-func TestGenerateJSON_DeterministicOrder(t *testing.T) {
-	deps := smallGraphDeps()
-	first := dependency.GenerateJSON(graphOf(deps))
-	for i := range 20 {
-		require.Equal(t, first, dependency.GenerateJSON(graphOf(deps)), "run %d differs", i)
-	}
-}
-
 // TestGenerateJSON_CategoryField verifies each node has the correct category.
 func TestGenerateJSON_CategoryField(t *testing.T) {
 	deps := map[string][]dep{

@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -146,9 +145,7 @@ func (o *inputOptions) read(cmd *cobra.Command, global *globalOptions, paths ...
 		in, err := o.load(cmd.Context(), cfg, cmd.InOrStdin(), path)
 		if in != nil {
 			in.useRules(rules)
-			if !global.quiet {
-				printNotices(cmd.ErrOrStderr(), in.notices)
-			}
+			printNotices(cmd, global, in.notices)
 		}
 		if err != nil {
 			return nil, err
@@ -214,31 +211,7 @@ func readRefs(file string) ([]dependency.Rule, error) {
 		}
 		return nil, err
 	}
-	rules, err := dependency.LoadRules(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	return rules, checkOneRefsDocument(data)
-}
-
-// checkOneRefsDocument is checkOneDocument for a refs file, which may begin with
-// empty documents: LoadRules reads the first that is not empty.
-func checkOneRefsDocument(data []byte) error {
-	decoder := yamlv3.NewDecoder(bytes.NewReader(data))
-	for found := false; ; {
-		var doc any
-		switch err := decoder.Decode(&doc); {
-		case errors.Is(err, io.EOF):
-			return nil
-		case err != nil:
-			return err
-		case doc == nil:
-		case found:
-			return errors.New("it holds more than one YAML document")
-		default:
-			found = true
-		}
-	}
+	return dependency.LoadRules(bytes.NewReader(data))
 }
 
 // useRules gives in the rules of --refs, with a notice for those that have
@@ -543,11 +516,14 @@ func pathArgs(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-// printNotices says what the input lacks. Paths and errors come from outside, so
-// control characters are escaped.
-func printNotices(w io.Writer, notices []string) {
+// printNotices says on stderr what the input lacks, unless --quiet is given.
+// Paths and errors come from outside, so control characters are escaped.
+func printNotices(cmd *cobra.Command, global *globalOptions, notices []string) {
+	if global.quiet {
+		return
+	}
 	for _, notice := range notices {
-		_, _ = fmt.Fprintf(w, "warning: %s\n", dependency.PrintableText(notice))
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", dependency.PrintableText(notice))
 	}
 }
 

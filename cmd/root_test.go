@@ -89,6 +89,147 @@ func TestMain_UsageErrors(t *testing.T) {
 	}
 }
 
+// An empty value, as an unset shell variable gives, is not a flag left out.
+func TestMain_EmptyFlagValue(t *testing.T) {
+	manifest := writeTestInput(t, multiResourceYAML)
+
+	tests := []struct {
+		path  string
+		args  []string
+		flags []string
+	}{
+		{path: "cartographer", flags: []string{"--config"}},
+		{path: "cartographer analyze", args: []string{"analyze", manifest}, flags: []string{"--out", "--config", "--context", "--namespace", "-n"}},
+		{path: "cartographer check", args: []string{"check", manifest}, flags: []string{"--out", "--config", "--context", "--namespace", "-n"}},
+		{path: "cartographer why", args: []string{"why", "Secret/db-creds", "-f", manifest}, flags: []string{"--config", "--context", "--namespace", "-n"}},
+		{path: "cartographer diff", args: []string{"diff", manifest, manifest}, flags: []string{"--out", "--config", "--namespace", "-n"}},
+		{path: "cartographer version", args: []string{"version"}, flags: []string{"--config"}},
+	}
+
+	for _, tt := range tests {
+		for _, flag := range tt.flags {
+			long := flag
+			if flag == "-n" {
+				long = "--namespace"
+			}
+			// pflag reads "-n=" as the namespace "=", which counts as empty.
+			for _, form := range [][]string{{flag, ""}, {flag + "="}} {
+				t.Run(fmt.Sprintf("%s %q", tt.path, form), func(t *testing.T) {
+					code, stdout, stderr := runWith(t, unread{t}, append(slices.Clone(tt.args), form...)...)
+
+					assert.Equal(t, exitError, code)
+					assert.Empty(t, stdout)
+					assert.Equal(t, fmt.Sprintf("Error: %s is empty\nRun '%s --help' for usage.\n", long, tt.path), stderr)
+				})
+			}
+		}
+	}
+}
+
+// A flag left out is no error, "-n=" with a name gives that name, and an empty
+// --exclude leaves out nothing.
+func TestMain_FlagsThatMayBeAbsentOrEmpty(t *testing.T) {
+	manifest := writeTestInput(t, multiResourceYAML)
+
+	for _, args := range [][]string{
+		{"analyze", manifest},
+		{"check", manifest},
+		{"why", "Secret/db-creds", "-f", manifest},
+		{"diff", manifest, manifest},
+	} {
+		for name, more := range map[string][]string{
+			"left out":        nil,
+			"-n= with a name": {"-n=default"},
+			"empty --exclude": {"--exclude", ""},
+		} {
+			t.Run(args[0]+" "+name, func(t *testing.T) {
+				code, stdout, stderr := run(t, "", append(slices.Clone(args), more...)...)
+
+				assert.NotEqual(t, exitError, code)
+				assert.NotContains(t, stderr, "is empty")
+				if args[0] != "diff" && args[0] != "check" {
+					assert.NotEmpty(t, stdout)
+				}
+			})
+		}
+	}
+}
+
+func TestMain_EmptyFlagContactsNoCluster(t *testing.T) {
+	for _, tt := range []struct {
+		args  []string
+		flags []string
+	}{
+		{args: []string{"analyze"}, flags: []string{"--context", "--namespace", "--config", "--out"}},
+		{args: []string{"check"}, flags: []string{"--context", "--namespace", "--config", "--out"}},
+		{args: []string{"why", "x"}, flags: []string{"--context", "--namespace", "--config"}},
+	} {
+		for _, flag := range tt.flags {
+			t.Run(tt.args[0]+" "+flag, func(t *testing.T) {
+				isolate(t)
+				asked := serveObjects(t, nil)
+
+				code, stdout, stderr := call("", append(slices.Clone(tt.args), "--cluster", flag, "")...)
+
+				assert.Equal(t, exitError, code)
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr, flag+" is empty")
+				assert.Empty(t, asked(), "the cluster was read")
+			})
+		}
+
+		// The server does see a run that has no empty flag.
+		t.Run(tt.args[0]+" without the flag", func(t *testing.T) {
+			isolate(t)
+			asked := serveObjects(t, nil)
+
+			call("", append(slices.Clone(tt.args), "--cluster")...)
+
+			assert.NotEmpty(t, asked())
+		})
+	}
+}
+
+func TestRejectEmptyFlags(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		message string
+	}{
+		{name: "not given"},
+		{name: "a file", args: []string{"--out", "f"}},
+		{name: "stdout", args: []string{"--out", "-"}},
+		{name: "another flag, empty", args: []string{"--exclude", ""}},
+		{name: "a file named =", args: []string{"--out", "="}},
+		{name: "-n= with a name", args: []string{"-n=prod"}},
+		{name: "-n= without a name", args: []string{"-n="}, message: "--namespace is empty"},
+		{name: "--namespace =", args: []string{"--namespace", "="}, message: "--namespace is empty"},
+		{name: "empty --out", args: []string{"--out", ""}, message: "--out is empty"},
+		{name: "empty --config", args: []string{"--config", ""}, message: "--config is empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			// Without --context, as diff is.
+			for _, name := range []string{"out", "config", "exclude"} {
+				cmd.Flags().String(name, "", "")
+			}
+			cmd.Flags().StringP("namespace", "n", "", "")
+			require.NoError(t, cmd.ParseFlags(tt.args))
+
+			err := rejectEmptyFlags(cmd)
+
+			if tt.message == "" {
+				assert.NoError(t, err)
+				return
+			}
+			var usage usageError
+			require.ErrorAs(t, err, &usage)
+			assert.EqualError(t, err, tt.message)
+		})
+	}
+}
+
 // A runtime error is printed once, without the usage hint.
 func TestMain_RuntimeErrors(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent.yaml")

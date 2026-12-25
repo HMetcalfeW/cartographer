@@ -65,19 +65,10 @@ func (d Diff) writeBrokenTable(sb *strings.Builder) {
 	if len(d.Broken) == 0 {
 		return
 	}
-	sb.WriteString(diffBrokenHeader)
-	shown := 0
-	for _, c := range d.Broken[:min(len(d.Broken), diffMaxTableRows)] {
-		row := fmt.Sprintf("| %s | %s |\n", diffCell(c.Reference), diffCell(c.Problem))
-		if sb.Len()+len(row) > diffMaxBytes-diffNotesBytes {
-			break
-		}
-		sb.WriteString(row)
-		shown++
+	row := func(c ReferenceChange) string {
+		return fmt.Sprintf("| %s | %s |\n", diffCell(c.Reference), diffCell(c.Problem))
 	}
-	if more := len(d.Broken) - shown; more > 0 {
-		fmt.Fprintf(sb, "\nand %d more\n", more)
-	}
+	writeTable(sb, diffBrokenHeader, d.Broken, row, diffMaxBytes-diffNotesBytes)
 	sb.WriteString("\n")
 }
 
