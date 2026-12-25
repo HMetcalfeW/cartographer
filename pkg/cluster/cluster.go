@@ -464,7 +464,8 @@ type listOutcome struct {
 // alone, then the rest and those that discovery finds at once. The outcomes are
 // in table order, followed by the found types.
 //
-// Fetch has checked opts, so from here on an empty namespace means all of them.
+// Fetch has checked opts, so from here on an empty namespace means all
+// namespaces.
 func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcome, lookup) {
 	list := func(o *listOutcome) {
 		o.items, o.err = fetchResourceType(ctx, conn.Client, o.rt, opts.Namespace)
