@@ -115,7 +115,7 @@ type resourceType struct {
 	gvr  schema.GroupVersionResource
 	kind string
 
-	// clusterScoped resources are listed only with allNamespaces, unless
+	// clusterScoped resources are listed only with AllNamespaces, unless
 	// namespaceSubjects is also set.
 	clusterScoped bool
 
@@ -438,15 +438,14 @@ func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
 	var sum listSummary
 	for _, o := range outcomes {
 		if o.err != nil {
-			sum.record(o.rt, opts.AllNamespaces, o.err)
+			sum.record(o.rt, opts.Namespace, o.err)
 			continue
 		}
-		sum.succeeded++
 		result.Listed = append(result.Listed, o.rt.groupKind())
 		result.Objects = append(result.Objects, o.items...)
 	}
 
-	skipped, err := sum.finish()
+	skipped, err := sum.finish(len(result.Listed))
 	if err != nil {
 		return Result{}, err
 	}
@@ -464,18 +463,20 @@ type listOutcome struct {
 // listTypes lists the types that apply to the mode, the first of the table
 // alone, then the rest and those that discovery finds at once. The outcomes are
 // in table order, followed by the found types.
+//
+// Fetch has checked opts, so from here on an empty namespace means all of them.
 func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcome, lookup) {
 	list := func(o *listOutcome) {
-		o.items, o.err = fetchResourceType(ctx, conn.Client, o.rt, opts.Namespace, opts.AllNamespaces)
+		o.items, o.err = fetchResourceType(ctx, conn.Client, o.rt, opts.Namespace)
 	}
-	outcomes := outcomesFor(supportedResources, opts.AllNamespaces)
+	outcomes := outcomesFor(supportedResources, opts.Namespace)
 	list(&outcomes[0])
 	if failsEveryList(outcomes[0].err) {
 		return outcomes[:1], lookup{}
 	}
 
 	found := lookUp(ctx, conn.discovery, opts.Kinds)
-	outcomes = append(outcomes, outcomesFor(found.types, opts.AllNamespaces)...)
+	outcomes = append(outcomes, outcomesFor(found.types, opts.Namespace)...)
 	var wg sync.WaitGroup
 	for i := 1; i < len(outcomes); i++ {
 		o := &outcomes[i]
@@ -486,10 +487,10 @@ func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcom
 }
 
 // outcomesFor holds a place for each of types that the mode lists.
-func outcomesFor(types []resourceType, allNamespaces bool) []listOutcome {
+func outcomesFor(types []resourceType, namespace string) []listOutcome {
 	var outcomes []listOutcome
 	for _, rt := range types {
-		if rt.clusterScoped && !allNamespaces && !rt.namespaceSubjects {
+		if rt.clusterScoped && namespace != "" && !rt.namespaceSubjects {
 			continue
 		}
 		outcomes = append(outcomes, listOutcome{rt: rt})
@@ -515,8 +516,7 @@ func failsEveryList(err error) bool {
 // listSummary tallies the outcome of every list call so Fetch can
 // decide whether a partial graph is still worth returning.
 type listSummary struct {
-	succeeded int
-	failed    []listFailure
+	failed []listFailure
 }
 
 // listFailure is held back until the outcome is known: per-type skips are only
@@ -526,11 +526,11 @@ type listFailure struct {
 	err error
 }
 
-func (s *listSummary) record(rt resourceType, allNamespaces bool, err error) {
+func (s *listSummary) record(rt resourceType, namespace string, err error) {
 	switch {
 	case apierrors.IsNotFound(err):
 		slog.Debug("Resource type not served", "gvr", rt.gvr.String())
-	case apierrors.IsForbidden(err) && rt.namespaceSubjects && !allNamespaces:
+	case apierrors.IsForbidden(err) && rt.namespaceSubjects && namespace != "":
 		// Namespace-limited users cannot list at cluster scope; that is expected.
 		slog.Debug(fmt.Sprintf(
 			"Cannot list %s at cluster scope; cluster-level grants to this namespace's ServiceAccounts are not shown",
@@ -570,11 +570,11 @@ func (f listFailure) cause() error {
 	return f.err
 }
 
-func (s *listSummary) finish() ([]Skipped, error) {
-	if s.succeeded == 0 && len(s.failed) > 0 {
+func (s *listSummary) finish(listed int) ([]Skipped, error) {
+	if listed == 0 && len(s.failed) > 0 {
 		return nil, s.totalFailure()
 	}
-	if s.succeeded == 0 {
+	if listed == 0 {
 		slog.Warn("no supported resource types are served by this cluster")
 	}
 
@@ -620,15 +620,6 @@ func unreachableError(err error) error {
 	return fmt.Errorf("cannot reach API server: %w", urlErr.Err)
 }
 
-// scopeNamespace returns the namespace a list call is made in, or "" for a
-// cluster-wide call.
-func scopeNamespace(rt resourceType, namespace string, allNamespaces bool) string {
-	if allNamespaces || rt.clusterScoped {
-		return ""
-	}
-	return namespace
-}
-
 // fetchResourceType returns every object of one type. The pager falls back to a
 // full list when a continue token expires between pages.
 func fetchResourceType(
@@ -636,13 +627,11 @@ func fetchResourceType(
 	client dynamic.Interface,
 	rt resourceType,
 	namespace string,
-	allNamespaces bool,
 ) ([]*unstructured.Unstructured, error) {
-	var ri dynamic.ResourceInterface
-	if ns := scopeNamespace(rt, namespace, allNamespaces); ns != "" {
-		ri = client.Resource(rt.gvr).Namespace(ns)
-	} else {
-		ri = client.Resource(rt.gvr)
+	resource := client.Resource(rt.gvr)
+	var ri dynamic.ResourceInterface = resource
+	if namespace != "" && !rt.clusterScoped {
+		ri = resource.Namespace(namespace)
 	}
 
 	page := func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
@@ -656,7 +645,7 @@ func fetchResourceType(
 	var result []*unstructured.Unstructured
 	err = meta.EachListItem(list, func(o runtime.Object) error {
 		item := o.(*unstructured.Unstructured)
-		if rt.namespaceSubjects && !allNamespaces && !grantsToNamespace(item, namespace) {
+		if rt.namespaceSubjects && namespace != "" && !grantsToNamespace(item, namespace) {
 			return nil
 		}
 		result = append(result, item)
