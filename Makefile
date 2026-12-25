@@ -17,6 +17,9 @@ COVERAGE_MIN=85
 
 # Integration test settings
 INTEGRATION_CLUSTER=cartographer-integration
+# Every kubectl call and the test script name this context, because the current
+# context can be another cluster.
+INTEGRATION_CONTEXT=kind-$(INTEGRATION_CLUSTER)
 INTEGRATION_NS=cartographer-test
 INTEGRATION_BINARY=$(BUILD_DIR)/integration-test/$(BINARY_NAME)
 
@@ -75,11 +78,12 @@ integration-cluster-up:
 		echo "  Creating kind cluster '$(INTEGRATION_CLUSTER)'..."; \
 		kind create cluster --name $(INTEGRATION_CLUSTER) --wait 60s; \
 	fi
-	@kubectl create namespace $(INTEGRATION_NS) --dry-run=client -o yaml | kubectl apply -f -
-	@kubectl apply -f tests/integration/crd.yaml
-	@kubectl wait --for=condition=Established --timeout=60s -f tests/integration/crd.yaml
-	@kubectl apply -f tests/integration/fixtures.yaml
-	@kubectl -n $(INTEGRATION_NS) rollout status deployment/web --timeout=60s
+	@kubectl --context $(INTEGRATION_CONTEXT) create namespace $(INTEGRATION_NS) --dry-run=client -o yaml | \
+		kubectl --context $(INTEGRATION_CONTEXT) apply -f -
+	@kubectl --context $(INTEGRATION_CONTEXT) apply -f tests/integration/crd.yaml
+	@kubectl --context $(INTEGRATION_CONTEXT) wait --for=condition=Established --timeout=60s -f tests/integration/crd.yaml
+	@kubectl --context $(INTEGRATION_CONTEXT) apply -f tests/integration/fixtures.yaml
+	@kubectl --context $(INTEGRATION_CONTEXT) -n $(INTEGRATION_NS) rollout status deployment/web --timeout=60s
 	@echo "Integration environment ready."
 
 integration-cluster-down:
@@ -89,7 +93,7 @@ integration-cluster-down:
 	@echo "Integration environment destroyed."
 
 integration-test: integration-cluster-up
-	@./tests/integration/cluster_test.sh; rc=$$?; $(MAKE) integration-cluster-down; exit $$rc
+	@INTEGRATION_CONTEXT=$(INTEGRATION_CONTEXT) ./tests/integration/cluster_test.sh; rc=$$?; $(MAKE) integration-cluster-down; exit $$rc
 
 # Build Docker image for the host platform
 docker:

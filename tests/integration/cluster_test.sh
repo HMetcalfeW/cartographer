@@ -2,9 +2,12 @@
 # Integration test: validates cartographer --cluster mode against a running kind cluster.
 # Prerequisites: run `make integration-cluster-up` first (or `make integration-test` for all-in-one).
 # Usage: ./tests/integration/cluster_test.sh
+# INTEGRATION_CONTEXT names the kubeconfig context to read. The default is the context
+# of the Makefile's kind cluster, so that the current context is never read.
 
 set -euo pipefail
 
+CONTEXT="${INTEGRATION_CONTEXT:-kind-cartographer-integration}"
 NAMESPACE="cartographer-test"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -78,7 +81,7 @@ fi
 
 bold "1. Test: --cluster --namespace $NAMESPACE -o json"
 
-JSON_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
+JSON_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json 2>/dev/null)
 
 assert_contains "JSON is valid"             "$JSON_OUT" '"nodes"'
 assert_contains "JSON schema version"       "$JSON_OUT" '"schemaVersion": 1'
@@ -106,7 +109,7 @@ echo ""
 
 bold "2. Test: --cluster --namespace $NAMESPACE -o dot"
 
-DOT_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o dot 2>/dev/null)
+DOT_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o dot 2>/dev/null)
 
 assert_opening  "DOT opening"      "$DOT_OUT" "digraph"
 assert_contains "DOT Deployment"   "$DOT_OUT" "Deployment/web"
@@ -117,7 +120,7 @@ echo ""
 
 bold "3. Test: --cluster --namespace $NAMESPACE -o mermaid"
 
-MERMAID_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o mermaid 2>/dev/null)
+MERMAID_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o mermaid 2>/dev/null)
 
 assert_opening  "Mermaid opening"    "$MERMAID_OUT" "flowchart"
 assert_contains "Mermaid ConfigMap"  "$MERMAID_OUT" "app-config"
@@ -132,7 +135,7 @@ bold "4. Test: --cluster -A -o json"
 # (every system ClusterRole/Binding), which exceeds shell variable limits
 # on some CI runners.
 ALL_NS_FILE=$(mktemp /tmp/cartographer-allns-XXXXXX.json)
-"$BINARY" analyze --cluster -A -o json > "$ALL_NS_FILE" 2>/dev/null
+"$BINARY" analyze --cluster --context "$CONTEXT" -A -o json > "$ALL_NS_FILE" 2>/dev/null
 
 assert_file_contains "All-ns has nodes"      "$ALL_NS_FILE" '"nodes"'
 assert_file_contains "All-ns has the version" "$ALL_NS_FILE" '"schemaVersion": 1'
@@ -154,7 +157,7 @@ exclude:
     - Service
 EOF
 
-FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
+FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json 2>/dev/null)
 rm -f "$FILTER_CONFIG"
 
 assert_not_contains "Service excluded by kind" "$FILTERED_OUT" "$NAMESPACE/Service/web-svc"
@@ -173,7 +176,7 @@ exclude:
     - web-svc
 EOF
 
-NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
+NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json 2>/dev/null)
 rm -f "$NAME_CONFIG"
 
 assert_not_contains "web-svc excluded by name" "$NAME_OUT" "$NAMESPACE/Service/web-svc"
@@ -188,12 +191,12 @@ bold "7. Test: --cluster --refs reads custom kinds"
 assert_not_contains "no custom kinds in JSON without --refs"    "$JSON_OUT" 'Widget'
 assert_not_contains "no custom kinds in DOT without --refs"     "$DOT_OUT" 'Widget'
 assert_not_contains "no custom kinds in Mermaid without --refs" "$MERMAID_OUT" 'Widget'
-PLAIN_ALL_NS=$("$BINARY" analyze --cluster -A -o json 2>/dev/null | { grep -F 'Widget' || true; })
+PLAIN_ALL_NS=$("$BINARY" analyze --cluster --context "$CONTEXT" -A -o json 2>/dev/null | { grep -F 'Widget' || true; })
 assert_not_contains "no custom kinds with -A without --refs"    "$PLAIN_ALL_NS" 'Widget'
 
 ERR_FILE=$(mktemp /tmp/cartographer-stderr-XXXXXX)
 
-REFS_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --refs "$REFS" -o json 2>"$ERR_FILE") ||
+REFS_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" --refs "$REFS" -o json 2>"$ERR_FILE") ||
     { cat "$ERR_FILE" >&2; exit 1; }
 REFS_ERR=$(cat "$ERR_FILE")
 
@@ -205,7 +208,7 @@ assert_contains "Widget names its Secret"      "$REFS_OUT" '"reason": "secretNam
 
 # Other findings of the whole cluster are expected, so only the Widget ones are asserted.
 CHECK_RC=0
-CHECK_OUT=$("$BINARY" check --cluster -A --refs "$REFS" 2>"$ERR_FILE") || CHECK_RC=$?
+CHECK_OUT=$("$BINARY" check --cluster --context "$CONTEXT" -A --refs "$REFS" 2>"$ERR_FILE") || CHECK_RC=$?
 CHECK_ERR=$(cat "$ERR_FILE")
 rm -f "$ERR_FILE"
 
