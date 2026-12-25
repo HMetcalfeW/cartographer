@@ -123,8 +123,7 @@ func askedPorts(g *dependency.Graph, e dependency.Edge, reason string) []port {
 			// An Ingress backend cannot say where its Service is.
 			namespace = nil
 		}
-		// An old Ingress backend writes "serviceName", and its port is not read.
-		if backend["name"] != e.To.Name || !inNamespace(e, namespace) {
+		if !inNamespace(e, namespace) {
 			continue
 		}
 		if want, ok := read(backend); ok {
