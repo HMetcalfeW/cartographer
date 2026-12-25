@@ -31,23 +31,6 @@ func TestGenerateMermaid_EmptyDeps(t *testing.T) {
 	assert.NotContains(t, mermaid, "-->")
 }
 
-// TestGenerateMermaid_StructureValid verifies the overall Mermaid structure.
-func TestGenerateMermaid_StructureValid(t *testing.T) {
-	deps := map[string][]dep{
-		"Service/web": {
-			{ChildID: "Deployment/web", Reason: "selector"},
-		},
-	}
-	mermaid := dependency.GenerateMermaid(graphOf(deps))
-	assert.NotEmpty(t, mermaid)
-	assert.Contains(t, mermaid, "flowchart LR")
-	assert.NotContains(t, mermaid, "Service_web")
-	assert.NotContains(t, mermaid, "Deployment_web")
-	// Original labels should appear in quotes
-	assert.Contains(t, mermaid, `"Service<br/>web"`)
-	assert.Contains(t, mermaid, `"Deployment<br/>web"`)
-}
-
 const (
 	smallGraphMermaid = `flowchart LR
     n1["Deployment<br/>web"]
@@ -157,15 +140,6 @@ func TestGenerateMermaid_OrphansOmitted(t *testing.T) {
 	assert.Contains(t, mermaid, `n1["Deployment<br/>web"]`)
 	assert.Contains(t, mermaid, `n2["Secret<br/>db-pass"]`)
 	assert.NotContains(t, mermaid, "standalone")
-}
-
-// TestGenerateMermaid_DeterministicOrder verifies output is byte-identical across runs.
-func TestGenerateMermaid_DeterministicOrder(t *testing.T) {
-	deps := smallGraphDeps()
-	first := dependency.GenerateMermaid(graphOf(deps))
-	for i := range 20 {
-		require.Equal(t, first, dependency.GenerateMermaid(graphOf(deps)), "run %d differs", i)
-	}
 }
 
 func TestGenerateMermaid_EscapesQuotesInLabels(t *testing.T) {

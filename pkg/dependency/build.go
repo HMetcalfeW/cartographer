@@ -137,14 +137,13 @@ func (b *builder) declare(obj *unstructured.Unstructured) source {
 	if r.Namespace != "" {
 		src.namespace = obj.GetNamespace()
 	}
-	unwritten := r.Namespace != "" && src.namespace == ""
 
 	previous, seen := b.declared[r]
 	if !seen {
 		key := nameKey{r.Kind, r.Name}
 		b.byName[key] = append(b.byName[key], r)
 	}
-	b.declared[r] = unwritten && (!seen || previous)
+	b.declared[r] = unwritten(r, obj) && (!seen || previous)
 	return src
 }
 
