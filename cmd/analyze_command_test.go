@@ -57,30 +57,6 @@ spec:
     - port: 80
 `
 
-// writeTestInput creates a temp YAML file and returns its path. The caller
-// must defer removal.
-func writeTestInput(t *testing.T, content string) string {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), "analyze-test-*.yaml")
-	require.NoError(t, err)
-	_, err = f.Write([]byte(content))
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	t.Cleanup(func() { _ = os.Remove(f.Name()) })
-	return f.Name()
-}
-
-// tempOutputPath returns a path for a temp output file. The caller should
-// defer removal.
-func tempOutputPath(t *testing.T, pattern string) string {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), pattern)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	t.Cleanup(func() { _ = os.Remove(f.Name()) })
-	return f.Name()
-}
-
 func graphvizAvailable() bool {
 	_, err := exec.LookPath("dot")
 	return err == nil

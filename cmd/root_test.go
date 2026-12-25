@@ -367,7 +367,7 @@ func TestMain_CallsShareNothing(t *testing.T) {
 		first []string
 	}{
 		{name: "format", first: []string{"analyze", manifest, "-o", "json"}},
-		{name: "output file", first: []string{"analyze", manifest, "--out", tempOutputPath(t, "shared-*.dot")}},
+		{name: "output file", first: []string{"analyze", manifest, "--out", tempFile(t, "shared-*.dot", "")}},
 		{name: "config", first: []string{"analyze", manifest, "--config", noServices}},
 		{name: "namespace", first: []string{"analyze", manifest, "--namespace", "prod"}},
 		{name: "verbose", first: []string{"analyze", manifest, "--verbose"}},

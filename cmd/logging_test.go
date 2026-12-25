@@ -8,7 +8,6 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,23 +57,6 @@ func assertPrintable(t *testing.T, text string) []string {
 		assert.Equal(t, dependency.PrintableText(line), line, "%q", line)
 	}
 	return lines
-}
-
-// clusterAt points KUBECONFIG, in a sandbox, at a server.
-func clusterAt(t *testing.T, handler http.HandlerFunc) {
-	t.Helper()
-	isolate(t)
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
-	writeFile(t, kubeconfig, fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters: [{name: c, cluster: {server: %q}}]
-users: [{name: u, user: {}}]
-contexts: [{name: x, context: {cluster: c, user: u}}]
-current-context: x
-`, server.URL))
-	t.Setenv("KUBECONFIG", kubeconfig)
 }
 
 // listsAllBut answers every list with one object, and refuses the resource.
@@ -196,7 +178,8 @@ func TestMain_VerboseLines(t *testing.T) {
 			name: "a cluster",
 			run: func(t *testing.T) (int, string) {
 				t.Helper()
-				clusterAt(t, listsAllBut("clusterrolebindings"))
+				isolate(t)
+				useCluster(t, "", listsAllBut("clusterrolebindings"))
 				return runAnalyzeCluster("-v")
 			},
 			want: `level=DEBUG msg="Cannot list clusterrolebindings`,
@@ -240,7 +223,8 @@ func TestMain_ClusterScopeRefusal(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			clusterAt(t, listsAllBut("clusterrolebindings"))
+			isolate(t)
+			useCluster(t, "", listsAllBut("clusterrolebindings"))
 
 			code, stderr := runAnalyzeCluster(tt.flags...)
 
@@ -416,12 +400,9 @@ func TestMain_RestoresGlobals(t *testing.T) {
 				logger, out, flags := slog.Default(), log.Writer(), log.Flags()
 
 				if tt.panics {
-					// Not run, which takes stdin as a string, nor isolate, which
-					// replaces the logger.
-					t.Setenv("HOME", t.TempDir())
-					t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "kubeconfig"))
+					// Not isolate, which replaces the logger.
 					require.PanicsWithValue(t, "stdin", func() {
-						Main(tt.args, panicking{}, io.Discard, io.Discard)
+						runWith(t, panicking{}, tt.args...)
 					})
 				} else {
 					code, _, stderr := run(t, "", tt.args...)

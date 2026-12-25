@@ -3,8 +3,12 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"html"
 	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// urlUser is the user name that a test puts in a server URL, to see that no
+// output repeats it.
+const urlUser = "someone"
+
 var (
 	allFormats = []string{"dot", "mermaid", "json", "svg", "png"}
 )
@@ -22,16 +30,100 @@ var (
 // run calls Main with no config file or kubeconfig of the developer's in reach.
 func run(t *testing.T, stdin string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runWith(t, strings.NewReader(stdin), args...)
+}
+
+// runWith is run with any reader as stdin.
+func runWith(t *testing.T, stdin io.Reader, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "kubeconfig"))
-	return call(stdin, args...)
+	return runMain(stdin, args)
 }
 
 // call is run for a test that has set up its own HOME and KUBECONFIG.
 func call(stdin string, args ...string) (code int, stdout, stderr string) {
+	return runMain(strings.NewReader(stdin), args)
+}
+
+func runMain(stdin io.Reader, args []string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = Main(args, strings.NewReader(stdin), &out, &errOut)
+	code = Main(args, stdin, &out, &errOut)
 	return code, out.String(), errOut.String()
+}
+
+// writeFile writes content to path, or nothing when content is empty.
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if content == "" {
+		return
+	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+// writeDir returns a directory holding files, which are given by name.
+func writeDir(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		writeFile(t, filepath.Join(dir, name), content)
+	}
+	return dir
+}
+
+// tempFile returns the path of a new file that holds content, which may be
+// empty. pattern names it as os.CreateTemp reads it.
+func tempFile(t *testing.T, pattern, content string) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), pattern)
+	require.NoError(t, err)
+	_, err = f.WriteString(content)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	return f.Name()
+}
+
+// writeTestInput returns the path of a YAML file that holds content.
+func writeTestInput(t *testing.T, content string) string {
+	t.Helper()
+	return tempFile(t, "analyze-test-*.yaml", content)
+}
+
+// writeRefs returns the path of a --refs file that holds config.
+func writeRefs(t *testing.T, config string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "refs.yaml")
+	writeFile(t, file, config)
+	return file
+}
+
+// writeKubeconfig returns the path of a kubeconfig whose current context is a
+// cluster at server.
+func writeKubeconfig(t *testing.T, server string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	writeFile(t, path, fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters: [{name: c, cluster: {server: %q}}]
+users: [{name: u, user: {}}]
+contexts: [{name: x, context: {cluster: c, user: u}}]
+current-context: x
+`, server))
+	return path
+}
+
+// useCluster makes a loopback server answering with handler the current
+// cluster. user is the user name in its URL, or empty for none.
+func useCluster(t *testing.T, user string, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	url := server.URL
+	if user != "" {
+		url = strings.Replace(url, "//", "//"+user+"@", 1)
+	}
+	t.Setenv("KUBECONFIG", writeKubeconfig(t, url))
 }
 
 // analyze analyzes yaml in format and returns the graph: from the output file

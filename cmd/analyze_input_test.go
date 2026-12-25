@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -146,26 +145,6 @@ func (charDevice) Mode() fs.FileMode  { return fs.ModeDevice | fs.ModeCharDevice
 func (charDevice) ModTime() time.Time { return time.Time{} }
 func (charDevice) IsDir() bool        { return false }
 func (charDevice) Sys() any           { return nil }
-
-// runWith is run with any reader as stdin.
-func runWith(t *testing.T, stdin io.Reader, args ...string) (code int, stdout, stderr string) {
-	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "kubeconfig"))
-	var out, errOut bytes.Buffer
-	code = Main(args, stdin, &out, &errOut)
-	return code, out.String(), errOut.String()
-}
-
-// writeDir returns a directory holding files, which are given by name.
-func writeDir(t *testing.T, files map[string]string) string {
-	t.Helper()
-	dir := t.TempDir()
-	for name, content := range files {
-		writeFile(t, filepath.Join(dir, name), content)
-	}
-	return dir
-}
 
 // graphOf runs analyze on source in format and returns what it drew.
 func graphOf(t *testing.T, format, stdin string, source ...string) []byte {
@@ -651,7 +630,7 @@ func TestAnalyzeCommand_UsageErrors_ContactNoCluster(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolate(t)
-			useCluster(t, func(http.ResponseWriter, *http.Request) { t.Error("the cluster was asked") })
+			useCluster(t, urlUser, func(http.ResponseWriter, *http.Request) { t.Error("the cluster was asked") })
 
 			code, _ := runAnalyzeCluster(args[1:]...)
 

@@ -111,9 +111,7 @@ metadata: {name: data, namespace: shop}
 // refsFlag writes refs to a file and returns the flag that reads the file.
 func refsFlag(t *testing.T, refs string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "refs.yaml")
-	writeFile(t, path, refs)
-	return "--refs=" + path
+	return "--refs=" + writeRefs(t, refs)
 }
 
 func TestAnalyzeCommand_RefsLinkNames_DOT(t *testing.T) {

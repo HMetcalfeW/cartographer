@@ -47,17 +47,8 @@ func isolate(t *testing.T) sandbox {
 	t.Helper()
 	s := sandbox{home: t.TempDir(), work: t.TempDir()}
 
-	harmless := filepath.Join(t.TempDir(), "kubeconfig")
-	writeFile(t, harmless, fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters: [{name: c, cluster: {server: "https://%s"}}]
-users: [{name: u, user: {}}]
-contexts: [{name: x, context: {cluster: c, user: u}}]
-current-context: x
-`, harmlessServer))
-
 	t.Setenv("HOME", s.home)
-	t.Setenv("KUBECONFIG", harmless)
+	t.Setenv("KUBECONFIG", writeKubeconfig(t, "https://"+harmlessServer))
 	t.Chdir(s.work)
 
 	s.logs = logtest.Capture(t, slog.LevelInfo)
@@ -83,15 +74,6 @@ var unknownHomes = []struct {
 		t.Helper()
 		t.Setenv("HOME", ".")
 	}},
-}
-
-// writeFile writes content to path, or nothing when content is empty.
-func writeFile(t *testing.T, path, content string) {
-	t.Helper()
-	if content == "" {
-		return
-	}
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 }
 
 // workUnderHome moves to a directory below home, where cloned repositories
@@ -588,20 +570,10 @@ func TestAnalyzeCluster_BadHomeFileContactsNoCluster(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := isolate(t)
 			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			useCluster(t, "", func(w http.ResponseWriter, _ *http.Request) {
 				requests.Add(1)
 				w.WriteHeader(http.StatusForbidden)
-			}))
-			t.Cleanup(server.Close)
-			kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
-			writeFile(t, kubeconfig, fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters: [{name: c, cluster: {server: %q}}]
-users: [{name: u, user: {}}]
-contexts: [{name: x, context: {cluster: c, user: u}}]
-current-context: x
-`, server.URL))
-			t.Setenv("KUBECONFIG", kubeconfig)
+			})
 			writeFile(t, filepath.Join(s.home, configName), tc.home)
 			writeFile(t, filepath.Join(s.work, configName), "exclude:\n  kinds: []\n")
 
