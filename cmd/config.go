@@ -52,15 +52,15 @@ func (c excludeConfig) parse() ([]dependency.Pattern, error) {
 // loadConfig reads explicit, the file named by --config. Without one it reads
 // the first config file found in the working directory and in $HOME.
 func loadConfig(explicit string) (config, error) {
-	file := explicit
+	file, read := explicit, readConfig
 	if file == "" {
-		file = findConfig()
+		file, read = findConfig(), readImplicitConfig
 	}
 
 	var cfg config
 	if file != "" {
 		var err error
-		if cfg, err = readConfig(file); err != nil {
+		if cfg, err = read(file); err != nil {
 			return config{}, err
 		}
 		slog.Debug("Using config file", "path", file)
@@ -98,6 +98,16 @@ func findConfig() string {
 func exists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
+}
+
+// readImplicitConfig reads a config file that the user did not name. A
+// repository can carry it as a link to a device, and reading a device or a pipe
+// may never end. A dangling link is left to readConfig to report.
+func readImplicitConfig(file string) (config, error) {
+	if info, err := os.Stat(file); err == nil && !info.Mode().IsRegular() {
+		return config{}, fmt.Errorf("config file %q: not a regular file", file)
+	}
+	return readConfig(file)
 }
 
 // readConfig rejects unknown and repeated keys, a second document and an
@@ -176,7 +186,7 @@ func homeConfig() (config, error) {
 	if !exists(file) {
 		return config{}, nil
 	}
-	return readConfig(file)
+	return readImplicitConfig(file)
 }
 
 // inHomeDir reports whether file sits directly in the home directory. A symlinked
