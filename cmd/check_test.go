@@ -1244,3 +1244,14 @@ func TestCheckCommand_OutIsInput(t *testing.T) {
 		assert.Contains(t, string(data), `"schemaVersion"`)
 	})
 }
+
+// The help must not promise for every rule what only three of them do.
+func TestCheckCommand_PlaceholderHelp(t *testing.T) {
+	code, stdout, stderr := run(t, "", "check", "--help")
+
+	require.Equal(t, exitOK, code, stderr)
+	text := strings.Join(strings.Fields(stdout), " ")
+	assert.Contains(t, text, `A name with a "${...}" that is filled in later is not checked for a probe or hook, `+
+		`a monitor or a sectionName.`)
+	assert.NotContains(t, text, `filled in later is not checked.`)
+}
