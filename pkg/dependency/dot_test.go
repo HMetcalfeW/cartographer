@@ -144,15 +144,6 @@ func TestGenerateDOT_LegendOnlyActiveCategories(t *testing.T) {
 	assert.NotContains(t, dot, "Config &amp; Storage")
 }
 
-// TestGenerateDOT_DeterministicOrder verifies output is byte-identical across runs.
-func TestGenerateDOT_DeterministicOrder(t *testing.T) {
-	deps := smallGraphDeps()
-	first := dependency.GenerateDOT(graphOf(deps))
-	for i := range 20 {
-		require.Equal(t, first, dependency.GenerateDOT(graphOf(deps)), "run %d differs", i)
-	}
-}
-
 func TestGenerateDOT_EscapesQuotesAndBackslashes(t *testing.T) {
 	dot := dependency.GenerateDOT(graphOf(map[string][]dep{
 		`ClusterRoleBinding/team "a"`: {{ChildID: `ClusterRole/back\slash`, Reason: "roleRef"}},

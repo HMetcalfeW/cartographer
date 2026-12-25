@@ -68,11 +68,9 @@ func readContainers(objs []*unstructured.Unstructured) (map[containerKey]declare
 	containers := make(map[containerKey]declaredContainer)
 	var asked []namedPort
 	for _, obj := range objs {
-		// Build has already warned about a pod spec that cannot be reached.
-		spec, _ := dependency.PodSpec(obj)
-		fields, _ := spec.(map[string]any)
+		spec := podSpec(obj)
 		for _, list := range []string{"containers", "initContainers"} {
-			for _, container := range mappings(fields[list]) {
+			for _, container := range mappings(spec[list]) {
 				name, _ := container["name"].(string)
 				key := containerKey{list, name}
 				c := containers[key]

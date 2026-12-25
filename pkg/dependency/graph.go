@@ -112,6 +112,8 @@ type Graph struct {
 	Edges []Edge
 	// objects must be copied to any graph derived from this one.
 	objects map[Ref][]*unstructured.Unstructured
+	// references must be copied too.
+	references map[reasonLink][]map[string]any
 	// roots are the nodes of a neighbourhood, which are drawn with or without
 	// an edge.
 	roots map[Ref]bool
@@ -129,6 +131,21 @@ func (g *Graph) Object(r Ref) *unstructured.Unstructured {
 // Objects returns every object in the input that became the node r, in input
 // order. There are several when the input declares one more than once.
 func (g *Graph) Objects(r Ref) []*unstructured.Unstructured { return g.objects[r] }
+
+// reasonLink is one reason of the edge from from to to.
+type reasonLink struct {
+	from, to Ref
+	reason   string
+}
+
+// References returns the mappings in the objects of from that name to for
+// reason, in input order: those that hold the name, so a "port" or "sectionName"
+// is next to it. Only built-in field rules whose field has a default kind record
+// them: selectors, owners, bindings, scale targets and refs files have none. The
+// caller must not modify them.
+func (g *Graph) References(from, to Ref, reason string) []map[string]any {
+	return g.references[reasonLink{from, to, reason}]
+}
 
 // Connected returns the nodes that the generators draw: those that take part
 // in at least one edge, and the roots of a Neighborhood.

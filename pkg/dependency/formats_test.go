@@ -3,6 +3,7 @@ package dependency_test
 import (
 	"encoding/xml"
 	"html"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strconv"
@@ -175,6 +176,28 @@ kind: Job
 metadata: {generateName: mig-}
 spec: {template: {spec: {serviceAccountName: mig}}}
 `
+
+// graphOf sorts what it builds, so only Build can show an order problem. The
+// manifests have no shared generateName, which is numbered in input order.
+func TestGenerate_InputOrder(t *testing.T) {
+	objs := parseAll(t, groupedYAML+"---"+shopYAML)
+	generate := func() map[string]string {
+		g := build(objs...)
+		return map[string]string{
+			"DOT":     dependency.GenerateDOT(g),
+			"Mermaid": dependency.GenerateMermaid(g),
+			"JSON":    dependency.GenerateJSON(g),
+			"tree":    dependency.GenerateTree(g, dependency.TreeOptions{}),
+		}
+	}
+	want := generate()
+
+	random := rand.New(rand.NewPCG(1, 2))
+	for i := range 20 {
+		random.Shuffle(len(objs), func(a, b int) { objs[a], objs[b] = objs[b], objs[a] })
+		require.Equal(t, want, generate(), "shuffle %d", i)
+	}
+}
 
 // instancePod is a Pod that runs as a ServiceAccount of its own name, which is not in
 // the input. An instance of "-" leaves the label out.
