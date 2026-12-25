@@ -2,9 +2,12 @@
 # Integration test: validates cartographer --cluster mode against a running kind cluster.
 # Prerequisites: run `make integration-cluster-up` first (or `make integration-test` for all-in-one).
 # Usage: ./tests/integration/cluster_test.sh
+# INTEGRATION_CONTEXT names the kubeconfig context to read. The default is the context
+# of the Makefile's kind cluster, so that the current context is never read.
 
 set -euo pipefail
 
+CONTEXT="${INTEGRATION_CONTEXT:-kind-cartographer-integration}"
 NAMESPACE="cartographer-test"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -21,7 +24,7 @@ bold()  { printf '\033[1m%s\033[0m\n' "$*"; }
 
 assert_contains() {
     local label="$1" haystack="$2" needle="$3"
-    if printf '%s' "$haystack" | grep -qF -- "$needle"; then
+    if grep -qF -- "$needle" <<<"$haystack"; then
         green "  PASS: $label"
         PASS=$((PASS + 1))
     else
@@ -32,7 +35,7 @@ assert_contains() {
 
 assert_not_contains() {
     local label="$1" haystack="$2" needle="$3"
-    if printf '%s' "$haystack" | grep -qF -- "$needle"; then
+    if grep -qF -- "$needle" <<<"$haystack"; then
         red "  FAIL: $label — did NOT expect to find '$needle'"
         FAIL=$((FAIL + 1))
     else
@@ -74,11 +77,23 @@ if [ ! -x "$BINARY" ]; then
     exit 1
 fi
 
+# The XXXXXX has to end the template: BSD mktemp leaves it as written before a suffix.
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cartographer-integration-XXXXXX")
+# bash 3.2 exits 0 after an unbound variable when an EXIT trap is set.
+FINISHED=0
+cleanup() {
+    local rc=$?
+    rm -rf "$TMP_DIR"
+    [ "$FINISHED$rc" != 00 ] || rc=1
+    exit "$rc"
+}
+trap cleanup EXIT
+
 # ---------- test 1: namespace-scoped JSON ----------
 
 bold "1. Test: --cluster --namespace $NAMESPACE -o json"
 
-JSON_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
+JSON_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json)
 
 assert_contains "JSON is valid"             "$JSON_OUT" '"nodes"'
 assert_contains "JSON schema version"       "$JSON_OUT" '"schemaVersion": 1'
@@ -106,7 +121,7 @@ echo ""
 
 bold "2. Test: --cluster --namespace $NAMESPACE -o dot"
 
-DOT_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o dot 2>/dev/null)
+DOT_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o dot)
 
 assert_opening  "DOT opening"      "$DOT_OUT" "digraph"
 assert_contains "DOT Deployment"   "$DOT_OUT" "Deployment/web"
@@ -117,7 +132,7 @@ echo ""
 
 bold "3. Test: --cluster --namespace $NAMESPACE -o mermaid"
 
-MERMAID_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" -o mermaid 2>/dev/null)
+MERMAID_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o mermaid)
 
 assert_opening  "Mermaid opening"    "$MERMAID_OUT" "flowchart"
 assert_contains "Mermaid ConfigMap"  "$MERMAID_OUT" "app-config"
@@ -131,15 +146,14 @@ bold "4. Test: --cluster -A -o json"
 # Write to a temp file — all-namespaces output can be hundreds of KB
 # (every system ClusterRole/Binding), which exceeds shell variable limits
 # on some CI runners.
-ALL_NS_FILE=$(mktemp /tmp/cartographer-allns-XXXXXX.json)
-"$BINARY" analyze --cluster -A -o json > "$ALL_NS_FILE" 2>/dev/null
+ALL_NS_FILE="$TMP_DIR/all-namespaces.json"
+"$BINARY" analyze --cluster --context "$CONTEXT" -A -o json > "$ALL_NS_FILE"
 
 assert_file_contains "All-ns has nodes"      "$ALL_NS_FILE" '"nodes"'
 assert_file_contains "All-ns has the version" "$ALL_NS_FILE" '"schemaVersion": 1'
 assert_file_contains "All-ns has our deploy" "$ALL_NS_FILE" "$NAMESPACE/Deployment/web"
 assert_file_contains "All-ns has ClusterRoles"        "$ALL_NS_FILE" 'ClusterRole/'
 assert_file_contains "All-ns has ClusterRoleBindings" "$ALL_NS_FILE" 'ClusterRoleBinding/'
-rm -f "$ALL_NS_FILE"
 
 echo ""
 
@@ -147,15 +161,14 @@ echo ""
 
 bold "5. Test: config-driven exclusion (exclude Service kind)"
 
-FILTER_CONFIG=$(mktemp /tmp/cartographer-test-XXXXXX.yaml)
+FILTER_CONFIG="$TMP_DIR/exclude-kind.yaml"
 cat > "$FILTER_CONFIG" <<'EOF'
 exclude:
   kinds:
     - Service
 EOF
 
-FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
-rm -f "$FILTER_CONFIG"
+FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json)
 
 assert_not_contains "Service excluded by kind" "$FILTERED_OUT" "$NAMESPACE/Service/web-svc"
 assert_contains "Deployment still present"     "$FILTERED_OUT" "$NAMESPACE/Deployment/web"
@@ -166,49 +179,33 @@ echo ""
 
 bold "6. Test: config-driven exclusion (exclude web-svc by name)"
 
-NAME_CONFIG=$(mktemp /tmp/cartographer-test-XXXXXX.yaml)
+NAME_CONFIG="$TMP_DIR/exclude-name.yaml"
 cat > "$NAME_CONFIG" <<'EOF'
 exclude:
   names:
     - web-svc
 EOF
 
-NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --namespace "$NAMESPACE" -o json 2>/dev/null)
-rm -f "$NAME_CONFIG"
+NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json)
 
 assert_not_contains "web-svc excluded by name" "$NAME_OUT" "$NAMESPACE/Service/web-svc"
 assert_contains "Deployment still present"      "$NAME_OUT" "$NAMESPACE/Deployment/web"
 
 echo ""
 
-# ---------- test 7: mutual exclusivity ----------
+# ---------- test 7: custom kinds that a refs file names ----------
 
-bold "7. Test: --cluster + PATH mutual exclusivity"
-
-MUTEX_OUT=$("$BINARY" analyze --cluster /dev/null 2>&1 || true)
-if printf '%s' "$MUTEX_OUT" | grep -qF "mutually exclusive"; then
-    green "  PASS: mutually exclusive error"
-    PASS=$((PASS + 1))
-else
-    red "  FAIL: expected mutually exclusive error"
-    FAIL=$((FAIL + 1))
-fi
-
-echo ""
-
-# ---------- test 8: custom kinds that a refs file names ----------
-
-bold "8. Test: --cluster --refs reads custom kinds"
+bold "7. Test: --cluster --refs reads custom kinds"
 
 assert_not_contains "no custom kinds in JSON without --refs"    "$JSON_OUT" 'Widget'
 assert_not_contains "no custom kinds in DOT without --refs"     "$DOT_OUT" 'Widget'
 assert_not_contains "no custom kinds in Mermaid without --refs" "$MERMAID_OUT" 'Widget'
-PLAIN_ALL_NS=$("$BINARY" analyze --cluster -A -o json 2>/dev/null | { grep -F 'Widget' || true; })
+PLAIN_ALL_NS=$("$BINARY" analyze --cluster --context "$CONTEXT" -A -o json | { grep -F 'Widget' || true; })
 assert_not_contains "no custom kinds with -A without --refs"    "$PLAIN_ALL_NS" 'Widget'
 
-ERR_FILE=$(mktemp /tmp/cartographer-stderr-XXXXXX)
+ERR_FILE="$TMP_DIR/stderr"
 
-REFS_OUT=$("$BINARY" analyze --cluster --namespace "$NAMESPACE" --refs "$REFS" -o json 2>"$ERR_FILE") ||
+REFS_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" --refs "$REFS" -o json 2>"$ERR_FILE") ||
     { cat "$ERR_FILE" >&2; exit 1; }
 REFS_ERR=$(cat "$ERR_FILE")
 
@@ -220,11 +217,17 @@ assert_contains "Widget names its Secret"      "$REFS_OUT" '"reason": "secretNam
 
 # Other findings of the whole cluster are expected, so only the Widget ones are asserted.
 CHECK_RC=0
-CHECK_OUT=$("$BINARY" check --cluster -A --refs "$REFS" 2>"$ERR_FILE") || CHECK_RC=$?
+CHECK_OUT=$("$BINARY" check --cluster --context "$CONTEXT" -A --refs "$REFS" 2>"$ERR_FILE") || CHECK_RC=$?
 CHECK_ERR=$(cat "$ERR_FILE")
-rm -f "$ERR_FILE"
 
-assert_contains "check exits 1" "exit $CHECK_RC" "exit 1"
+if [ "$CHECK_RC" -eq 1 ]; then
+    green "  PASS: check exits 1"
+    PASS=$((PASS + 1))
+else
+    red "  FAIL: check exits 1 — got exit $CHECK_RC"
+    printf '%s\n' "$CHECK_ERR" >&2
+    FAIL=$((FAIL + 1))
+fi
 assert_contains "check finds the missing WidgetClass" "$CHECK_OUT" \
     "$NAMESPACE/Widget.example.com/loose -> WidgetClass.example.com/missing (className): not in input"
 assert_not_contains "check does not report the existing class" "$CHECK_OUT" 'WidgetClass.example.com/standard'
@@ -236,6 +239,7 @@ echo ""
 
 # ---------- summary ----------
 
+FINISHED=1
 bold "=== Results ==="
 green "Passed: $PASS"
 if [ "$FAIL" -gt 0 ]; then

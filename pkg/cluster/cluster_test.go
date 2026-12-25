@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ current-context: ctx-a
 func listKinds() map[schema.GroupVersionResource]string {
 	kinds := make(map[schema.GroupVersionResource]string, len(supportedResources))
 	for _, rt := range supportedResources {
-		kinds[rt.gvr] = rt.listKind
+		kinds[rt.gvr] = rt.kind + "List"
 	}
 	return kinds
 }
@@ -153,7 +154,8 @@ func TestSupportedResources_Table(t *testing.T) {
 	for _, rt := range supportedResources {
 		assert.False(t, seen[rt.gvr], "duplicate GVR %s", rt.gvr)
 		seen[rt.gvr] = true
-		assert.NotEmpty(t, rt.listKind, rt.gvr.String())
+		assert.NotEmpty(t, rt.kind, rt.gvr.String())
+		assert.False(t, strings.HasSuffix(rt.kind, "List"), "%s holds a list kind", rt.gvr)
 		if rt.clusterScoped {
 			clusterScoped[rt.gvr] = rt.groupKind()
 		}
