@@ -37,6 +37,9 @@ jobs:
           version: v2.16.0
           install-mode: goinstall
 
+      - name: Lint workflows, scripts and tool pins
+        run: make lint-ci
+
       - name: Install GraphViz
         run: sudo apt-get update && sudo apt-get install -y graphviz
 

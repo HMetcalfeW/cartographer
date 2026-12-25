@@ -24,7 +24,7 @@ INTEGRATION_NS=cartographer-test
 INTEGRATION_BINARY=$(BUILD_DIR)/integration-test/$(BINARY_NAME)
 
 # Targets
-.PHONY: all deps clean lint test coverhtml build docker docker-test vuln scan-image \
+.PHONY: all deps clean lint lint-ci test coverhtml build docker docker-test vuln scan-image \
 	integration-cluster-up integration-cluster-down integration-test
 
 all: deps lint test build
@@ -41,6 +41,15 @@ clean:
 lint:
 	@golangci-lint run
 	@echo "Linting complete."
+
+# The workflows, the tracked shell scripts and the tool pins that two workflows share.
+# actionlint runs shellcheck on `run:` scripts, and skips them without a word when
+# shellcheck is missing, so ask for its version first. CI does not pin that version.
+lint-ci:
+	shellcheck --version
+	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+	shellcheck $$(git ls-files '*.sh')
+	./tests/ci/pins.sh
 
 test:
 	@echo "Running tests with coverage..."
