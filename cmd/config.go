@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -128,11 +127,7 @@ func readConfig(file string) (config, error) {
 		return cfg, nil
 	}
 
-	// A PathError would print the path a second time.
-	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-		err = pathErr.Err
-	}
-	return config{}, fmt.Errorf("config file %q: %w", file, err)
+	return config{}, fmt.Errorf("config file %q: %w", file, withoutPath(err))
 }
 
 // checkOneDocument rejects a document after the first that is not empty, which

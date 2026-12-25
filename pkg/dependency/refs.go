@@ -15,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
+
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 // Rule is one field that a refs file says holds the name of an object.
@@ -135,7 +137,7 @@ func printableError(err error) error {
 	if _, ok := errors.AsType[*yamlv3.TypeError](err); ok {
 		return err
 	}
-	return errors.New(PrintableText(err.Error()))
+	return errors.New(printable.Text(err.Error()))
 }
 
 // decodeError words a YAML error. Its text may quote the file, and for a value
@@ -143,9 +145,9 @@ func printableError(err error) error {
 func decodeError(err error) error {
 	if mismatch, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		return fmt.Errorf("%s has a value of the wrong type (%s)",
-			cmp.Or(mismatch.Field, "the document"), PrintableText(mismatch.Value))
+			cmp.Or(mismatch.Field, "the document"), printable.Text(mismatch.Value))
 	}
-	return fmt.Errorf("invalid YAML: %s", PrintableText(err.Error()))
+	return fmt.Errorf("invalid YAML: %s", printable.Text(err.Error()))
 }
 
 func newRule(target schema.GroupKind, spec fieldSpec) (Rule, error) {

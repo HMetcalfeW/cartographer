@@ -2,12 +2,9 @@ package dependency
 
 import (
 	"cmp"
-	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -173,31 +170,4 @@ func (g *nodeGroup) children() []*nodeGroup {
 		groups[i] = g.inner[key]
 	}
 	return groups
-}
-
-// PrintableText writes every rune that strconv.IsPrint rejects, and every byte
-// that is not UTF-8, as its Go escape, so that a manifest cannot send control
-// sequences to the terminal. It also writes the "[" of "##[", and the first ":"
-// of text that starts with "::", as an escape: the GitHub runner reads the first
-// anywhere in a line, and the second after spaces, as a command.
-func PrintableText(s string) string {
-	var sb strings.Builder
-	for len(s) > 0 {
-		r, size := utf8.DecodeRuneInString(s)
-		switch {
-		case r == utf8.RuneError && size == 1:
-			fmt.Fprintf(&sb, `\x%02x`, s[0])
-		case strconv.IsPrint(r):
-			sb.WriteString(s[:size])
-		default:
-			quoted := strconv.QuoteRune(r)
-			sb.WriteString(quoted[1 : len(quoted)-1])
-		}
-		s = s[size:]
-	}
-	text := strings.ReplaceAll(sb.String(), "##[", `##\x5b`)
-	if rest := strings.TrimLeft(text, " "); strings.HasPrefix(rest, "::") {
-		text = text[:len(text)-len(rest)] + `\x3a` + rest[1:]
-	}
-	return text
 }

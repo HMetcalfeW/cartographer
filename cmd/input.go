@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/cluster"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
@@ -205,13 +206,18 @@ func loadRules(files []string) ([]dependency.Rule, error) {
 func readRefs(file string) ([]dependency.Rule, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
-		// A PathError would print the path a second time.
-		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-			err = pathErr.Err
-		}
-		return nil, err
+		return nil, withoutPath(err)
 	}
 	return dependency.LoadRules(bytes.NewReader(data))
+}
+
+// withoutPath is for a message that names the file itself: a PathError would
+// print the path a second time.
+func withoutPath(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return pathErr.Err
+	}
+	return err
 }
 
 // useRules gives in the rules of --refs, with a notice for those that have
@@ -407,7 +413,7 @@ func (in *input) readStdin(stdin io.Reader) error {
 func (in *input) readPath(path string, asFound bool) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("failed to read input file: %w", printablePath(err))
+		return fmt.Errorf("failed to read input file: %w", printable.PathError(err))
 	}
 	in.title = baseName(path)
 	if info.IsDir() {
@@ -419,22 +425,13 @@ func (in *input) readPath(path string, asFound bool) error {
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("failed to read input file: %w", printablePath(err))
+		return fmt.Errorf("failed to read input file: %w", printable.PathError(err))
 	}
 	if err := in.parse(data, path); err != nil {
 		return err
 	}
 	nameFile(in.sources, path)
 	return nil
-}
-
-// printablePath makes an error of the os package name its path on one line: the
-// path comes from outside, and a line break in it would split the message.
-func printablePath(err error) error {
-	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-		pathErr.Path = dependency.PrintableText(pathErr.Path)
-	}
-	return err
 }
 
 // nameFile gives the sources the file that parser.ParseYAML is not told.
@@ -475,10 +472,10 @@ func (in *input) noteSkipped(skipped []parser.Skipped) {
 func (in *input) parse(data []byte, source string) error {
 	objs, sources, err := parser.ParseYAML(data)
 	if err != nil {
-		return fmt.Errorf("failed to parse YAML content: %s: %w", dependency.PrintableText(source), err)
+		return fmt.Errorf("failed to parse YAML content: %s: %w", printable.Text(source), err)
 	}
 	if len(objs) == 0 {
-		return fmt.Errorf("no Kubernetes objects in %s", dependency.PrintableText(source))
+		return fmt.Errorf("no Kubernetes objects in %s", printable.Text(source))
 	}
 	in.objs, in.sources = objs, sources
 	return nil
@@ -523,7 +520,7 @@ func printNotices(cmd *cobra.Command, global *globalOptions, notices []string) {
 		return
 	}
 	for _, notice := range notices {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", dependency.PrintableText(notice))
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", printable.Text(notice))
 	}
 }
 

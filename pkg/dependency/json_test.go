@@ -87,48 +87,6 @@ const (
 	unprintableName = "a\x7fb\u0085c\u202ed\u2028e\ue000f\U000e0001g\u009bh\u00a0" + printableRunes
 )
 
-func TestPrintableJSON(t *testing.T) {
-	tests := []struct {
-		name, text, written string
-	}{
-		{name: "DEL", text: "\x7f", written: `\u007f`},
-		{name: "C1 control", text: "\u0085", written: `\u0085`},
-		{name: "C1 control sequence introducer", text: "\u009b", written: `\u009b`},
-		{name: "no-break space", text: "\u00a0", written: `\u00a0`},
-		{name: "bidi override", text: "\u202e", written: `\u202e`},
-		{name: "line separator", text: "\u2028", written: `\u2028`},
-		{name: "private use", text: "\ue000", written: `\ue000`},
-		{name: "above U+FFFF", text: "\U000e0001", written: `\udb40\udc01`},
-		{name: "C0 control", text: "\x1b", written: `\u001b`},
-		{name: "printable non-ASCII", text: printableRunes, written: printableRunes},
-		{name: "replacement character", text: "\ufffd", written: "\ufffd"},
-		{name: "old runner command", text: "##[error]x", written: `##\u005berror]x`},
-		{name: "more hashes", text: "###[[##[", written: `###\u005b[##\u005b`},
-		{name: "one hash", text: "#[x] ## [y]", written: "#[x] ## [y]"},
-		// A line of JSON cannot start with "::", so the colons stay.
-		{name: "runner command", text: "::error::x", written: "::error::x"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			data, err := json.Marshal([]string{tt.text})
-			require.NoError(t, err)
-
-			out := dependency.PrintableJSON(string(data))
-
-			assert.Equal(t, `["`+tt.written+`"]`, out)
-			var got []string
-			require.NoError(t, json.Unmarshal([]byte(out), &got))
-			assert.Equal(t, []string{tt.text}, got)
-		})
-	}
-
-	t.Run("line breaks between tokens stay", func(t *testing.T) {
-		const doc = "{\n  \"a\": 1\n}\n"
-
-		assert.Equal(t, doc, dependency.PrintableJSON(doc))
-	})
-}
-
 // assertPrintable fails if out holds a rune that a terminal may obey.
 func assertPrintable(t *testing.T, out string) {
 	t.Helper()

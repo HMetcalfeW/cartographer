@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -463,4 +466,65 @@ func TestInputOptions_Flags(t *testing.T) {
 		assert.Nil(t, alone.Flags().Lookup(name), name)
 	}
 	assert.Equal(t, "help for n", alone.Flags().Lookup("namespace").Usage)
+}
+
+// The parser names a folder and this package a file, both in the same way.
+func TestAnalyzeCommand_UnprintablePath_FolderAndFileAlike(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes no such names")
+	}
+	const (
+		name  = "a\n\"b\" \\c"
+		shown = `a\n"b" \c`
+	)
+	tests := []struct {
+		name, message string
+		create        func(path string) error
+	}{
+		{
+			name:    "a folder without objects",
+			message: "no Kubernetes objects found under ",
+			create:  func(path string) error { return os.Mkdir(path, 0o700) },
+		},
+		{
+			name:    "a file without objects",
+			message: "no Kubernetes objects in ",
+			create:  func(path string) error { return os.WriteFile(path, []byte("# none\n"), 0o600) },
+		},
+		{name: "a path that is not there", message: "failed to read input file: stat "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			if tt.create != nil {
+				require.NoError(t, tt.create(path))
+			}
+
+			code, stdout, stderr := run(t, "", "analyze", path)
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, tt.message+dir+string(filepath.Separator)+shown)
+		})
+	}
+}
+
+func TestWithoutPath(t *testing.T) {
+	pathErr := &fs.PathError{Op: "open", Path: "gone", Err: fs.ErrNotExist}
+	other := errors.New("open gone: no such thing")
+	tests := []struct {
+		name      string
+		err, want error
+	}{
+		{name: "a PathError", err: pathErr, want: fs.ErrNotExist},
+		{name: "a wrapped PathError", err: fmt.Errorf("read: %w", pathErr), want: fs.ErrNotExist},
+		{name: "any other error", err: other, want: other},
+		{name: "no error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, withoutPath(tt.err))
+		})
+	}
 }

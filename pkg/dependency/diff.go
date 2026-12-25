@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -397,7 +399,7 @@ func (d Diff) resourceChanges() []diffChange {
 	changes := make([]diffChange, 0, len(d.AddedNodes)+len(d.RemovedNodes))
 	add := func(sign string, refs []Ref) {
 		for _, r := range refs {
-			changes = append(changes, diffChange{sign: sign, from: PrintableText(r.ID())})
+			changes = append(changes, diffChange{sign: sign, from: printable.Text(r.ID())})
 		}
 	}
 	add(diffAdded, d.AddedNodes)
@@ -408,12 +410,12 @@ func (d Diff) resourceChanges() []diffChange {
 func (d Diff) changedResources() []diffChange {
 	changes := make([]diffChange, len(d.ChangedNodes))
 	for i, n := range d.ChangedNodes {
-		c := diffChange{sign: diffChanged, from: PrintableText(n.ID()), was: PrintableText(n.Was.Name)}
+		c := diffChange{sign: diffChanged, from: printable.Text(n.ID()), was: printable.Text(n.Was.Name)}
 		for _, dep := range n.NeededBy {
 			c.neededBy = append(c.neededBy, diffChange{
-				from:   PrintableText(dep.From.ID()),
+				from:   printable.Text(dep.From.ID()),
 				to:     c.from,
-				reason: PrintableText(dep.Reason),
+				reason: printable.Text(dep.Reason),
 				mark:   dep.mark(),
 			})
 		}
@@ -428,9 +430,9 @@ func (d Diff) linkChanges() []diffChange {
 		for _, l := range links {
 			changes = append(changes, diffChange{
 				sign:   sign,
-				from:   PrintableText(l.From.ID()),
-				to:     PrintableText(l.To.ID()),
-				reason: PrintableText(l.Reason),
+				from:   printable.Text(l.From.ID()),
+				to:     printable.Text(l.To.ID()),
+				reason: printable.Text(l.Reason),
 			})
 		}
 	}
@@ -452,7 +454,7 @@ func (d Diff) JSON() string {
 		Broken: referenceValues(d.Broken),
 		Fixed:  referenceValues(d.Fixed),
 	}, "", "  ")
-	return PrintableJSON(string(data))
+	return printable.JSON(string(data))
 }
 
 func refIDs(refs []Ref) []string {

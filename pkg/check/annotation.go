@@ -6,6 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
@@ -26,7 +27,7 @@ func (c *checker) readIgnores(g *dependency.Graph) []string {
 		c.ignores[n.Ref] = patterns
 		for _, err := range errs {
 			warnings = append(warnings,
-				dependency.PrintableText(fmt.Sprintf("%s: %s: %v", n.ID(), ignoreAnnotation, err)))
+				printable.Text(fmt.Sprintf("%s: %s: %v", n.ID(), ignoreAnnotation, err)))
 		}
 	}
 	return warnings

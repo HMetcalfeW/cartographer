@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -105,7 +107,7 @@ func newTreeWalk(g *Graph, invert bool) *treeWalk {
 	for _, n := range g.Nodes {
 		w.declared[n.Ref] = n.Declared
 		w.created[n.Ref] = n.Created
-		w.names[n.Ref] = PrintableText(w.names[n.Ref])
+		w.names[n.Ref] = printable.Text(w.names[n.Ref])
 	}
 	for _, e := range g.Edges {
 		from, to := e.From, e.To
@@ -250,7 +252,7 @@ func (w *treeWalk) countHidden(nodes, linked []Node) int {
 func treeReasons(reasons []Reason) string {
 	names := make([]string, len(reasons))
 	for i, r := range reasons {
-		names[i] = PrintableText(r.Name)
+		names[i] = printable.Text(r.Name)
 		if r.Optional {
 			names[i] += "?"
 		}
@@ -269,11 +271,11 @@ func writeTreeHeader(sb *strings.Builder, g *Graph, title string) {
 
 	var lead []string
 	if title != "" {
-		lead = append(lead, PrintableText(title))
+		lead = append(lead, printable.Text(title))
 	}
 	switch {
 	case len(namespaces) == 1:
-		lead = append(lead, "(namespace "+PrintableText(slices.Collect(maps.Keys(namespaces))[0])+")")
+		lead = append(lead, "(namespace "+printable.Text(slices.Collect(maps.Keys(namespaces))[0])+")")
 	case len(namespaces) > 1:
 		lead = append(lead, fmt.Sprintf("(%d namespaces)", len(namespaces)))
 	}

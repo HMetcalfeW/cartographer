@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
@@ -111,7 +112,7 @@ func writeDependents(w io.Writer, in *input, g *dependency.Graph, target depende
 		sb.WriteString(dependency.GenerateTree(g, dependency.TreeOptions{Roots: targets, Invert: true, Bare: true}))
 	}
 	for _, r := range targets {
-		switch id := dependency.PrintableText(r.ID()); {
+		switch id := printable.Text(r.ID()); {
 		case shown[r]:
 		case all[r]:
 			fmt.Fprintf(&sb, "only excluded resources depend on %s; --exclude '' shows them\n", id)
@@ -144,7 +145,7 @@ func writePath(cmd *cobra.Command, in *input, g *dependency.Graph, target, sourc
 	}
 	if from == to {
 		return writeOutput(cmd.OutOrStdout(), "", fmt.Appendf(nil,
-			"TARGET and SOURCE are the same resource, %s\n", dependency.PrintableText(to.ID())))
+			"TARGET and SOURCE are the same resource, %s\n", printable.Text(to.ID())))
 	}
 
 	path := g.Path(from, to)
@@ -155,7 +156,7 @@ func writePath(cmd *cobra.Command, in *input, g *dependency.Graph, target, sourc
 		}
 		// The answer, not a warning, so --quiet keeps it.
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "no path from %s to %s%s\n",
-			dependency.PrintableText(from.ID()), dependency.PrintableText(to.ID()), hidden)
+			printable.Text(from.ID()), printable.Text(to.ID()), hidden)
 		return errFound
 	}
 	// All the nodes, so that names show a namespace as they do for the input.
@@ -184,8 +185,8 @@ func onlyMatch(in *input, g *dependency.Graph, p dependency.Pattern) (dependency
 	}
 	var list strings.Builder
 	for _, r := range refs {
-		list.WriteString("\n\t" + dependency.PrintableText(r.ID()))
+		list.WriteString("\n\t" + printable.Text(r.ID()))
 	}
 	return dependency.Ref{}, fmt.Errorf("%s matches %d resources; give one of:%s",
-		dependency.PrintableText(p.String()), len(refs), list.String())
+		printable.Text(p.String()), len(refs), list.String())
 }
