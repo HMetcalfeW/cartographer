@@ -164,6 +164,17 @@ func TestLoadRules(t *testing.T) {
 			want: 2,
 		},
 		{name: "JSON", config: `{"nameReference":[{"kind":"Secret","fieldSpecs":[{"kind":"W","path":"a"}]}]}`, want: 1},
+		{
+			name:   "empty documents after the list",
+			config: entry("kind: Secret", "kind: Widget, path: a") + "---\n# end\n---\nnull\n---\n~\n",
+			want:   1,
+		},
+		{
+			name:   "empty documents on both sides",
+			config: "---\n---\nnull\n---\n" + entry("kind: Secret", "kind: Widget, path: a") + "---\n---\n~\n",
+			want:   1,
+		},
+		{name: "an end marker", config: entry("kind: Secret", "kind: Widget, path: a") + "...\n", want: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -173,8 +184,12 @@ func TestLoadRules(t *testing.T) {
 }
 
 func TestLoadRules_Errors(t *testing.T) {
-	const at = `nameReference[0] (kind "Secret"): fieldSpecs[0]: `
+	const (
+		at   = `nameReference[0] (kind "Secret"): fieldSpecs[0]: `
+		more = "it holds more than one YAML document"
+	)
 	path := func(p string) string { return entry("kind: Secret", "kind: Widget, path: '"+p+"'") }
+	list := entry("kind: Secret", "kind: Widget, path: a")
 	tests := []struct {
 		name   string
 		config string
@@ -219,6 +234,15 @@ func TestLoadRules_Errors(t *testing.T) {
 			config: "nameReference:\n- {kind: Secret, fieldSpecs: [{kind: W, path: a}, {kind: W}]}\n",
 			want:   `fieldSpecs[1]: no path`,
 		},
+		{name: "a second document", config: list + "---\n" + list, want: more},
+		{name: "a second document after empty ones", config: "---\n---\n" + list + "---\n---\n" + list, want: more},
+		{name: "a second document that is a scalar", config: list + "---\nx\n", want: more},
+		{name: "a third document", config: list + "---\n---\n---\nnameReference: []\n", want: more},
+		{name: "a later document that is not YAML", config: list + "---\n[\n", want: "yaml: line "},
+		{name: "not YAML after empty documents on both sides", config: "---\n---\n" + list + "---\n---\n[\n", want: "yaml: line "},
+		{name: "a key written twice", config: "nameReference: []\n" + list, want: `mapping key "nameReference" already defined`},
+		{name: "a key written twice later", config: list + "---\na: 1\na: 2\n", want: `mapping key "a" already defined`},
+		{name: "a bad list ahead of a second document", config: "nameReference: [{group: g}]\n---\n" + list, want: "nameReference[0]: no kind"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -243,6 +267,7 @@ func TestLoadRules_Errors(t *testing.T) {
 			`nameReference: [{kind: "a\nb\e", fieldSpecs: []}]`,
 			`nameReference: [{kind: S, fieldSpecs: [{kind: W, path: "a\e\n//"}]}]`,
 			"nameReference: *a\u009b\n",
+			"nameReference: []\n---\n!!int \"a\\e\\nb\"\n",
 		} {
 			_, err := dependency.LoadRules(strings.NewReader(config))
 

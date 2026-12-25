@@ -509,21 +509,26 @@ func writeDiffTable(sb *strings.Builder, changes []diffChange) {
 	if len(changes) == 0 {
 		return
 	}
-	limit := min(diffMaxSectionBytes, diffMaxBytes-diffNotesBytes-sb.Len())
-	var table strings.Builder
-	table.WriteString(diffTableHeader)
+	maxLen := min(sb.Len()+diffMaxSectionBytes, diffMaxBytes-diffNotesBytes)
+	writeTable(sb, diffTableHeader, changes, diffChange.tableRows, maxLen)
+}
+
+// writeTable writes header and the rows of at most diffMaxTableRows items,
+// stopping before one that would make sb longer than maxLen, and then says how
+// many items it left out.
+func writeTable[T any](sb *strings.Builder, header string, items []T, rows func(T) string, maxLen int) {
+	sb.WriteString(header)
 	shown := 0
-	for _, c := range changes[:min(len(changes), diffMaxTableRows)] {
-		rows := c.tableRows()
-		if table.Len()+len(rows) > limit {
+	for _, item := range items[:min(len(items), diffMaxTableRows)] {
+		text := rows(item)
+		if sb.Len()+len(text) > maxLen {
 			break
 		}
-		table.WriteString(rows)
+		sb.WriteString(text)
 		shown++
 	}
-	sb.WriteString(table.String())
 	// The blank line keeps GitHub from reading this as one more row.
-	if more := len(changes) - shown; more > 0 {
+	if more := len(items) - shown; more > 0 {
 		fmt.Fprintf(sb, "\nand %d more\n", more)
 	}
 }
