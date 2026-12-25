@@ -127,6 +127,9 @@ func TestRun_BackendPorts(t *testing.T) {
 		{"route that writes a serviceName", route("HTTPRoute", "{name: web, serviceName: web, port: 80}"),
 			"shop/HTTPRoute/in", "backendRef", "80"},
 		{"HTTPRoute", route("HTTPRoute", "{name: web, port: 80}"), "shop/HTTPRoute/in", "backendRef", "80"},
+		{"HTTPRoute declared under apps/v1 too",
+			route("HTTPRoute", "{name: web, port: 80}") + "\n---\n" + inShop("apps/v1", "HTTPRoute", "{}"),
+			"shop/HTTPRoute/in", "backendRef", "80"},
 		{"GRPCRoute", route("GRPCRoute", "{name: web, port: 80}"), "shop/GRPCRoute/in", "backendRef", "80"},
 		{"TLSRoute", route("TLSRoute", "{name: web, port: 80}"), "shop/TLSRoute/in", "backendRef", "80"},
 		{"TCPRoute", route("TCPRoute", "{name: web, port: 80}"), "shop/TCPRoute/in", "backendRef", "80"},
@@ -244,6 +247,11 @@ func TestRun_BackendPortsNotReported(t *testing.T) {
 				"metadata: {name: in}\nwebhooks: [{clientConfig: {url: https://a.example.com}}]", other}},
 		{"Ingress of a custom group", []string{inShop("acme.io/v1", "Ingress",
 			"{defaultBackend: {service: {name: web, port: {number: 80}}}}"), other}},
+
+		{"route port only in a second declaration under v1", []string{route("HTTPRoute", "{name: web}"),
+			inShop("v1", "HTTPRoute", "{rules: [{backendRefs: [{name: web, port: 80}]}]}"), other}},
+		{"Ingress defaultBackend port only in a second declaration under v1", []string{ingress("{service: {name: web}}"),
+			inShop("v1", "Ingress", "{defaultBackend: {service: {name: web, port: {number: 80}}}}"), other}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
