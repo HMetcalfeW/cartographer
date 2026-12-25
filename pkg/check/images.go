@@ -102,18 +102,10 @@ func unpinnedImages(objs []*unstructured.Unstructured) []string {
 
 // containerImages returns the images of obj's containers and init containers.
 func containerImages(obj *unstructured.Unstructured) []string {
-	// Build has already warned about a pod spec that cannot be reached.
-	spec, _ := dependency.PodSpec(obj)
-	fields, _ := spec.(map[string]any)
-
 	var images []string
-	for _, list := range []string{"containers", "initContainers"} {
-		containers, _ := fields[list].([]any)
-		for _, c := range containers {
-			container, _ := c.(map[string]any)
-			if image, ok := container["image"].(string); ok {
-				images = append(images, image)
-			}
+	for _, container := range containersOf(podSpec(obj), "containers", "initContainers") {
+		if image, ok := container["image"].(string); ok {
+			images = append(images, image)
 		}
 	}
 	return images

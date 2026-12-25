@@ -100,9 +100,7 @@ func lacksKey(to dependency.Ref, objs []*unstructured.Unstructured, key string) 
 // requiredKeys returns the keys that the pod spec of obj reads and is not
 // allowed to do without.
 func requiredKeys(obj *unstructured.Unstructured) []keyRead {
-	// Build has already warned about a pod spec that cannot be reached.
-	spec, _ := dependency.PodSpec(obj)
-	fields, _ := spec.(map[string]any)
+	fields := podSpec(obj)
 	volumes := mappings(fields["volumes"])
 
 	reads := slices.Concat(envKeys(fields), itemKeys(volumes), subPathKeys(fields, volumes))
@@ -111,14 +109,12 @@ func requiredKeys(obj *unstructured.Unstructured) []keyRead {
 
 func envKeys(spec map[string]any) []keyRead {
 	var reads []keyRead
-	for _, list := range []string{"containers", "initContainers", "ephemeralContainers"} {
-		for _, container := range mappings(spec[list]) {
-			for _, env := range mappings(container["env"]) {
-				from, _ := env["valueFrom"].(map[string]any)
-				reads = append(reads,
-					envKey(from["configMapKeyRef"], configMapKind),
-					envKey(from["secretKeyRef"], secretKind))
-			}
+	for _, container := range containersOf(spec, "containers", "initContainers", "ephemeralContainers") {
+		for _, env := range mappings(container["env"]) {
+			from, _ := env["valueFrom"].(map[string]any)
+			reads = append(reads,
+				envKey(from["configMapKeyRef"], configMapKind),
+				envKey(from["secretKeyRef"], secretKind))
 		}
 	}
 	return reads
@@ -188,22 +184,37 @@ func subPathKeys(spec map[string]any, volumes []map[string]any) []keyRead {
 	}
 
 	var reads []keyRead
-	for _, list := range []string{"containers", "initContainers"} {
-		for _, container := range mappings(spec[list]) {
-			for _, mount := range mappings(container["volumeMounts"]) {
-				name, _ := mount["name"].(string)
-				v, ok := whole[name]
-				expr, _ := mount["subPathExpr"].(string)
-				subPath, _ := mount["subPath"].(string)
-				// Clean makes "." of an absent one. No key starts with "..": such a
-				// path goes through the kubelet's own links.
-				if key := path.Clean(subPath); ok && expr == "" && key != "." && !strings.HasPrefix(key, "..") {
-					reads = append(reads, keyRead{kind: v.kind, name: v.name, key: key, reason: reasonVolume})
-				}
+	for _, container := range containersOf(spec, "containers", "initContainers") {
+		for _, mount := range mappings(container["volumeMounts"]) {
+			name, _ := mount["name"].(string)
+			v, ok := whole[name]
+			expr, _ := mount["subPathExpr"].(string)
+			subPath, _ := mount["subPath"].(string)
+			// Clean makes "." of an absent one. No key starts with "..": such a
+			// path goes through the kubelet's own links.
+			if key := path.Clean(subPath); ok && expr == "" && key != "." && !strings.HasPrefix(key, "..") {
+				reads = append(reads, keyRead{kind: v.kind, name: v.name, key: key, reason: reasonVolume})
 			}
 		}
 	}
 	return reads
+}
+
+// podSpec returns the pod spec of obj, and nil if it has none that is a
+// mapping. Build has already warned about one that cannot be reached.
+func podSpec(obj *unstructured.Unstructured) map[string]any {
+	spec, _ := dependency.PodSpec(obj)
+	fields, _ := spec.(map[string]any)
+	return fields
+}
+
+// containersOf returns the containers that spec holds in lists.
+func containersOf(spec map[string]any, lists ...string) []map[string]any {
+	var found []map[string]any
+	for _, list := range lists {
+		found = append(found, mappings(spec[list])...)
+	}
+	return found
 }
 
 // mappings returns the mappings in v, if it is a list.
