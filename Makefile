@@ -15,6 +15,9 @@ LDFLAGS=-ldflags="-s -w -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).C
 # Minimum total statement coverage, in percent, for `make test`
 COVERAGE_MIN=85
 
+# Oldest shellcheck that `make lint-ci` accepts. ci.yml installs the version that CI uses.
+SHELLCHECK_MIN=0.12.0
+
 # Integration test settings
 INTEGRATION_CLUSTER=cartographer-integration
 # Every kubectl call and the test script name this context, because the current
@@ -44,9 +47,11 @@ lint:
 
 # The workflows, the tracked shell scripts and the tool pins that two workflows share.
 # actionlint runs shellcheck on `run:` scripts, and skips them without a word when
-# shellcheck is missing, so ask for its version first. CI does not pin that version.
+# shellcheck is missing, so check the shellcheck version first. An older shellcheck lacks SC2337.
 lint-ci:
-	shellcheck --version
+	shellcheck --version | awk -v min=$(SHELLCHECK_MIN) '{ print } \
+		/^version:/ { split($$2, v, "."); split(min, m, "."); ok = v[1] * 1000000 + v[2] * 1000 + v[3] >= m[1] * 1000000 + m[2] * 1000 + m[3] } \
+		END { if (!ok) { printf "lint-ci: shellcheck %s or newer is needed.\n", min; exit 1 } }'
 	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 	shellcheck $$(git ls-files '*.sh')
 	./tests/ci/pins.sh

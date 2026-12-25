@@ -11,7 +11,9 @@ FAILED=0
 
 # values FILE ACTION KEY prints a line for each step of FILE that uses ACTION: the
 # value of the step's KEY, or "(none)". A value in a block scalar counts as none,
-# because its first line says nothing about the pin.
+# because its first line says nothing about the pin. A line that names ACTION in
+# any case, and is not read as a plain `uses: ACTION@`, prints as "(unread)":
+# GitHub can run such a step, so skipping the line would hide the step's pins.
 values() {
     awk -v action="$2" -v key="$3" '
         function end_step() {
@@ -25,13 +27,15 @@ values() {
         {
             indent = match($0, /[^ ]/) - 1
             if (dash >= 0 && indent <= dash) end_step()
-            if (dash < 0) {
-                if ($0 !~ /^ *- /) next
-                dash = indent
-            }
+            if (dash < 0 && $0 ~ /^ *- /) dash = indent
             line = $0
             sub(/^ *(- +)?/, "", line)
-            if (index(line, "uses: " action "@") == 1) uses = 1
+            read = dash >= 0 && index(line, "uses: " action "@") == 1
+            if (read) uses = 1
+            code = $0
+            sub(/[[:space:]]+#.*$/, "", code)
+            if (!read && index(tolower(code), tolower(action))) print "(unread) " FNR ": " line
+            if (dash < 0) next
             if (index(line, key ": ") == 1) {
                 value = substr(line, length(key) + 3)
                 # The comment after an action names its version, which is part of the pin.
@@ -48,6 +52,12 @@ check() {
     local file found value all="" report=""
     for file in "${FILES[@]}"; do
         found=$(values "$file" "$2" "$3")
+        if grep -q '^(unread) ' <<<"$found"; then
+            printf 'pins: %s: cannot read a line of %s that names %s\n' "$1" "$file" "$2" >&2
+            sed -n 's/^(unread) /  line /p' <<<"$found" >&2
+            FAILED=1
+            return
+        fi
         if [ -z "$found" ] || grep -qxF '(none)' <<<"$found"; then
             printf 'pins: %s: not found in %s\n' "$1" "$file" >&2
             FAILED=1
