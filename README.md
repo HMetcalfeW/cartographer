@@ -347,7 +347,7 @@ This needs the `bash-completion` package, and it does not work in the bash 3.2 t
 
 ### Input
 
-- **Files, folders or stdin.** `analyze` and `check` take one or more paths, one of which may be `-` for stdin. Without a path they read stdin. Several paths are read as one input, so an object in one may be referred to from another: `cartographer check base/ rendered.yaml`, or `k8s/*.yaml`. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder, or in one of several files, it is skipped with a warning (such as a Helm values file).
+- **Files, folders or stdin.** `analyze` and `check` take one or more paths, one of which may be `-` for stdin. Without a path they read stdin. Several paths are read as one input, so an object in one may be referred to from another: `cartographer check base/ rendered.yaml`, or `k8s/*.yaml`. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A `.yaml`, `.yml` or `.json` entry that is a special file rather than a regular file, such as a pipe or a link to a device, is skipped with a warning. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder, or in one of several files, it is skipped with a warning (such as a Helm values file).
 - **Helm and Kustomize** are not run by Cartographer. Pipe their output in: `helm template ./chart | cartographer analyze -` or `kustomize build overlays/prod | cartographer check -`. A Helm chart folder is an error. In a Kustomize folder, the files are read as they are written.
 - **A live cluster.** `cartographer analyze --cluster -n prod` reads with your kubeconfig. Without `-n`, it uses the namespace of the context. Cluster-scoped objects are listed only with `-A`, except the ClusterRoleBindings that grant to ServiceAccounts of the namespace. A kind that you may not list is skipped with a warning. For ClusterRoleBindings without `-A`, only `-v` shows it. With `--refs`, the kinds that the file names are read too (see [Custom resources](#custom-resources)).
 
@@ -366,7 +366,7 @@ A reference without a namespace means the object in the same namespace. If there
 | `png` | `.png` | Needs Graphviz and `--out` (`--out -` for stdout) |
 | `svg` | `.svg` | Needs Graphviz and `--out` (`--out -` for stdout) |
 
-`check` writes `text`, `json` or `github`. `diff` writes `text`, `json` or `markdown`. Text from a manifest that GitHub Actions could read as a command, such as `##[error]`, is written with an escape.
+`check` writes `text`, `json` or `github`. `diff` writes `text`, `json` or `markdown`. Without `-o`, the extension of `--out` picks the format of `check` and `diff`: `.json` is `json`, `.txt` is `text`, and for `diff` both `.md` and `.markdown` are `markdown`. Stdout and every other extension get `text`, and an explicit `-o` wins over any extension. Text from a manifest that GitHub Actions could read as a command, such as `##[error]`, is written with an escape.
 
 Pictures and JSON hold only objects that have a link. In a picture, a solid line is a reference, a dashed line is a selector, and a dotted line is an owner (a thick arrow in Mermaid). An object that is not in the input has a dashed border. Objects are boxed by namespace and by the `app.kubernetes.io/instance` label when there is more than one.
 

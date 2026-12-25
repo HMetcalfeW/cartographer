@@ -49,18 +49,18 @@ type fieldSpec struct {
 
 // LoadRules reads the nameReference list of a Kustomize configuration and
 // returns one Rule for each field spec, in file order. Other keys are ignored.
-// It reads the first YAML document that is not empty, and no other.
+// The input may hold only one YAML document that is not empty.
 func LoadRules(r io.Reader) ([]Rule, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
 	}
-	var file refsFile
-	data, err = fromFirstDocument(data)
-	if err == nil {
-		err = yaml.Unmarshal(data, &file)
-	}
+	data, later, err := onlyDocument(data)
 	if err != nil {
+		return nil, decodeError(err)
+	}
+	var file refsFile
+	if err := yaml.Unmarshal(data, &file); err != nil {
 		return nil, decodeError(err)
 	}
 	if file.NameReference == nil {
@@ -83,31 +83,59 @@ func LoadRules(r io.Reader) ([]Rule, error) {
 			rules = append(rules, loaded)
 		}
 	}
+	// Returned last, so that a fault in the list is reported first.
+	if later != nil {
+		return nil, later
+	}
 	return rules, nil
 }
 
-// fromFirstDocument returns what yaml.Unmarshal, which reads one document, is to
+// onlyDocument returns what yaml.Unmarshal, which reads one document, is to
 // read: data, unless empty documents come first, and then the one after them
-// written out again. A fault in the first document is left for Unmarshal to
-// report, and only one that it would not reach is returned.
-func fromFirstDocument(data []byte) ([]byte, error) {
+// written out again. err is a fault that Unmarshal would not reach and that
+// comes ahead of the list. later is the first of what Unmarshal would accept or
+// skip without a word: a fault such as a key written twice, or a second document.
+func onlyDocument(data []byte) (document []byte, later, err error) {
+	document = data
 	decoder := yamlv3.NewDecoder(bytes.NewReader(data))
-	for n := 1; ; n++ {
-		var doc yamlv3.Node
-		if err := decoder.Decode(&doc); err != nil {
-			if n == 1 || errors.Is(err, io.EOF) {
-				return data, nil
-			}
-			return nil, err
+	for n, found := 1, false; ; n++ {
+		var node yamlv3.Node
+		switch err := decoder.Decode(&node); {
+		case errors.Is(err, io.EOF):
+			return document, nil, nil
+		case err != nil && !found && n > 1:
+			return nil, nil, err
+		case err != nil:
+			return document, printableError(err), nil
 		}
-		if doc.Content[0].ShortTag() == "!!null" {
+
+		var value any
+		invalid := node.Decode(&value)
+		if invalid == nil && value == nil {
 			continue
 		}
-		if n == 1 {
-			return data, nil
+		if invalid == nil && found {
+			invalid = errors.New("it holds more than one YAML document")
 		}
-		return yamlv3.Marshal(&doc)
+		if !found && n > 1 {
+			if document, err = yamlv3.Marshal(&node); err != nil {
+				return nil, nil, err
+			}
+		}
+		if invalid != nil {
+			return document, printableError(invalid), nil
+		}
+		found = true
 	}
+}
+
+// printableError is err with a text that is safe to show. A TypeError keeps its
+// text, which is laid out in lines and holds the quoted keys already escaped.
+func printableError(err error) error {
+	if _, ok := errors.AsType[*yamlv3.TypeError](err); ok {
+		return err
+	}
+	return errors.New(PrintableText(err.Error()))
 }
 
 // decodeError words a YAML error. Its text may quote the file, and for a value
