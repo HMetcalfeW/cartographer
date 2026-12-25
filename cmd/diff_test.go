@@ -528,3 +528,19 @@ func TestDiffCommand_FormatFromExtension(t *testing.T) {
 		assert.NotContains(t, out, `(default "text")`)
 	})
 }
+
+func TestDiffCommand_OutIsInput(t *testing.T) {
+	t.Run("both sides read one file and nothing changed", func(t *testing.T) {
+		input := writeTestInput(t, diffOld)
+
+		assertRefused(t, input, map[string]string{input: diffOld}, "diff", input, input)
+	})
+
+	t.Run("a file in the NEW folder", func(t *testing.T) {
+		before := writeDir(t, map[string]string{"app.yaml": diffOld})
+		after := writeDir(t, map[string]string{"app.yaml": diffNew})
+		out := filepath.Join(after, "app.yaml")
+
+		assertRefused(t, out, map[string]string{out: diffNew}, "diff", before, after)
+	})
+}

@@ -1223,3 +1223,35 @@ func TestCheckCommand_FormatFromExtension(t *testing.T) {
 		assert.NotContains(t, stdout, `(default "text")`)
 	})
 }
+
+// A check without findings writes nothing, which would leave the manifest empty.
+func TestCheckCommand_OutIsInput(t *testing.T) {
+	t.Run("a manifest without findings", func(t *testing.T) {
+		input := writeTestInput(t, lonelyYAML)
+
+		assertRefused(t, input, map[string]string{input: lonelyYAML}, "check", input)
+	})
+
+	t.Run("a baseline is refreshed in place", func(t *testing.T) {
+		input := writeTestInput(t, brokenShop)
+		baseline := writeBaseline(t, brokenShop)
+
+		code, _, stderr := run(t, "", "check", input, "--baseline", baseline, "--out", baseline)
+
+		assert.Equal(t, exitOK, code, stderr)
+		data, err := os.ReadFile(baseline)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"schemaVersion"`)
+	})
+}
+
+// The help must not promise for every rule what only three of them do.
+func TestCheckCommand_PlaceholderHelp(t *testing.T) {
+	code, stdout, stderr := run(t, "", "check", "--help")
+
+	require.Equal(t, exitOK, code, stderr)
+	text := strings.Join(strings.Fields(stdout), " ")
+	assert.Contains(t, text, `A name with a "${...}" that is filled in later is not checked for a probe or hook, `+
+		`a monitor or a sectionName.`)
+	assert.NotContains(t, text, `filled in later is not checked.`)
+}

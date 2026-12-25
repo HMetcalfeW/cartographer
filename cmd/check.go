@@ -58,7 +58,7 @@ A port is also reported when a probe or lifecycle hook names one that its own
 container does not have, and when a ServiceMonitor or PodMonitor names one that
 nothing it selects has. A route's sectionName is reported when its Gateway is in
 the input and has no listener of that name. A name with a "${...}" that is
-filled in later is not checked.
+filled in later is not checked for a probe or hook, a monitor or a sectionName.
 
 Some references are skipped, such as optional ones and those that point
 outside the input. To skip a target of one object, annotate that object:
@@ -141,6 +141,9 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 	if err != nil {
 		return err
 	}
+	if err := opts.output.checkNotRead(cmd.InOrStdin(), in); err != nil {
+		return err
+	}
 
 	g := in.fullGraph()
 	report := check.Run(g, check.Options{
@@ -175,9 +178,6 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 
 // validate rejects wrong flags and returns the patterns of --assume-exists.
 func (o *checkOptions) validate(cmd *cobra.Command, paths []string) ([]dependency.Pattern, error) {
-	if err := rejectEmptyOut(cmd); err != nil {
-		return nil, err
-	}
 	if err := o.input.validate(paths...); err != nil {
 		return nil, err
 	}

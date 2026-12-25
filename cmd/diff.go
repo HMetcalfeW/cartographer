@@ -116,6 +116,9 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	if err != nil {
 		return err
 	}
+	if err := opts.output.checkNotRead(cmd.InOrStdin(), inputs...); err != nil {
+		return err
+	}
 
 	// Both sides get the scope that either declares, or a CRD that one adds would
 	// change the ID of every object of its kind.
@@ -146,9 +149,6 @@ func checkInput(in *input, complete bool) check.Report {
 }
 
 func (o *diffOptions) validate(cmd *cobra.Command) error {
-	if err := rejectEmptyOut(cmd); err != nil {
-		return err
-	}
 	if err := o.input.validate(""); err != nil {
 		return err
 	}
