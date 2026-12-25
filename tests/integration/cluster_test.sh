@@ -24,7 +24,7 @@ bold()  { printf '\033[1m%s\033[0m\n' "$*"; }
 
 assert_contains() {
     local label="$1" haystack="$2" needle="$3"
-    if printf '%s' "$haystack" | grep -qF -- "$needle"; then
+    if grep -qF -- "$needle" <<<"$haystack"; then
         green "  PASS: $label"
         PASS=$((PASS + 1))
     else
@@ -35,7 +35,7 @@ assert_contains() {
 
 assert_not_contains() {
     local label="$1" haystack="$2" needle="$3"
-    if printf '%s' "$haystack" | grep -qF -- "$needle"; then
+    if grep -qF -- "$needle" <<<"$haystack"; then
         red "  FAIL: $label — did NOT expect to find '$needle'"
         FAIL=$((FAIL + 1))
     else
@@ -81,7 +81,7 @@ fi
 
 bold "1. Test: --cluster --namespace $NAMESPACE -o json"
 
-JSON_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json 2>/dev/null)
+JSON_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json)
 
 assert_contains "JSON is valid"             "$JSON_OUT" '"nodes"'
 assert_contains "JSON schema version"       "$JSON_OUT" '"schemaVersion": 1'
@@ -109,7 +109,7 @@ echo ""
 
 bold "2. Test: --cluster --namespace $NAMESPACE -o dot"
 
-DOT_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o dot 2>/dev/null)
+DOT_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o dot)
 
 assert_opening  "DOT opening"      "$DOT_OUT" "digraph"
 assert_contains "DOT Deployment"   "$DOT_OUT" "Deployment/web"
@@ -120,7 +120,7 @@ echo ""
 
 bold "3. Test: --cluster --namespace $NAMESPACE -o mermaid"
 
-MERMAID_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o mermaid 2>/dev/null)
+MERMAID_OUT=$("$BINARY" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o mermaid)
 
 assert_opening  "Mermaid opening"    "$MERMAID_OUT" "flowchart"
 assert_contains "Mermaid ConfigMap"  "$MERMAID_OUT" "app-config"
@@ -135,7 +135,7 @@ bold "4. Test: --cluster -A -o json"
 # (every system ClusterRole/Binding), which exceeds shell variable limits
 # on some CI runners.
 ALL_NS_FILE=$(mktemp /tmp/cartographer-allns-XXXXXX.json)
-"$BINARY" analyze --cluster --context "$CONTEXT" -A -o json > "$ALL_NS_FILE" 2>/dev/null
+"$BINARY" analyze --cluster --context "$CONTEXT" -A -o json > "$ALL_NS_FILE"
 
 assert_file_contains "All-ns has nodes"      "$ALL_NS_FILE" '"nodes"'
 assert_file_contains "All-ns has the version" "$ALL_NS_FILE" '"schemaVersion": 1'
@@ -157,7 +157,7 @@ exclude:
     - Service
 EOF
 
-FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json 2>/dev/null)
+FILTERED_OUT=$("$BINARY" --config "$FILTER_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json)
 rm -f "$FILTER_CONFIG"
 
 assert_not_contains "Service excluded by kind" "$FILTERED_OUT" "$NAMESPACE/Service/web-svc"
@@ -176,7 +176,7 @@ exclude:
     - web-svc
 EOF
 
-NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json 2>/dev/null)
+NAME_OUT=$("$BINARY" --config "$NAME_CONFIG" analyze --cluster --context "$CONTEXT" --namespace "$NAMESPACE" -o json)
 rm -f "$NAME_CONFIG"
 
 assert_not_contains "web-svc excluded by name" "$NAME_OUT" "$NAMESPACE/Service/web-svc"
@@ -191,7 +191,7 @@ bold "7. Test: --cluster --refs reads custom kinds"
 assert_not_contains "no custom kinds in JSON without --refs"    "$JSON_OUT" 'Widget'
 assert_not_contains "no custom kinds in DOT without --refs"     "$DOT_OUT" 'Widget'
 assert_not_contains "no custom kinds in Mermaid without --refs" "$MERMAID_OUT" 'Widget'
-PLAIN_ALL_NS=$("$BINARY" analyze --cluster --context "$CONTEXT" -A -o json 2>/dev/null | { grep -F 'Widget' || true; })
+PLAIN_ALL_NS=$("$BINARY" analyze --cluster --context "$CONTEXT" -A -o json | { grep -F 'Widget' || true; })
 assert_not_contains "no custom kinds with -A without --refs"    "$PLAIN_ALL_NS" 'Widget'
 
 ERR_FILE=$(mktemp /tmp/cartographer-stderr-XXXXXX)
