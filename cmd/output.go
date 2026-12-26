@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -47,10 +48,10 @@ func (o *outputOptions) implied() string {
 	return o.extensions[strings.ToLower(filepath.Ext(o.out))]
 }
 
-// checkNotRead rejects an --out that is a file that objects of inputs were read
-// from, as writing there would lose the manifest. Objects without a file name
-// came from stdin. Only a regular file counts, so that /dev/stdin and
-// /dev/stdout go on working, and a file that was only skipped may be written.
+// checkNotRead rejects an --out that is a file that the run read for inputs, as
+// writing there would lose it. Only a regular file counts, so that /dev/stdin and
+// /dev/stdout go on working, and a file that was only skipped in a folder may be
+// written.
 func (o *outputOptions) checkNotRead(stdin io.Reader, inputs ...*input) error {
 	if o.out == "" || o.out == stdinPath {
 		return nil
@@ -62,23 +63,38 @@ func (o *outputOptions) checkNotRead(stdin io.Reader, inputs ...*input) error {
 	// Many objects share a file.
 	seen := make(map[string]bool)
 	for _, in := range inputs {
-		for _, source := range in.sources {
-			if seen[source.File] {
+		for _, file := range in.readFiles() {
+			if seen[file] {
 				continue
 			}
-			seen[source.File] = true
-			var info fs.FileInfo
-			if source.File != "" {
-				info, err = openedInfo(source.File)
-			} else if file, ok := stdin.(interface{ Stat() (fs.FileInfo, error) }); ok {
-				info, err = file.Stat()
-			}
+			seen[file] = true
+			info, err := readInfo(stdin, file)
 			if err == nil && os.SameFile(target, info) {
-				return usagef("--out %q is a file that objects were read from", o.out)
+				return usagef("--out %q is a file that this run reads", o.out)
 			}
 		}
 	}
 	return nil
+}
+
+// readFiles names the files that were read for in, "" standing for stdin.
+func (in *input) readFiles() []string {
+	files := slices.Clone(in.files)
+	for _, source := range in.sources {
+		files = append(files, source.File)
+	}
+	return files
+}
+
+// readInfo identifies a file of readFiles.
+func readInfo(stdin io.Reader, file string) (fs.FileInfo, error) {
+	if file != "" {
+		return openedInfo(file)
+	}
+	if opened, ok := stdin.(interface{ Stat() (fs.FileInfo, error) }); ok {
+		return opened.Stat()
+	}
+	return nil, errors.ErrUnsupported
 }
 
 // openedInfo is os.Stat of path, taken from the opened file when that is a

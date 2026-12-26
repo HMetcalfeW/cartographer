@@ -235,7 +235,7 @@ func TestCheckNotRead(t *testing.T) {
 			}
 			var usage usageError
 			require.ErrorAs(t, err, &usage)
-			assert.EqualError(t, err, fmt.Sprintf("--out %q is a file that objects were read from", tt.out))
+			assert.EqualError(t, err, fmt.Sprintf("--out %q is a file that this run reads", tt.out))
 		})
 	}
 }
@@ -249,9 +249,9 @@ func openFile(t *testing.T, path string) *os.File {
 	return file
 }
 
-// refusedOut is the message for an --out that would replace a manifest.
+// refusedOut is the message for an --out that would replace what the run reads.
 func refusedOut(path string) string {
-	return fmt.Sprintf("Error: --out %q is a file that objects were read from\n", path)
+	return fmt.Sprintf("Error: --out %q is a file that this run reads\n", path)
 }
 
 // assertRefused asserts that args exit 2 because of out, and that no file in
@@ -641,5 +641,159 @@ func TestMain_OutAndDotDotAfterALink(t *testing.T) {
 			require.NotEqual(t, exitError, code, stderr)
 			assertContent(t, "real/manifests/app.yaml", multiResourceYAML)
 		})
+	}
+}
+
+// The config and the files of --refs hold settings, which a report written over
+// them would lose.
+func TestMain_OutIsASettingsFile(t *testing.T) {
+	const (
+		refs     = "nameReference:\n- kind: Secret\n  fieldSpecs: [{kind: Widget, path: spec/secretName}]\n"
+		settings = "exclude: {kinds: [Event]}\n"
+	)
+	commands := []struct {
+		name string
+		args func(app, other string) []string
+	}{
+		{name: "analyze", args: func(app, _ string) []string { return []string{"analyze", app, "-o", "tree"} }},
+		{name: "check", args: func(app, _ string) []string { return []string{"check", app} }},
+		{name: "diff", args: func(app, other string) []string { return []string{"diff", app, other} }},
+	}
+	// Each writes a file that the run reads, and returns it with the flags that
+	// make the run read it.
+	files := []struct {
+		name    string
+		content string
+		place   func(t *testing.T, s sandbox, content string) (file string, flags []string)
+	}{
+		{name: "--refs", content: refs, place: func(t *testing.T, s sandbox, content string) (string, []string) {
+			t.Helper()
+			file := filepath.Join(s.work, "refs.yaml")
+			writeFile(t, file, content)
+			return file, []string{"--refs", file}
+		}},
+		{name: "the first of two --refs", content: refs, place: func(t *testing.T, s sandbox, content string) (string, []string) {
+			t.Helper()
+			file := filepath.Join(s.work, "refs.yaml")
+			writeFile(t, file, content)
+			return file, []string{"--refs", file, "--refs", writeRefs(t, content)}
+		}},
+		{name: "--config", content: settings, place: func(t *testing.T, s sandbox, content string) (string, []string) {
+			t.Helper()
+			file := filepath.Join(s.work, "settings.yaml")
+			writeFile(t, file, content)
+			return file, []string{"--config", file}
+		}},
+		{name: "the config in the working directory", content: settings, place: func(t *testing.T, s sandbox, content string) (string, []string) {
+			t.Helper()
+			file := filepath.Join(s.work, configName)
+			writeFile(t, file, content)
+			return file, nil
+		}},
+		{name: "a linked config in the working directory", content: settings, place: func(t *testing.T, s sandbox, content string) (string, []string) {
+			t.Helper()
+			file := filepath.Join(s.work, "settings.yaml")
+			writeFile(t, file, content)
+			require.NoError(t, os.Symlink(file, filepath.Join(s.work, configName)))
+			return file, nil
+		}},
+		{name: "the config in $HOME", content: settings, place: func(t *testing.T, s sandbox, content string) (string, []string) {
+			t.Helper()
+			file := filepath.Join(s.home, configName)
+			writeFile(t, file, content)
+			return file, nil
+		}},
+		// Read for its cluster settings, which the local file may not set.
+		{name: "the config in $HOME beside a local one", content: settings, place: func(t *testing.T, s sandbox, content string) (string, []string) {
+			t.Helper()
+			writeFile(t, filepath.Join(s.work, configName), content)
+			file := filepath.Join(s.home, configName)
+			writeFile(t, file, content)
+			return file, nil
+		}},
+	}
+	spellings := []struct {
+		name string
+		out  func(t *testing.T, file string) string
+	}{
+		{name: "itself", out: func(_ *testing.T, file string) string { return file }},
+		{name: "through a symlink", out: func(t *testing.T, file string) string {
+			t.Helper()
+			link := filepath.Join(t.TempDir(), "link")
+			require.NoError(t, os.Symlink(file, link))
+			return link
+		}},
+		{name: "through a hard link", out: func(t *testing.T, file string) string {
+			t.Helper()
+			link := filepath.Join(filepath.Dir(file), "hard-link")
+			require.NoError(t, os.Link(file, link))
+			return link
+		}},
+	}
+
+	for _, command := range commands {
+		for _, f := range files {
+			for _, spelling := range spellings {
+				t.Run(command.name+" "+f.name+" "+spelling.name, func(t *testing.T) {
+					app, other := writeTestInput(t, multiResourceYAML), writeTestInput(t, lonelyYAML)
+					s := isolate(t)
+					file, flags := f.place(t, s, f.content)
+					out := spelling.out(t, file)
+
+					code, stdout, stderr := call("", append(append(command.args(app, other), flags...), "--out", out)...)
+
+					assert.Equal(t, exitError, code)
+					assert.Empty(t, stdout)
+					assert.Contains(t, stderr, refusedOut(out))
+					assertContent(t, file, f.content)
+				})
+			}
+		}
+
+		// --config replaces both of the other files, so neither is read.
+		for name, dir := range map[string]func(s sandbox) string{
+			"local": func(s sandbox) string { return s.work },
+			"home":  func(s sandbox) string { return s.home },
+		} {
+			t.Run(command.name+" the "+name+" config that --config replaces", func(t *testing.T) {
+				app, other := writeTestInput(t, multiResourceYAML), writeTestInput(t, lonelyYAML)
+				s := isolate(t)
+				file := filepath.Join(dir(s), configName)
+				writeFile(t, file, settings)
+				given := filepath.Join(s.work, "given.yaml")
+				writeFile(t, given, settings)
+
+				code, _, stderr := call("", append(command.args(app, other), "--config", given, "--out", file)...)
+
+				require.NotEqual(t, exitError, code, stderr)
+				data, err := os.ReadFile(file)
+				require.NoError(t, err)
+				assert.NotEqual(t, settings, string(data))
+			})
+		}
+	}
+}
+
+// A PATH that is named is an input, also when no object is read from it.
+func TestMain_OutIsANamedPathWithoutObjects(t *testing.T) {
+	tests := []struct {
+		name    string
+		file    string
+		content string
+	}{
+		{name: "a values file", file: "values.yaml", content: "replicaCount: 2\n"},
+		{name: "a kustomization file", file: "kustomization.yaml", content: "resources: [app.yaml]\n"},
+		{name: "an empty list", file: "list.yaml", content: "apiVersion: v1\nkind: List\nitems: []\n"},
+		{name: "a file of comments", file: "notes.yaml", content: "# kept\n"},
+	}
+	for _, command := range []string{"analyze", "check"} {
+		for _, tt := range tests {
+			t.Run(command+" "+tt.name, func(t *testing.T) {
+				app := writeTestInput(t, multiResourceYAML)
+				other := filepath.Join(writeDir(t, map[string]string{tt.file: tt.content}), tt.file)
+
+				assertRefused(t, other, map[string]string{other: tt.content}, command, app, other, "-o", "json")
+			})
+		}
 	}
 }

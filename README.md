@@ -345,6 +345,8 @@ This needs the `bash-completion` package, and it does not work in the bash 3.2 t
 | `-h`, `--help` | every command | Print help |
 | `--no-descriptions` | completion | Leave descriptions out of the completion script |
 
+`--out` never writes over what the run reads: a config file, a `--refs` file, stdin that is redirected from a file, or a file named as a PATH, even one without an object. The `--baseline` report is not covered, so it can be refreshed in place.
+
 ### Input
 
 - **Files, folders or stdin.** `analyze` and `check` take one or more paths, one of which may be `-` for stdin. Without a path they read stdin. Several paths are read as one input, so an object in one may be referred to from another: `cartographer check base/ rendered.yaml`, or `k8s/*.yaml`. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A `.yaml`, `.yml` or `.json` entry that is a special file rather than a regular file, such as a pipe or a link to a device, is skipped with a warning. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder, or in one of several files, it is skipped with a warning (such as a Helm values file).

@@ -114,7 +114,11 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	if err != nil {
 		return nil, err
 	}
-	in := &input{defaultNamespace: cmp.Or(o.namespace, defaultNamespace), exclude: exclude}
+	in := &input{
+		defaultNamespace: cmp.Or(o.namespace, defaultNamespace),
+		exclude:          exclude,
+		files:            slices.Concat(cfg.files, o.refs),
+	}
 
 	switch {
 	case o.cluster:
@@ -122,8 +126,10 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	case path == "" && isTerminal(stdin):
 		err = usagef(noInput)
 	case path == "" || path == stdinPath:
+		in.files = append(in.files, "")
 		err = in.readStdin(stdin)
 	default:
+		in.files = append(in.files, path)
 		err = in.readPath(path, o.asFound)
 	}
 	return in, err
@@ -180,6 +186,7 @@ func merge(inputs []*input) (*input, error) {
 	for _, next := range inputs[1:] {
 		in.objs = append(in.objs, next.objs...)
 		maps.Copy(in.sources, next.sources)
+		in.files = append(in.files, next.files...)
 		in.notices = append(in.notices, next.notices...)
 	}
 	if len(in.objs) == 0 {
@@ -314,6 +321,10 @@ type input struct {
 	objs []*unstructured.Unstructured // not filtered
 	// sources says where each of objs is declared. A cluster read has none.
 	sources parser.Sources
+	// files are what the run read for this input besides the files of sources:
+	// the config, the --refs files and the PATH, "" for stdin. Some of them may
+	// have held no object.
+	files []string
 	// title is the file or directory base name, "stdin", or the context name,
 	// and counts the other paths when there are several.
 	title   string
