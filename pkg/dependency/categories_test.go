@@ -40,6 +40,8 @@ func TestCategoryOf(t *testing.T) {
 		{"UDPRoute is networking", "UDPRoute", "networking"},
 		{"PersistentVolume is config", "PersistentVolume", "config"},
 		{"StorageClass is config", "StorageClass", "config"},
+		{"VolumeAttributesClass is config", "VolumeAttributesClass", "config"},
+		{"ResourceClaim is other", "ResourceClaim", "other"},
 		{"VPA is autoscaling", "VerticalPodAutoscaler", "autoscaling"},
 		{"PriorityClass is autoscaling", "PriorityClass", "autoscaling"},
 		{"Unknown kind is other", "CustomResource", "other"},

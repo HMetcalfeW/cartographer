@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -34,6 +35,8 @@ type rule struct {
 	// unrecorded is set where the mapping that holds the name is kept from
 	// References: the port of an old Ingress backend is not read.
 	unrecorded bool
+	// yieldsTo is a field next to the name which is read in its place when set.
+	yieldsTo string
 }
 
 const (
@@ -58,6 +61,10 @@ var (
 	gatewayKind          = schema.GroupKind{Group: gatewayGroup, Kind: "Gateway"}
 	gatewayClassKind     = schema.GroupKind{Group: gatewayGroup, Kind: "GatewayClass"}
 	listenerSetKind      = schema.GroupKind{Group: gatewayGroup, Kind: "ListenerSet"}
+
+	resourceClaimKind         = schema.GroupKind{Group: "resource.k8s.io", Kind: "ResourceClaim"}
+	resourceClaimTemplateKind = schema.GroupKind{Group: "resource.k8s.io", Kind: "ResourceClaimTemplate"}
+	attributesClassKind       = schema.GroupKind{Group: "storage.k8s.io", Kind: "VolumeAttributesClass"}
 
 	// homeGroups holds the group of each kind that routes and listeners usually
 	// name. One written without a group means exactly this one in every row,
@@ -91,19 +98,26 @@ var (
 		"CronJob":     {"spec", "jobTemplate", "spec", "template", "spec"},
 	}
 
-	podSpecRules = append([]rule{
+	podSpecRules = slices.Concat([]rule{
 		{path: []string{"volumes", "secret", "secretName"}, target: secretKind, reason: "volume", canBeOptional: true},
 		{path: []string{"volumes", "configMap", "name"}, target: configMapKind, reason: "volume", canBeOptional: true},
 		{path: []string{"volumes", "persistentVolumeClaim", "claimName"}, target: pvcKind, reason: "volume"},
 		{path: []string{"volumes", "projected", "sources", "secret", "name"}, target: secretKind, reason: "volume", canBeOptional: true},
 		{path: []string{"volumes", "projected", "sources", "configMap", "name"}, target: configMapKind, reason: "volume", canBeOptional: true},
 		{path: []string{"volumes", "csi", "nodePublishSecretRef", "name"}, target: secretKind, reason: "volume"},
+		{path: []string{"volumes", "azureFile", "secretName"}, target: secretKind, reason: "volume"},
 		{path: []string{"volumes", "ephemeral", "volumeClaimTemplate", "spec", "storageClassName"}, target: storageClassKind, reason: "storageClass"},
+		{path: []string{"volumes", "ephemeral", "volumeClaimTemplate", "spec", "volumeAttributesClassName"}, target: attributesClassKind, reason: "volumeAttributesClass"},
+		{path: []string{"resourceClaims", "resourceClaimName"}, target: resourceClaimKind, reason: "resourceClaim"},
+		{path: []string{"resourceClaims", "resourceClaimTemplateName"}, target: resourceClaimTemplateKind, reason: "resourceClaimTemplate"},
 		{path: []string{"serviceAccountName"}, target: serviceAccountKind, reason: "serviceAccount"},
+		// The old name of serviceAccountName.
+		{path: []string{"serviceAccount"}, target: serviceAccountKind, reason: "serviceAccount", yieldsTo: "serviceAccountName"},
 		{path: []string{"imagePullSecrets", "name"}, target: secretKind, reason: "imagePullSecret"},
 		{path: []string{"priorityClassName"}, target: priorityClassKind, reason: "priorityClass"},
 		{path: []string{"runtimeClassName"}, target: runtimeClassKind, reason: "runtimeClass"},
-	}, containerRules("containers", "initContainers", "ephemeralContainers")...)
+	}, volumeSecretRefRules("iscsi", "cephfs", "rbd", "flexVolume", "cinder", "scaleIO", "storageos"),
+		containerRules("containers", "initContainers", "ephemeralContainers"))
 
 	ingressRules = []rule{
 		{path: []string{"spec", "rules", "http", "paths", "backend", "service", "name"}, target: serviceKind, reason: "ingressBackend"},
@@ -122,16 +136,23 @@ var (
 		{path: []string{"spec", "rules", "backendRefs", "name"}, target: serviceKind, reason: "backendRef", withNamespace: true, anyKind: true},
 	}
 
+	// httpRouteRules are for the routes that have filters, on a rule or on one
+	// of its backendRefs.
+	httpRouteRules = slices.Concat(routeRules,
+		mirrorRules("spec", "rules"), mirrorRules("spec", "rules", "backendRefs"))
+
 	// kindRules is keyed by group and kind, so that a custom kind which reuses
 	// one of these names gets no edges. The paths start at the object.
 	kindRules = map[schema.GroupKind][]rule{
 		statefulSetKind: {
 			{path: []string{"spec", "serviceName"}, target: serviceKind, reason: "serviceName"},
 			{path: []string{"spec", "volumeClaimTemplates", "spec", "storageClassName"}, target: storageClassKind, reason: "storageClass"},
+			{path: []string{"spec", "volumeClaimTemplates", "spec", "volumeAttributesClassName"}, target: attributesClassKind, reason: "volumeAttributesClass"},
 		},
 		pvcKind: {
 			{path: []string{"spec", "volumeName"}, target: pvKind, reason: "volumeName"},
 			{path: []string{"spec", "storageClassName"}, target: storageClassKind, reason: "storageClass"},
+			{path: []string{"spec", "volumeAttributesClassName"}, target: attributesClassKind, reason: "volumeAttributesClass"},
 			{path: []string{"spec", "dataSource", "name"}, target: pvcKind, reason: "dataSource", typed: true},
 			{path: []string{"spec", "dataSourceRef", "name"}, target: pvcKind, reason: "dataSource", withNamespace: true, typed: true},
 		},
@@ -167,8 +188,8 @@ var (
 			{path: []string{"spec", "parentRef", "name"}, target: gatewayKind, reason: "parentRef", withNamespace: true, anyKind: true},
 			certificateRule,
 		},
-		{Group: gatewayGroup, Kind: "HTTPRoute"}: routeRules,
-		{Group: gatewayGroup, Kind: "GRPCRoute"}: routeRules,
+		{Group: gatewayGroup, Kind: "HTTPRoute"}: httpRouteRules,
+		{Group: gatewayGroup, Kind: "GRPCRoute"}: httpRouteRules,
 		{Group: gatewayGroup, Kind: "TLSRoute"}:  routeRules,
 		{Group: gatewayGroup, Kind: "TCPRoute"}:  routeRules,
 		{Group: gatewayGroup, Kind: "UDPRoute"}:  routeRules,
@@ -209,6 +230,22 @@ func containerRules(lists ...string) []rule {
 		)
 	}
 	return rules
+}
+
+// volumeSecretRefRules covers the volume sources of a pod whose "secretRef"
+// names a Secret of the pod's namespace.
+func volumeSecretRefRules(sources ...string) []rule {
+	rules := make([]rule, 0, len(sources))
+	for _, source := range sources {
+		rules = append(rules, rule{path: []string{"volumes", source, "secretRef", "name"}, target: secretKind, reason: "volume"})
+	}
+	return rules
+}
+
+// mirrorRules covers the request mirror filters of what is at path.
+func mirrorRules(path ...string) []rule {
+	backend := slices.Concat(path, []string{"filters", "requestMirror", "backendRef", "name"})
+	return []rule{{path: backend, target: serviceKind, reason: "backendRef", withNamespace: true, anyKind: true}}
 }
 
 // csiSecretRules covers the Secret references of a PersistentVolume's CSI source.
@@ -283,6 +320,9 @@ func (b *builder) linkReference(src source, r rule, holder map[string]any, ref r
 	to := b.resolve(ref)
 	optional, _ := holder["optional"].(bool)
 	optional = optional && r.canBeOptional
+	if r.target == storageClassKind && !r.fromFile {
+		optional = b.needsNoClass(src, holder, ref.name)
+	}
 	// A file that repeats a built-in rule would list a missing object twice. It
 	// adds only that a target is needed where the built-in rules say optional.
 	required, linked := b.builtIn[idPair{src.ref.ID(), to.ID()}]
@@ -296,10 +336,31 @@ func (b *builder) linkReference(src source, r rule, holder map[string]any, ref r
 	}
 }
 
+// needsNoClass reports whether the storage class in holder works without a
+// StorageClass object, which Kubernetes needs only to provision a volume: on a
+// volume, on a claim of a named volume, or on one that a declared volume has
+// the class of.
+func (b *builder) needsNoClass(src source, holder map[string]any, class string) bool {
+	if src.ref.GroupKind == pvKind {
+		return true
+	}
+	if volume, _ := holder["volumeName"].(string); volume != "" {
+		return true
+	}
+	return slices.ContainsFunc(b.declarations, func(d declaration) bool {
+		return d.ref.GroupKind == pvKind && text(d.obj.Object, "spec", "storageClassName") == class
+	})
+}
+
 // reference returns what the name in holder means under r, and false if it
 // means nothing.
 func (r rule) reference(src source, holder map[string]any, name string) (reference, bool) {
 	ref := reference{gk: r.target, namespace: src.namespace, name: name, referrer: src.ref}
+	if r.yieldsTo != "" {
+		if other, _ := holder[r.yieldsTo].(string); other != "" {
+			return ref, false
+		}
+	}
 	if r.typed && !refersTo(holder, r.target) {
 		return ref, false
 	}
