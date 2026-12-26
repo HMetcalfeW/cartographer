@@ -603,3 +603,43 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 		})
 	}
 }
+
+// "link/.." is the parent of what link points at, so the file that is read
+// there is not the one that the path names once the two are dropped.
+func TestMain_OutAndDotDotAfterALink(t *testing.T) {
+	setup := func(t *testing.T) {
+		t.Helper()
+		root := t.TempDir()
+		for _, dir := range []string{"real/sub", "real/manifests", "manifests"} {
+			require.NoError(t, os.MkdirAll(filepath.Join(root, dir), 0o700))
+		}
+		writeFile(t, filepath.Join(root, "real/manifests/app.yaml"), multiResourceYAML)
+		writeFile(t, filepath.Join(root, "manifests/app.yaml"), lonelyYAML)
+		require.NoError(t, os.Symlink("real/sub", filepath.Join(root, "link")))
+		t.Chdir(root)
+	}
+
+	for _, args := range [][]string{
+		{"analyze", "link/../manifests", "-o", "tree"},
+		{"check", "link/../manifests"},
+		{"diff", "link/../manifests", "manifests"},
+	} {
+		t.Run(args[0]+" the file that was read", func(t *testing.T) {
+			setup(t)
+
+			assertRefused(t, "real/manifests/app.yaml",
+				map[string]string{"real/manifests/app.yaml": multiResourceYAML}, args...)
+		})
+	}
+
+	for _, args := range [][]string{{"analyze", "link/../manifests"}, {"check", "link/../manifests"}} {
+		t.Run(args[0]+" the file that was not", func(t *testing.T) {
+			setup(t)
+
+			code, _, stderr := run(t, "", append(slices.Clone(args), "-o", "json", "--out", "manifests/app.yaml")...)
+
+			require.NotEqual(t, exitError, code, stderr)
+			assertContent(t, "real/manifests/app.yaml", multiResourceYAML)
+		})
+	}
+}

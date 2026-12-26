@@ -41,7 +41,8 @@ type dirParser struct {
 // returned as Skipped instead of failing. Entries whose names start with a dot
 // are not read, kustomization files are Skipped, and symlinked directories are
 // not entered. A manifest name that is not a regular file, after a symlink, is
-// Skipped too. The Sources name each file as dir joined with its path below dir.
+// Skipped too. The Sources name each file as dir joined with its path below dir,
+// cleaned as filepath.Join does unless that would name another directory.
 // A Helm chart and a directory without any object are errors. The latter is
 // returned with the Skipped entries, so that the caller can say why; with any
 // other error they are nil.
@@ -51,6 +52,7 @@ func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, err
 		return nil, nil, nil, err
 	}
 
+	named := namerBelow(dir)
 	p := dirParser{sources: Sources{}}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -73,7 +75,7 @@ func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, err
 		if err != nil {
 			return err
 		}
-		return p.visit(path, filepath.Join(dir, rel), d)
+		return p.visit(path, named(rel), d)
 	})
 	if err != nil {
 		return nil, nil, nil, printable.PathError(err)
@@ -106,6 +108,21 @@ func dirRoot(dir string) (string, error) {
 		return "", fmt.Errorf("%s is a Helm chart; render it first: "+helmRender, printable.Text(dir), printable.Text(dir))
 	}
 	return filepath.EvalSymlinks(dir)
+}
+
+// namerBelow returns how the file at rel below dir is named. filepath.Join drops
+// "link/.." as text, which names another directory than the one that the system
+// reads, so such a dir stays as it is written.
+func namerBelow(dir string) func(rel string) string {
+	clean := filepath.Clean(dir)
+	given, givenErr := os.Stat(dir)
+	cleaned, cleanedErr := os.Stat(clean)
+	if givenErr == nil && cleanedErr == nil && os.SameFile(given, cleaned) {
+		return func(rel string) string { return filepath.Join(clean, rel) }
+	}
+	separator := string(filepath.Separator)
+	prefix := strings.TrimRight(dir, separator) + separator
+	return func(rel string) string { return prefix + rel }
 }
 
 // visit handles one entry that is not a directory. path is what to read and name

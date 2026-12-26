@@ -303,6 +303,53 @@ func TestParseDir_Symlinks(t *testing.T) {
 	})
 }
 
+// "link/.." is the parent of what link points at, so a name that drops the two
+// is that of another file.
+func TestParseDir_DotDotAfterALink(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"real/manifests/a.yaml":      configMap("read"),
+		"real/manifests/values.yaml": valuesYAML,
+		"manifests/a.yaml":           configMap("decoy"),
+	})
+	require.NoError(t, os.Mkdir(filepath.Join(root, "real", "sub"), 0o700))
+	symlink(t, "real/sub", filepath.Join(root, "link"))
+	symlink(t, "real", filepath.Join(root, "near"))
+
+	tests := []struct {
+		name string
+		dir  string
+		// named is the directory in the names of what was read there.
+		named string
+		want  string
+	}{
+		{name: "kept as written", dir: "link/../manifests", named: "link/../manifests", want: "read"},
+		{name: "at the end of the path", dir: "link/..", named: "link/../manifests", want: "read"},
+		{name: "with a trailing separator", dir: "link/../manifests/", named: "link/../manifests", want: "read"},
+		{name: "in an absolute path", dir: root + "/link/../manifests", named: root + "/link/../manifests", want: "read"},
+		{name: "cleaned after a directory", dir: "real/sub/../manifests", named: "real/manifests", want: "read"},
+		{name: "cleaned after a link beside its target", dir: "near/../manifests/", named: "manifests", want: "decoy"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(root)
+
+			objs, skipped, sources, err := parser.ParseDir(tt.dir)
+
+			require.NoError(t, err)
+			require.Equal(t, []string{tt.want}, objectNames(objs))
+			assert.Equal(t, tt.named+"/a.yaml", sources[objs[0]].File)
+			data, err := os.ReadFile(sources[objs[0]].File)
+			require.NoError(t, err)
+			assert.Equal(t, configMap(tt.want), string(data))
+			if tt.want == "read" {
+				require.Len(t, skipped, 1)
+				assert.Equal(t, tt.named+"/values.yaml", skipped[0].Path)
+			}
+		})
+	}
+}
+
 // Reading a pipe or a device may never end.
 func TestParseDir_NotARegularFile(t *testing.T) {
 	skippedEntry := []parser.Skipped{{Path: "b.yaml", Reason: irregularSkip}}
