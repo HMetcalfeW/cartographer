@@ -533,7 +533,7 @@ func TestFetch_Kinds_ListFails(t *testing.T) {
 	tests := []struct {
 		name    string
 		reply   func(t *testing.T) http.HandlerFunc
-		reason  string // empty for no warning
+		reason  string
 		wantErr bool
 	}{
 		{
@@ -549,8 +549,10 @@ func TestFetch_Kinds_ListFails(t *testing.T) {
 		},
 		{name: "dropped connection", reply: dropped, reason: "unreachable", wantErr: true},
 		{
-			name:  "not served",
-			reply: func(*testing.T) http.HandlerFunc { return status(http.StatusNotFound, "NotFound") },
+			name:    "not found, though discovery lists it",
+			reply:   func(*testing.T) http.HandlerFunc { return status(http.StatusNotFound, "NotFound") },
+			reason:  "404",
+			wantErr: true,
 		},
 	}
 	for _, tc := range tests {
@@ -566,10 +568,6 @@ func TestFetch_Kinds_ListFails(t *testing.T) {
 			assert.Equal(t, tableKinds(false), result.Listed)
 			assert.Nil(t, result.Discovery)
 			assert.Empty(t, logs.At(slog.LevelWarn))
-			if tc.reason == "" {
-				assert.Nil(t, result.Skipped)
-				return
-			}
 			require.Len(t, result.Skipped, 1)
 			got := result.Skipped[0]
 			if tc.wantErr {

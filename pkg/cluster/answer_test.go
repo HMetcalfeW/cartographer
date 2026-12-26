@@ -169,13 +169,27 @@ func TestFetch_FailedAnswers(t *testing.T) {
 
 	t.Run("an error page where a type is not served", func(t *testing.T) {
 		_, conn := newAPIServer(t, map[string]http.HandlerFunc{
-			"/api/v1/namespaces/default/secrets": reply(http.StatusNotFound, "text/html", errorPage),
+			ingressesPath: reply(http.StatusNotFound, "text/html", errorPage),
 		})
 
 		result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
 
 		require.NoError(t, err)
 		assert.Empty(t, result.Skipped)
+	})
+
+	t.Run("an error page for a kind of the core group", func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelDebug)
+		_, conn := newAPIServer(t, map[string]http.HandlerFunc{
+			"/api/v1/namespaces/default/secrets": reply(http.StatusNotFound, "text/html", errorPage),
+		})
+
+		result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+
+		require.NoError(t, err)
+		require.Len(t, result.Skipped, 1)
+		check(t, "404 Not Found", result.Skipped[0], "404")
+		assertNoPage(t, logs)
 	})
 }
 

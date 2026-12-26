@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -63,6 +64,10 @@ type discoveryResource struct {
 type lookup struct {
 	types  []resourceType
 	failed *Skipped
+	// asked is set when discovery was tried, and groups holds its answer, which
+	// is nil when it failed.
+	asked  bool
+	groups []discoveryGroup
 }
 
 // lookUp finds the resources that serve those of kinds that the table does not
@@ -75,9 +80,23 @@ func lookUp(ctx context.Context, client rest.Interface, kinds []schema.GroupKind
 	groups, err := discover(ctx, client)
 	if err != nil {
 		f := listFailure{err: err}
-		return lookup{failed: &Skipped{Reason: f.reason(), Err: f.cause()}}
+		return lookup{asked: true, failed: &Skipped{Reason: f.reason(), Err: f.cause()}}
 	}
-	return lookup{types: servedTypes(groups, wanted)}
+	return lookup{asked: true, groups: groups, types: servedTypes(groups, wanted)}
+}
+
+// groupsToCheck is discovery for a 404 when no kind of Options.Kinds asked for
+// it. A failure leaves the 404 unconfirmed, and so quiet.
+func groupsToCheck(ctx context.Context, client rest.Interface) []discoveryGroup {
+	// A Connection that Connect did not make has no discovery client.
+	if client == nil {
+		return nil
+	}
+	groups, err := discover(ctx, client)
+	if err != nil {
+		slog.Debug("Cannot check a 404, discovery failed", "reason", listFailure{err: err}.reason())
+	}
+	return groups
 }
 
 // outsideTable returns the kinds that name nothing in supportedResources.

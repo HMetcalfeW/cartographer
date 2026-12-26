@@ -581,7 +581,7 @@ func TestFetch_NotFoundIsSkippedQuietly(t *testing.T) {
 	result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
 	require.NoError(t, err)
 	assert.True(t, kindsOf(result.Objects)["Deployment"])
-	assert.Empty(t, result.Skipped, "a type that is not served is not worth a warning")
+	assert.Empty(t, result.Skipped, "a 404 that nothing contradicts is not worth a warning")
 	assert.NotContains(t, result.Listed, kind("networking.k8s.io", "Ingress"))
 	assert.Len(t, result.Listed, 18)
 
@@ -872,10 +872,38 @@ func TestFetch_NothingServed(t *testing.T) {
 	failList(client, "*", apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, ""))
 
 	result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "failed to list any resource type (6 failed): failed to list pods")
+	assert.True(t, apierrors.IsNotFound(err))
 	assert.Zero(t, result)
+	assert.Empty(t, logs.At(slog.LevelWarn))
+}
 
-	assert.Equal(t, []string{"no supported resource types are served by this cluster"}, logs.Messages(slog.LevelWarn))
+func TestSkipped_Forbidden(t *testing.T) {
+	secrets := schema.GroupResource{Resource: "secrets"}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "a refusal", err: apierrors.NewForbidden(secrets, "", errors.New("no")), want: true},
+		{name: "not found", err: apierrors.NewNotFound(secrets, "")},
+		{name: "not signed in", err: apierrors.NewUnauthorized("no")},
+		{name: "unavailable", err: serviceUnavailable()},
+		{name: "unreachable", err: errors.New("connection reset")},
+		{name: "unreadable", err: errUndecodable},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newFakeClient()
+			failList(client, "secrets", tc.err)
+
+			result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
+
+			require.NoError(t, err)
+			require.Len(t, result.Skipped, 1)
+			assert.Equal(t, tc.want, result.Skipped[0].Forbidden())
+		})
+	}
 }
 
 func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
@@ -909,7 +937,7 @@ func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
 		failList(client, "clusterrolebindings", forbidden)
 
 		result, err := Fetch(context.Background(), Connection{Client: client}, Options{Namespace: "default"})
-		require.NoError(t, err)
+		require.ErrorContains(t, err, "(6 failed)", "the core kinds alone")
 		assert.Zero(t, result)
 	})
 
@@ -942,7 +970,6 @@ func TestFetch_OutcomeTable(t *testing.T) {
 		wantErr     []string
 		wantIs      error
 		wantSkipped []Skipped
-		wantWarn    []string
 	}{
 		{
 			name:    "one listed type turns every failure into a skip, in table order",
@@ -959,9 +986,9 @@ func TestFetch_OutcomeTable(t *testing.T) {
 			},
 		},
 		{
-			name:     "all types not served",
-			every:    notFound,
-			wantWarn: []string{"no supported resource types are served by this cluster"},
+			name:    "every type answers 404",
+			every:   notFound,
+			wantErr: []string{"failed to list any resource type (6 failed): failed to list pods"},
 		},
 		{
 			name:    "status and transport failures with nothing listed",
@@ -1017,7 +1044,7 @@ func TestFetch_OutcomeTable(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantSkipped, result.Skipped)
 
-			assert.Equal(t, tc.wantWarn, logs.Messages(slog.LevelWarn))
+			assert.Empty(t, logs.At(slog.LevelWarn))
 		})
 	}
 }

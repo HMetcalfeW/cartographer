@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +55,10 @@ const (
 // reading, credentials included: a list of entries, a value or the whole file.
 // Each is cut at its marker, and keep stands in for the marker.
 var (
+	// The JSON decoder quotes a number that does not fit, such as one in a list
+	// under a -data field, ahead of the name of the field.
+	loadErrorNumber = regexp.MustCompile(`(cannot unmarshal number) [-+.0-9eE]*[0-9]`)
+
 	loadErrorDumps = []struct{ marker, keep string }{
 		{marker: `" in list: `, keep: `"`},
 		{marker: " is missing in '", keep: " is missing"},
@@ -81,11 +86,12 @@ type Connection struct {
 	Context   string
 	Namespace string
 	// discovery shares the HTTP client of Client. Only Connect sets it, so
-	// Options.Kinds needs a Connection from there.
+	// Options.Kinds and the check of a 404 need a Connection from there.
 	discovery rest.Interface
 }
 
-// Skipped is a kind that could not be listed and is worth a warning.
+// Skipped is a kind that could not be listed. Its objects are not in the
+// Result.
 type Skipped struct {
 	Kind schema.GroupKind
 	// Resource is the name that the list was asked by.
@@ -94,6 +100,12 @@ type Skipped struct {
 	// Err is the cause without the request URL, which can hold a username. It
 	// is nil for a refusal, whose text names the user and adds nothing.
 	Err error
+}
+
+// Forbidden reports whether the server refused to list the kind, as it does for a
+// user who may not read it. Anything else is a failed read.
+func (s Skipped) Forbidden() bool {
+	return s.Reason == reasonForbidden
 }
 
 // Result is what Fetch read.
@@ -207,7 +219,7 @@ func Connect(kubeconfig, contextName string) (Connection, error) {
 	loader := newClientConfig(path, contextName)
 	raw, err := loader.RawConfig()
 	if err != nil {
-		return Connection{}, loadError(loader, err)
+		return Connection{}, loadError(err)
 	}
 	// client-go repeats a URL that it cannot use, password included, in errors
 	// that share no type, so each URL is checked before client-go can report it.
@@ -346,7 +358,7 @@ func checkServerURL(clusterName string, cluster *clientcmdapi.Cluster, config *r
 func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
 	config, err := loader.ClientConfig()
 	if err != nil {
-		return nil, loadError(loader, err)
+		return nil, loadError(err)
 	}
 	applyDefaultTimeout(config)
 	// A run is one short burst of lists, which client-go's default of 5 per
@@ -358,7 +370,7 @@ func buildRESTConfig(loader clientcmd.ClientConfig) (*rest.Config, error) {
 
 // loadError is the error for a kubeconfig that client-go cannot load. One that
 // quotes the file is rebuilt, so that nothing wraps the original.
-func loadError(loader clientcmd.ClientConfig, err error) error {
+func loadError(err error) error {
 	errs := []error{err}
 	if aggregate, ok := errors.AsType[utilerrors.Aggregate](err); ok {
 		errs = slices.Clone(aggregate.Errors())
@@ -372,17 +384,14 @@ func loadError(loader clientcmd.ClientConfig, err error) error {
 	if rebuilt {
 		err = utilerrors.NewAggregate(errs)
 	}
-	err = onOneLine(err, loader.ConfigAccess().GetLoadingPrecedence())
-	return fmt.Errorf("failed to build kubeconfig: %w", err)
+	return fmt.Errorf("failed to build kubeconfig: %w", onOneLine(err))
 }
 
-// onOneLine escapes the kubeconfig paths that client-go puts into its messages
-// as they are.
-func onOneLine(err error, paths []string) error {
-	msg := err.Error()
-	for _, path := range paths {
-		msg = strings.ReplaceAll(msg, path, printable.Text(path))
-	}
+// onOneLine escapes what client-go and Go put into their messages as they find
+// it, such as a path or a name in a certificate: a line break there would split
+// the message, which is printed with its line breaks.
+func onOneLine(err error) error {
+	msg := printable.Text(err.Error())
 	if msg == err.Error() {
 		return err
 	}
@@ -390,7 +399,7 @@ func onOneLine(err error, paths []string) error {
 }
 
 // withoutDump cuts msg at its earliest marker: a dump can hold the text of
-// another one.
+// another one. A quoted number is taken out too.
 func withoutDump(msg string) (string, bool) {
 	at, keep := len(msg), ""
 	for _, dump := range loadErrorDumps {
@@ -398,7 +407,8 @@ func withoutDump(msg string) (string, bool) {
 			at, keep = i, dump.keep
 		}
 	}
-	return msg[:at] + keep, at < len(msg)
+	short := loadErrorNumber.ReplaceAllString(msg[:at]+keep, "$1")
+	return short, short != msg
 }
 
 func applyDefaultTimeout(config *rest.Config) {
@@ -417,10 +427,16 @@ func applyDefaultTimeout(config *rest.Config) {
 //
 // The first type is listed alone, then the rest concurrently; results keep the
 // order of supportedResources, followed by the found kinds by group and kind.
-// A type that is not served (404) or fails is skipped so the rest of the graph
-// is still built, and the failures worth a warning are returned in Skipped. An
+//
+// A type that cannot be listed in full is left out, so that the rest of the
+// graph is still built, and is returned in Skipped, where Skipped.Forbidden
+// tells a refusal from a failure. A 404 is such a failure for a kind of the core
+// group, for a kind that discovery lists and after an answered page. Any other
+// 404 is of a type that the server does not serve, which is left out without a
+// Skipped, as is a refusal to list ClusterRoleBindings with one namespace. An
 // error is returned when the context ends, or when types failed and none could
-// be listed. A failed discovery is no error: it is reported in Discovery.
+// be listed. A failed discovery is no error: it is reported in Discovery when it
+// left Options.Kinds unread.
 func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
 	if opts.AllNamespaces && opts.Namespace != "" {
 		return Result{}, errors.New("a namespace and all namespaces are mutually exclusive")
@@ -438,7 +454,7 @@ func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
 	var sum listSummary
 	for _, o := range outcomes {
 		if o.err != nil {
-			sum.record(o.rt, opts.Namespace, o.err)
+			sum.record(o, opts.Namespace)
 			continue
 		}
 		result.Listed = append(result.Listed, o.rt.groupKind())
@@ -458,6 +474,9 @@ type listOutcome struct {
 	rt    resourceType
 	items []*unstructured.Unstructured
 	err   error
+	// served is set when something shows that the server has the type, so that
+	// a 404 is a failure.
+	served bool
 }
 
 // listTypes lists the types that apply to the mode, the first of the table
@@ -468,7 +487,9 @@ type listOutcome struct {
 // namespaces.
 func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcome, lookup) {
 	list := func(o *listOutcome) {
-		o.items, o.err = fetchResourceType(ctx, conn.Client, o.rt, opts.Namespace)
+		var answered bool
+		o.items, answered, o.err = fetchResourceType(ctx, conn.Client, o.rt, opts.Namespace)
+		o.served = o.served || answered
 	}
 	outcomes := outcomesFor(supportedResources, opts.Namespace)
 	list(&outcomes[0])
@@ -477,14 +498,34 @@ func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcom
 	}
 
 	found := lookUp(ctx, conn.discovery, opts.Kinds)
-	outcomes = append(outcomes, outcomesFor(found.types, opts.Namespace)...)
+	for _, o := range outcomesFor(found.types, opts.Namespace) {
+		o.served = true // discovery lists it
+		outcomes = append(outcomes, o)
+	}
 	var wg sync.WaitGroup
 	for i := 1; i < len(outcomes); i++ {
 		o := &outcomes[i]
 		wg.Go(func() { list(o) })
 	}
 	wg.Wait()
+	markServed(ctx, conn.discovery, found, outcomes)
 	return outcomes, found
+}
+
+// markServed marks the types that answered 404 although discovery lists their
+// kind. Discovery is asked here only for such an answer, and only when
+// Options.Kinds did not have it asked already.
+func markServed(ctx context.Context, client rest.Interface, found lookup, outcomes []listOutcome) {
+	for i := range outcomes {
+		o := &outcomes[i]
+		if o.served || !apierrors.IsNotFound(o.err) {
+			continue
+		}
+		if !found.asked {
+			found.asked, found.groups = true, groupsToCheck(ctx, client)
+		}
+		o.served = len(servedTypes(found.groups, []schema.GroupKind{o.rt.groupKind()})) > 0
+	}
 }
 
 // outcomesFor holds a place for each of types that the mode lists.
@@ -494,7 +535,8 @@ func outcomesFor(types []resourceType, namespace string) []listOutcome {
 		if rt.clusterScoped && namespace != "" && !rt.namespaceSubjects {
 			continue
 		}
-		outcomes = append(outcomes, listOutcome{rt: rt})
+		// Every server has the core group.
+		outcomes = append(outcomes, listOutcome{rt: rt, served: rt.gvr.Group == ""})
 	}
 	return outcomes
 }
@@ -527,9 +569,10 @@ type listFailure struct {
 	err error
 }
 
-func (s *listSummary) record(rt resourceType, namespace string, err error) {
+func (s *listSummary) record(o listOutcome, namespace string) {
+	rt, err := o.rt, o.err
 	switch {
-	case apierrors.IsNotFound(err):
+	case apierrors.IsNotFound(err) && !o.served:
 		slog.Debug("Resource type not served", "gvr", rt.gvr.String())
 	case apierrors.IsForbidden(err) && rt.namespaceSubjects && namespace != "":
 		// Namespace-limited users cannot list at cluster scope; that is expected.
@@ -572,11 +615,9 @@ func (f listFailure) cause() error {
 }
 
 func (s *listSummary) finish(listed int) ([]Skipped, error) {
+	// A run that lists nothing has a failure: the core group is never quiet.
 	if listed == 0 && len(s.failed) > 0 {
 		return nil, s.totalFailure()
-	}
-	if listed == 0 {
-		slog.Warn("no supported resource types are served by this cluster")
 	}
 
 	var skipped []Skipped
@@ -613,22 +654,23 @@ func answered(err error) bool {
 func unreachableError(err error) error {
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {
-		return fmt.Errorf("cannot reach API server: %w", err)
+		return fmt.Errorf("cannot reach API server: %w", onOneLine(err))
 	}
 	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil && u.Host != "" {
-		return fmt.Errorf("cannot reach API server %s: %w", u.Host, urlErr.Err)
+		return fmt.Errorf("cannot reach API server %s: %w", u.Host, onOneLine(urlErr.Err))
 	}
-	return fmt.Errorf("cannot reach API server: %w", urlErr.Err)
+	return fmt.Errorf("cannot reach API server: %w", onOneLine(urlErr.Err))
 }
 
 // fetchResourceType returns every object of one type. The pager falls back to a
-// full list when a continue token expires between pages.
+// full list when a continue token expires between pages. answered is set when the
+// server answered a page, which a later failure does not undo.
 func fetchResourceType(
 	ctx context.Context,
 	client dynamic.Interface,
 	rt resourceType,
 	namespace string,
-) ([]*unstructured.Unstructured, error) {
+) (items []*unstructured.Unstructured, answered bool, err error) {
 	resource := client.Resource(rt.gvr)
 	var ri dynamic.ResourceInterface = resource
 	if namespace != "" && !rt.clusterScoped {
@@ -636,23 +678,24 @@ func fetchResourceType(
 	}
 
 	page := func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
-		return ri.List(ctx, opts)
+		list, err := ri.List(ctx, opts)
+		answered = answered || err == nil
+		return list, err
 	}
 	list, _, err := pager.New(page).List(ctx, metav1.ListOptions{Limit: listPageSize})
 	if err != nil {
-		return nil, withoutAnswer(err, 0)
+		return nil, answered, withoutAnswer(err, 0)
 	}
 
-	var result []*unstructured.Unstructured
 	err = meta.EachListItem(list, func(o runtime.Object) error {
 		item := o.(*unstructured.Unstructured)
 		if rt.namespaceSubjects && namespace != "" && !grantsToNamespace(item, namespace) {
 			return nil
 		}
-		result = append(result, item)
+		items = append(items, item)
 		return nil
 	})
-	return result, err
+	return items, answered, err
 }
 
 // grantsToNamespace reports whether obj has a ServiceAccount subject in
