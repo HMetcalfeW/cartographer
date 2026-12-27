@@ -568,3 +568,171 @@ func TestBuild_Resolve_BuiltInGroups(t *testing.T) {
 		},
 	})
 }
+
+// With a namespace given, an object that omits its own is in that one, so
+// nothing is left to guess. Each case also shows the guess without it.
+func TestBuild_Resolve_NamespaceGiven(t *testing.T) {
+	webhook := object("admissionregistration.k8s.io/v1", "ValidatingWebhookConfiguration", "hook", "",
+		"webhooks: [{name: a, clientConfig: {service: {name: api, namespace: staging}}}]")
+	service := object("v1", "Service", "api", "")
+	owned := func(namespace string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: " + namespace +
+			", ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web}]}\n---\n"
+	}
+	autoscaler := func(namespace string) string {
+		return object("autoscaling/v2", "HorizontalPodAutoscaler", "h", namespace,
+			"spec: {scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: web}}")
+	}
+	clusterBinding := object("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "crb", "",
+		"roleRef: {kind: ClusterRole, name: view}",
+		"subjects: [{kind: ServiceAccount, name: bot}]")
+	certificate := object("cert-manager.io/v1", "Certificate", "c", "staging", "spec: {secretName: s}")
+
+	tests := []struct {
+		name     string
+		manifest string
+		guessed  []string // every edge without a namespace given
+		given    []string // every edge with "prod" given
+	}{
+		{
+			name:     "the referrer omits its namespace",
+			manifest: mounting("") + secret("staging"),
+			guessed:  secretEdge("default", "staging"),
+			given:    secretEdge("prod", "prod"),
+		},
+		{
+			name:     "the target omits its namespace",
+			manifest: mounting("staging") + secret(""),
+			guessed:  secretEdge("staging", "default"),
+			given:    secretEdge("staging", "staging"),
+		},
+		{
+			name:     "both omit it",
+			manifest: mounting("") + secret(""),
+			guessed:  secretEdge("default", "default"),
+			given:    secretEdge("prod", "prod"),
+		},
+		{
+			name:     "the referrer writes the given one",
+			manifest: mounting("prod") + secret(""),
+			guessed:  secretEdge("prod", "default"),
+			given:    secretEdge("prod", "prod"),
+		},
+		{
+			name:     "a RoleBinding subject in another namespace",
+			manifest: serviceAccount("") + binding("", "staging"),
+			guessed: []string{
+				"default/RoleBinding/rb -roleRef-> ClusterRole/view",
+				"default/RoleBinding/rb -subject-> default/ServiceAccount/bot",
+			},
+			given: []string{
+				"prod/RoleBinding/rb -roleRef-> ClusterRole/view",
+				"prod/RoleBinding/rb -subject-> staging/ServiceAccount/bot",
+			},
+		},
+		{
+			name:     "a RoleBinding subject in the given namespace",
+			manifest: serviceAccount("") + binding("", "prod"),
+			guessed: []string{
+				"default/RoleBinding/rb -roleRef-> ClusterRole/view",
+				"default/RoleBinding/rb -subject-> default/ServiceAccount/bot",
+			},
+			given: []string{
+				"prod/RoleBinding/rb -roleRef-> ClusterRole/view",
+				"prod/RoleBinding/rb -subject-> prod/ServiceAccount/bot",
+			},
+		},
+		{
+			name:     "a ClusterRoleBinding subject without a namespace",
+			manifest: serviceAccount("staging") + clusterBinding,
+			guessed: []string{
+				"ClusterRoleBinding/crb -roleRef-> ClusterRole/view",
+				"ClusterRoleBinding/crb -subject-> staging/ServiceAccount/bot",
+			},
+			given: []string{
+				"ClusterRoleBinding/crb -roleRef-> ClusterRole/view",
+				"ClusterRoleBinding/crb -subject-> prod/ServiceAccount/bot",
+			},
+		},
+		{
+			name:     "a namespace written in the reference",
+			manifest: webhook + service,
+			guessed:  []string{"ValidatingWebhookConfiguration/hook -webhookService-> default/Service/api"},
+			given:    []string{"ValidatingWebhookConfiguration/hook -webhookService-> staging/Service/api"},
+		},
+		{
+			name:     "an owner",
+			manifest: deployment("") + owned("staging"),
+			guessed:  []string{"default/Deployment/web -ownerRef-> staging/ConfigMap/c"},
+			given:    []string{"staging/Deployment/web -ownerRef-> staging/ConfigMap/c"},
+		},
+		{
+			name:     "a scale target",
+			manifest: deployment("") + autoscaler("staging"),
+			guessed: []string{
+				"staging/HorizontalPodAutoscaler/h -scaleTargetRef-> default/Deployment/web",
+			},
+			given: []string{
+				"staging/HorizontalPodAutoscaler/h -scaleTargetRef-> staging/Deployment/web",
+			},
+		},
+		{
+			name:     "a Secret that is made",
+			manifest: certificate + secret(""),
+			guessed:  []string{"staging/Certificate.cert-manager.io/c -creates-> default/Secret/s"},
+			given:    []string{"staging/Certificate.cert-manager.io/c -creates-> staging/Secret/s"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			guessed := buildYAML(t, tt.manifest, dependency.Options{})
+			assert.Equal(t, tt.guessed, edgeList(guessed), "no namespace given")
+
+			given := buildYAML(t, tt.manifest, dependency.Options{DefaultNamespace: "prod", NamespaceGiven: true})
+			assert.Equal(t, tt.given, edgeList(given), "namespace given")
+		})
+	}
+
+	t.Run("the default namespace given by name ends the guessing too", func(t *testing.T) {
+		g := buildYAML(t, mounting("")+secret("staging"), dependency.Options{NamespaceGiven: true})
+
+		assert.Equal(t, secretEdge("default", "default"), edgeList(g))
+		assert.Equal(t, []string{"default/Secret/s"}, nodeIDs(g, false))
+	})
+
+	t.Run("a built-in group written differently still resolves", func(t *testing.T) {
+		manifest := deployment("") + autoscaler("")
+		manifest = strings.Replace(manifest, "apiVersion: apps/v1, kind", "apiVersion: extensions/v1beta1, kind", 1)
+
+		g := buildYAML(t, manifest, dependency.Options{DefaultNamespace: "prod", NamespaceGiven: true})
+
+		assert.Equal(t, []string{"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/Deployment/web"}, edgeList(g))
+		assert.Empty(t, nodeIDs(g, false))
+	})
+
+	// -n says nothing about the scope of a custom kind that has no CRD.
+	t.Run("a cluster-wide reference to a custom object that omits its namespace", func(t *testing.T) {
+		manifest := object("networking.k8s.io/v1", "IngressClass", "c", "",
+			"spec: {parameters: {apiGroup: example.com, kind: Params, name: p}}") +
+			object("example.com/v1", "Params", "p", "")
+
+		g := buildYAML(t, manifest, dependency.Options{DefaultNamespace: "prod", NamespaceGiven: true})
+
+		assert.Equal(t, []string{"IngressClass/c -parameters-> prod/Params.example.com/p"}, edgeList(g))
+		assert.Empty(t, nodeIDs(g, false))
+	})
+}
+
+// A reference of a --refs file from an object without a namespace means the
+// given one too, although a controller might look in its own.
+func TestBuild_Resolve_NamespaceGiven_RefsRule(t *testing.T) {
+	rules := loadRules(t, entry("kind: Secret", "kind: ClusterIssuer, group: cert-manager.io, path: spec/secretName"))
+	manifest := object("cert-manager.io/v1", "ClusterIssuer", "ca", "", "spec: {secretName: s}") + secret("staging")
+
+	guessed := buildYAML(t, manifest, dependency.Options{Rules: rules})
+	given := buildYAML(t, manifest, dependency.Options{Rules: rules, DefaultNamespace: "prod", NamespaceGiven: true})
+
+	const from = "ClusterIssuer.cert-manager.io/ca -secretName-> "
+	assert.Equal(t, []string{from + "staging/Secret/s"}, edgeList(guessed))
+	assert.Equal(t, []string{from + "prod/Secret/s"}, edgeList(given))
+}

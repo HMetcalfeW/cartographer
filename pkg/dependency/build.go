@@ -16,6 +16,10 @@ type Options struct {
 	// DefaultNamespace is given to namespaced objects that omit
 	// metadata.namespace, as kubectl apply -n does. Empty means "default".
 	DefaultNamespace string
+	// NamespaceGiven says that the user named DefaultNamespace, as with -n, so
+	// an object that omits its namespace is known to be in it. No reference or
+	// selector is then guessed across namespaces.
+	NamespaceGiven bool
 	// Rules are applied after the built-in ones. LoadRules returns them.
 	Rules []Rule
 	// ScopeFrom holds further objects whose CustomResourceDefinitions say which
@@ -32,6 +36,7 @@ type Options struct {
 
 type builder struct {
 	defaultNamespace string
+	namespaceGiven   bool
 	rules            []Rule
 	// customCluster holds the kinds that a CRD or Options.ClusterScoped says are
 	// cluster-scoped.
@@ -90,7 +95,8 @@ type mention struct {
 // source is an object whose references are being read.
 type source struct {
 	ref Ref
-	// namespace is the one the input wrote, and empty for a cluster-scoped kind.
+	// namespace is the one the input wrote, or with Options.NamespaceGiven the one
+	// the object is in. It is empty for a cluster-scoped kind.
 	namespace string
 }
 
@@ -130,6 +136,7 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 func newBuilder(opts Options) *builder {
 	return &builder{
 		defaultNamespace: cmp.Or(opts.DefaultNamespace, defaultNamespace),
+		namespaceGiven:   opts.NamespaceGiven,
 		rules:            opts.Rules,
 		declared:         make(map[Ref]bool),
 		byRef:            make(map[Ref][]*unstructured.Unstructured),
@@ -162,7 +169,10 @@ func (b *builder) declare(obj *unstructured.Unstructured) source {
 	}
 
 	src := source{ref: r}
-	if r.Namespace != "" {
+	switch {
+	case b.namespaceGiven:
+		src.namespace = r.Namespace
+	case r.Namespace != "":
 		src.namespace = obj.GetNamespace()
 	}
 

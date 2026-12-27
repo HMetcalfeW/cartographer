@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 func inNamespace(obj *unstructured.Unstructured, namespace string) *unstructured.Unstructured {
@@ -318,4 +320,83 @@ func TestServiceSelector_Type(t *testing.T) {
 			assert.Empty(t, ids)
 		})
 	}
+}
+
+func TestSelector_NamespaceGiven(t *testing.T) {
+	given := dependency.Options{DefaultNamespace: "prod", NamespaceGiven: true}
+	tests := []struct {
+		name     string
+		parentNS string
+		targetNS string
+		selected bool
+	}{
+		{"both omit namespace", "", "", true},
+		{"parent omits namespace, target writes the given one", "", "prod", true},
+		{"target omits namespace, parent writes the given one", "prod", "", true},
+		{"parent omits namespace, target writes another", "", "b", false},
+		{"target omits namespace, parent writes another", "a", "", false},
+		{"both write another", "a", "a", true},
+	}
+	for kind, parent := range selectorParents() {
+		for _, tt := range tests {
+			t.Run(kind+"/"+tt.name, func(t *testing.T) {
+				target := inNamespace(workload("Deployment", "web", map[string]any{"app": "web"}), tt.targetNS)
+				g := dependency.Build(
+					[]*unstructured.Unstructured{inNamespace(parent(), tt.parentNS), target}, given)
+
+				if tt.selected {
+					require.Len(t, g.Edges, 1)
+					assert.Equal(t, "web", g.Edges[0].To.Name)
+					return
+				}
+				assert.Empty(t, g.Edges)
+			})
+		}
+	}
+}
+
+func TestBuild_MonitorNamespaces_NamespaceGiven(t *testing.T) {
+	const link = "prod/ServiceMonitor.monitoring.coreos.com/m -selector-> "
+	services := labelledService("here", "", "{}") + labelledService("there", "staging", "{}")
+	tests := []struct {
+		name     string
+		selector string // spec.namespaceSelector, none when empty
+		want     []string
+	}{
+		{"no namespaceSelector", "", []string{link + "prod/Service/here"}},
+		{"an empty one", "{}", []string{link + "prod/Service/here"}},
+		{"another namespace named", "{matchNames: [staging]}", []string{link + "staging/Service/there"}},
+		{"the given namespace named", "{matchNames: [prod]}", []string{link + "prod/Service/here"}},
+		{"any", "{any: true}", []string{link + "prod/Service/here", link + "staging/Service/there"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := "{}"
+			if tt.selector != "" {
+				spec = "{namespaceSelector: " + tt.selector + "}"
+			}
+
+			g := buildYAML(t, services+monitor("ServiceMonitor", "", spec),
+				dependency.Options{DefaultNamespace: "prod", NamespaceGiven: true})
+
+			assert.Equal(t, tt.want, edgeList(g))
+		})
+	}
+}
+
+func TestBuild_PodMonitorNamespace_NamespaceGiven(t *testing.T) {
+	given := dependency.Options{DefaultNamespace: "prod", NamespaceGiven: true}
+	pod := object("v1", "Pod", "web", "staging")
+
+	t.Run("a pod of another namespace is not selected", func(t *testing.T) {
+		g := buildYAML(t, pod+monitor("PodMonitor", "", "{}"), given)
+
+		assert.Empty(t, g.Edges)
+	})
+
+	t.Run("a pod of the given namespace is selected", func(t *testing.T) {
+		g := buildYAML(t, object("v1", "Pod", "web", "")+monitor("PodMonitor", "", "{}"), given)
+
+		assert.Equal(t, []string{"prod/PodMonitor.monitoring.coreos.com/m -selector-> prod/Pod/web"}, edgeList(g))
+	})
 }

@@ -1,0 +1,318 @@
+package cmd
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	// guessedEdges are what givenManifest("") links without -n, and givenEdges
+	// what it links with -n prod.
+	guessedEdges = []string{
+		"default/Deployment/web -envFrom-> staging/Secret/creds",
+		"default/RoleBinding/read -roleRef-> default/Role/reader",
+		"default/RoleBinding/read -subject-> default/ServiceAccount/bot",
+		"default/Service/front -selector-> prod/Deployment/mine",
+		"default/Service/front -selector-> staging/Deployment/other",
+	}
+	givenEdges = []string{
+		"prod/Deployment/web -envFrom-> prod/Secret/creds",
+		"prod/RoleBinding/read -roleRef-> prod/Role/reader",
+		"prod/RoleBinding/read -subject-> staging/ServiceAccount/bot",
+		"prod/Service/front -selector-> prod/Deployment/mine",
+	}
+)
+
+// givenManifest holds referrers that write own as their namespace, or none when
+// own is empty: a pod that reads a Secret written in staging, a RoleBinding whose
+// subject says staging, and a Service that pods of prod and of staging match.
+func givenManifest(own string) string {
+	if own != "" {
+		own = ", namespace: " + own
+	}
+	return strings.ReplaceAll(`apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web%NS%}
+spec:
+  template:
+    spec:
+      containers: [{name: c, image: "web:1", envFrom: [{secretRef: {name: creds}}]}]
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: creds, namespace: staging}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: bot%NS%}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: reader%NS%}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: read%NS%}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}
+subjects: [{kind: ServiceAccount, name: bot, namespace: staging}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: front%NS%}
+spec: {selector: {app: front}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mine, namespace: prod}
+spec:
+  template:
+    metadata: {labels: {app: front}}
+    spec: {containers: [{name: c, image: "front:1"}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: other, namespace: staging}
+spec:
+  template:
+    metadata: {labels: {app: front}}
+    spec: {containers: [{name: c, image: "front:1"}]}
+`, "%NS%", own)
+}
+
+// namedFile writes content to app.yaml in a new folder, so that two inputs can
+// have one title.
+func namedFile(t *testing.T, content string) string {
+	t.Helper()
+	return filepath.Join(writeDir(t, map[string]string{"app.yaml": content}), "app.yaml")
+}
+
+func jsonEdges(t *testing.T, data []byte) []string {
+	t.Helper()
+	var doc struct {
+		Edges []struct{ From, To, Reason string } `json:"edges"`
+	}
+	require.NoError(t, json.Unmarshal(data, &doc), "%s", data)
+	var edges []string
+	for _, e := range doc.Edges {
+		edges = append(edges, e.From+" -"+e.Reason+"-> "+e.To)
+	}
+	return edges
+}
+
+// With -n, a manifest reads as one that wrote the namespace on every object that
+// omits it. Without -n it does not, because the guess stays.
+func TestAnalyzeCommand_NamespaceGiven_EveryFormat(t *testing.T) {
+	unwritten, written := namedFile(t, givenManifest("")), namedFile(t, givenManifest("prod"))
+
+	for _, format := range append([]string{"tree"}, allFormats...) {
+		t.Run(format, func(t *testing.T) {
+			needGraphviz(t, format)
+			draw := func(args ...string) []byte {
+				out := filepath.Join(t.TempDir(), "graph")
+				return writtenBy(t, out, append(args, "-o", format)...)
+			}
+
+			want := draw(written)
+
+			assert.Equal(t, string(want), string(draw(unwritten, "-n", "prod")))
+			assert.NotEqual(t, string(want), string(draw(unwritten)), "without -n")
+		})
+	}
+}
+
+func TestAnalyzeCommand_NamespaceGiven_Links(t *testing.T) {
+	manifest := givenManifest("")
+
+	t.Run("json with -n", func(t *testing.T) {
+		out := analyze(t, manifest, "json", false, "-n", "prod")
+
+		assert.ElementsMatch(t, givenEdges, jsonEdges(t, out))
+	})
+
+	t.Run("json without -n", func(t *testing.T) {
+		out := analyze(t, manifest, "json", false)
+
+		assert.ElementsMatch(t, guessedEdges, jsonEdges(t, out))
+	})
+
+	for _, format := range []string{"dot", "mermaid", "svg"} {
+		t.Run(format, func(t *testing.T) {
+			given := analyze(t, manifest, format, false, "-n", "prod")
+			guessed := analyze(t, manifest, format, false)
+
+			// What nothing links is not drawn.
+			assertNamed(t, given, resources{
+				present: []string{"Deployment/mine", "Secret/creds", "ServiceAccount/bot"},
+				absent:  []string{"Deployment/other"},
+			})
+			assertNamed(t, guessed, resources{present: []string{"Deployment/mine", "Deployment/other"}})
+		})
+	}
+
+	t.Run("tree", func(t *testing.T) {
+		code, stdout, stderr := run(t, manifest, "analyze", "-n", "prod")
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.Contains(t, stdout, "prod/Secret/creds")
+		assert.Contains(t, stdout, "staging/ServiceAccount/bot")
+		assert.NotContains(t, stdout, "staging/Secret/creds")
+		assert.NotContains(t, stdout, "Deployment/other")
+	})
+}
+
+func TestCheckCommand_NamespaceGiven(t *testing.T) {
+	const (
+		secretGone  = "prod/Deployment/web -> prod/Secret/creds (envFrom)"
+		subjectGone = "prod/RoleBinding/read -> staging/ServiceAccount/bot (subject)"
+	)
+	lines := map[string]func(finding string) string{
+		formatText: func(f string) string { return "ERROR " + f + ": not in input\n" },
+		formatGitHub: func(f string) string {
+			return "title=cartographer::" + f + ": not in input"
+		},
+	}
+
+	for _, format := range reportFormats {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, givenManifest(""), "check", "-n", "prod", "-o", format)
+
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Empty(t, stderr)
+			if format == formatJSON {
+				assertJSONReport(t, []byte(stdout), wantReport{found: []string{secretGone, subjectGone}})
+				return
+			}
+			assert.Contains(t, stdout, lines[format](secretGone))
+			assert.Contains(t, stdout, lines[format](subjectGone))
+		})
+
+		t.Run(format+" without -n", func(t *testing.T) {
+			code, stdout, stderr := run(t, givenManifest(""), "check", "-o", format)
+
+			assert.Equal(t, exitOK, code, stderr)
+			assert.Empty(t, stderr)
+			assert.NotContains(t, stdout, "Secret/creds")
+			assert.NotContains(t, stdout, "ServiceAccount/bot")
+		})
+	}
+}
+
+func TestCheckCommand_NamespaceGiven_Cases(t *testing.T) {
+	mount := "apiVersion: v1\nkind: Pod\nmetadata: {name: once}\n" +
+		"spec: {volumes: [{name: v, secret: {secretName: creds}}]}\n---\n" +
+		"apiVersion: v1\nkind: Secret\nmetadata: {name: creds, namespace: staging}\n"
+	// Nothing but the subject says staging.
+	subject := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: bot}\n---\n" +
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: {name: reader}\n---\n" +
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: read}\n" +
+		"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}\n" +
+		"subjects: [{kind: ServiceAccount, name: bot, namespace: staging}]\n"
+
+	t.Run("the default namespace given by name", func(t *testing.T) {
+		assertCheck(t, mount, wantReport{
+			found:   []string{"default/Pod/once -> default/Secret/creds (volume)"},
+			summary: "1 broken reference",
+			line:    1,
+		}, "-n", "default")
+	})
+
+	t.Run("a target that writes the given namespace", func(t *testing.T) {
+		assertCheck(t, strings.Replace(mount, "staging", "prod", 1), wantReport{}, "-n", "prod")
+	})
+
+	// As for any reference into a namespace that the input has nothing of.
+	t.Run("a subject in a namespace that the input lacks is external", func(t *testing.T) {
+		assertCheck(t, subject, wantReport{
+			skipped: []string{"prod/RoleBinding/read -> staging/ServiceAccount/bot (subject) external"},
+			summary: "0 broken references; 1 skipped (1 external)",
+		}, "-n", "prod")
+	})
+}
+
+func TestDiffCommand_NamespaceGiven(t *testing.T) {
+	whole := strings.NewReplacer(
+		"name: creds, namespace: staging", "name: creds, namespace: prod",
+		"name: bot, namespace: staging", "name: bot",
+	).Replace(givenManifest(""))
+	before, after := writeTestInput(t, whole), writeTestInput(t, givenManifest(""))
+	broken := map[string]string{
+		formatText:     "! broken reference",
+		formatJSON:     `"broken":[{`,
+		formatMarkdown: "### Broken by this change",
+	}
+
+	for _, format := range diffFormats {
+		t.Run(format, func(t *testing.T) {
+			out := assertDiff(t, exitFound, "", before, after, "-n", "prod", "-o", format)
+
+			assert.Contains(t, strings.Join(strings.Fields(out), ""), strings.ReplaceAll(broken[format], " ", ""))
+			assert.Contains(t, out, "prod/Secret/creds")
+			assert.Contains(t, out, "staging/ServiceAccount/bot")
+		})
+
+		t.Run(format+" without -n", func(t *testing.T) {
+			out := assertDiff(t, exitFound, "", before, after, "-o", format)
+
+			assert.NotContains(t, out, "! broken")
+			assert.NotContains(t, out, "### Broken")
+			if format == formatJSON {
+				assert.Contains(t, strings.Join(strings.Fields(out), ""), `"broken":[]`)
+			}
+		})
+
+		t.Run(format+" of one manifest with and without its namespaces", func(t *testing.T) {
+			unwritten, written := writeTestInput(t, givenManifest("")), writeTestInput(t, givenManifest("prod"))
+
+			out := assertDiff(t, exitOK, "", unwritten, written, "-n", "prod", "-o", format)
+
+			assert.NotContains(t, out, "Secret/creds")
+		})
+	}
+}
+
+func TestWhyCommand_NamespaceGiven(t *testing.T) {
+	file := writeTestInput(t, givenManifest(""))
+
+	t.Run("the missing Secret of the given namespace is what is used", func(t *testing.T) {
+		out := assertWhy(t, "", "prod/Secret/creds", "--file", file, "-n", "prod")
+
+		assert.Contains(t, out, "Deployment/web")
+	})
+
+	t.Run("nothing uses the one written elsewhere", func(t *testing.T) {
+		out := assertWhy(t, "", "staging/Secret/creds", "--file", file, "-n", "prod")
+
+		assert.Equal(t, "nothing in the input depends on staging/Secret/creds\n", out)
+	})
+
+	t.Run("without -n it is used", func(t *testing.T) {
+		out := assertWhy(t, "", "staging/Secret/creds", "--file", file)
+
+		assert.Contains(t, out, "Deployment/web")
+	})
+}
+
+// Only -n on file input says where an object that omits its namespace is.
+func TestInputOptions_NamespaceGiven(t *testing.T) {
+	file := writeTestInput(t, givenManifest(""))
+
+	t.Run("a file with -n", func(t *testing.T) {
+		assert.True(t, loadInput(t, config{}, "", file, "-n", "prod").namespaceGiven)
+	})
+
+	t.Run("a file without -n", func(t *testing.T) {
+		assert.False(t, loadInput(t, config{}, "", file).namespaceGiven)
+	})
+
+	t.Run("a cluster, whose objects all write theirs", func(t *testing.T) {
+		isolate(t)
+		serveCluster(t, func(string) int { return 200 })
+
+		assert.False(t, loadInput(t, config{}, "", "", "--cluster", "-n", "prod").namespaceGiven)
+	})
+}
