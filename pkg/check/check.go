@@ -162,11 +162,11 @@ type Report struct {
 	// controller. Their objects have the reference all the same, which Changes
 	// needs.
 	copies []Finding
-	// namesLater holds the names of parts that are declared and are filled in
-	// later, and met the subjects that ask for one of those and have it. Changes
-	// needs both to see one go.
-	met        map[Finding]bool
-	namesLater map[partName]bool
+	// laterAsked holds, for each candidate that asks for a name that is filled in
+	// later, that name, and laterWritten every such name that the input writes
+	// anywhere. Changes needs both.
+	laterAsked   map[Finding]string
+	laterWritten map[string]bool
 	// made holds the IDs of what something in the input makes, declared or not.
 	// Changes needs it to see a maker go.
 	made map[string]bool
@@ -190,6 +190,10 @@ type Options struct {
 	// them does not exist, so none is external, and every name is read as it is
 	// written, with any "${...}" in it.
 	Complete bool
+	// AsWritten reads a name that is asked for as it is written, with any
+	// "${...}" in it, as Changes needs. One that is declared may still be what a
+	// plain name asks for.
+	AsWritten bool
 	// AssumeExists matches targets that exist although the input lacks them.
 	AssumeExists []dependency.Pattern
 	// Baseline lists findings that are already known.
@@ -248,10 +252,8 @@ type checker struct {
 	clusterKinds map[schema.GroupKind]bool
 	ignores      map[dependency.Ref][]dependency.Pattern
 	baseline     map[Finding]bool
-	// asked, met and namesLater become those of Report.
-	asked      map[targetPortName][]string
-	met        map[Finding]bool
-	namesLater map[partName]bool
+	// asked becomes Report.asked.
+	asked map[targetPortName][]string
 	// made holds the objects that something in the input makes, declared or not.
 	made map[dependency.Ref]bool
 	// The links of the graph, as the rules about parts of objects look them up:
@@ -265,7 +267,8 @@ type checker struct {
 func Run(g *dependency.Graph, opts Options) Report {
 	c := newChecker(g, opts)
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
-		Sources: sourcesByID(g, opts.Sources), asked: c.asked, met: c.met, namesLater: c.namesLater, made: idsOf(c.made)}
+		Sources: sourcesByID(g, opts.Sources), asked: c.asked, made: idsOf(c.made),
+		laterAsked: make(map[Finding]string), laterWritten: c.writtenLater(g)}
 
 	matched := make(map[Finding]bool)
 	c.addCandidates(&report, matched, c.candidates(g))
@@ -341,6 +344,7 @@ func (c *checker) addCandidates(report *Report, matched map[Finding]bool, found 
 	for _, x := range found {
 		f := x.finding()
 		matched[f] = true
+		c.noteLater(report, f, x.to.Name)
 		c.file(report, needed, x.from, f, c.escape(x))
 	}
 }
@@ -361,6 +365,7 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 	}
 	for _, x := range found {
 		matched[x.finding] = true
+		c.noteLater(report, x.finding, x.finding.partValue())
 		c.file(report, needed, x.from, x.finding, c.partEscape(x))
 	}
 }
@@ -398,7 +403,6 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 		ignores:      make(map[dependency.Ref][]dependency.Pattern),
 		baseline:     make(map[Finding]bool, len(opts.Baseline)),
 		asked:        make(map[targetPortName][]string),
-		met:          make(map[Finding]bool),
 		made:         make(map[dependency.Ref]bool),
 		targets:      make(map[targetLink][]dependency.Ref),
 		selected:     make(map[dependency.Ref][]dependency.Ref),
@@ -407,7 +411,6 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 	for _, e := range g.Edges {
 		c.index(e)
 	}
-	c.namesLater = c.declaredLater(g)
 	withCRD := kindsWithCRD(g, opts.ScopeFrom)
 	for _, n := range g.Nodes {
 		// A derived graph may have left out the maker and its link.
@@ -507,7 +510,7 @@ func (c *checker) escape(x candidate) string {
 	// that a StatefulSet creates later.
 	case x.reason.Optional || x.reason.Name == "claimRef" && x.from.GroupKind == persistentVolumeKind:
 		return whyOptional
-	case c.filledLater(x.to.Name):
+	case !c.opts.AsWritten && c.filledLater(x.to.Name):
 		return whyPlaceholder
 	case c.opts.Read != nil && !c.opts.Read(x.to.GroupKind):
 		return whyUnread
@@ -531,7 +534,7 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
-	case c.partFilledLater(x.finding):
+	case !c.opts.AsWritten && c.partFilledLater(x.finding):
 		return whyPlaceholder
 	case x.unread:
 		return whyUnread
@@ -564,17 +567,6 @@ func (c *checker) filledLater(name string) bool {
 // is filled in later.
 func (c *checker) partFilledLater(f Finding) bool {
 	return slices.ContainsFunc([]string{f.Key, f.Port, f.Section}, c.filledLater)
-}
-
-// meet notes that the input has what f asks for, when that is a part with a name
-// that is filled in later and one of holders declares that name. A part is also
-// taken to be there when it cannot be told, which has not met the name.
-func (c *checker) meet(f Finding, holders ...dependency.Ref) {
-	name := f.partValue()
-	declares := func(r dependency.Ref) bool { return c.namesLater[partName{r.ID(), name}] }
-	if slices.ContainsFunc(holders, declares) {
-		c.met[f.subject()] = true
-	}
 }
 
 // matches reports whether what is declared under the name declared may be what

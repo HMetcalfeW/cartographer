@@ -44,7 +44,6 @@ func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
 		for _, name := range scrapedPorts(objs, field) {
 			at := blame(name)
 			if len(at) == 0 {
-				c.meet(Finding{From: n.ID(), Reason: reasonSelector, Port: name}, linked...)
 				continue
 			}
 			// Excluded only when all at fault are, as for a targetPort, which has

@@ -509,6 +509,51 @@ metadata: {name: "${SA}", namespace: ops}
 
 		assert.Empty(t, referenceLines(assertDiff(t, exitFound, "", before, more)))
 	})
+
+	// Only one of a consumer and its target may write metadata.namespace.
+	bare := strings.NewReplacer(", namespace: shop}", "}")
+	for _, side := range []struct {
+		name, before, after, from, to string
+	}{
+		{
+			name: "the target writes no namespace", before: consumers + bare.Replace(targets), after: consumers,
+			from: "shop/Deployment/api", to: "shop/ConfigMap/${APP}-cfg",
+		},
+		{
+			name: "the consumer writes no namespace", before: bare.Replace(consumers) + targets,
+			after: bare.Replace(consumers),
+			from:  "default/Deployment/api", to: "default/ConfigMap/${APP}-cfg",
+		},
+	} {
+		before, after := writeTestInput(t, side.before), writeTestInput(t, side.after)
+
+		t.Run(side.name+" "+formatText, func(t *testing.T) {
+			got := referenceLines(assertDiff(t, exitFound, "", before, after))
+
+			assert.Contains(t, got, "! broken reference "+side.from+" -> "+side.to+" (envFrom): not in input\n")
+		})
+		t.Run(side.name+" "+formatJSON, func(t *testing.T) {
+			var doc struct{ Broken, Fixed []struct{ To string } }
+			decode(t, assertDiff(t, exitFound, "", before, after, "-o", "json"), &doc)
+
+			assert.Contains(t, doc.Broken, struct{ To string }{side.to})
+			assert.Empty(t, doc.Fixed)
+		})
+		t.Run(side.name+" "+formatMarkdown, func(t *testing.T) {
+			got := assertDiff(t, exitFound, "", before, after, "-o", "markdown")
+
+			assert.Contains(t, got, "### Broken by this change")
+			assert.Contains(t, got, "${APP}-cfg")
+			assert.NotContains(t, got, "Fixes ")
+		})
+	}
+	// Nothing was ever there, with or without a namespace.
+	t.Run("never there and no namespace", func(t *testing.T) {
+		before := writeTestInput(t, bare.Replace(consumers))
+		more := writeTestInput(t, bare.Replace(consumers)+configMapNamed("other"))
+
+		assert.Empty(t, referenceLines(assertDiff(t, exitFound, "", before, more)))
+	})
 }
 
 // What the change no longer makes was there, so diff reports it.

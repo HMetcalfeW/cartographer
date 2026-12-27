@@ -1,11 +1,16 @@
 package check_test
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
+	"path"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
@@ -15,6 +20,9 @@ import (
 // fromCluster is the run over a cluster that was read for every kind, which
 // holds names as they are.
 var fromCluster = check.Options{Read: func(schema.GroupKind) bool { return true }, Complete: true}
+
+// asWritten is how diff runs check.
+var asWritten = check.Options{AsWritten: true}
 
 // reading is a Deployment shop/in whose container has the fields.
 func reading(fields string) string {
@@ -54,6 +62,13 @@ func TestRun_PlaceholderObjectNames(t *testing.T) {
 			opts: check.Options{AssumeExists: patterns(t, "ConfigMap/*")}, to: "${X}", why: "placeholder"},
 		{name: "before the baseline", manifest: envFromMap("${X}"),
 			opts: check.Options{Baseline: []check.Finding{missing("${X}")}}, to: "${X}", why: "placeholder"},
+		{name: "as written", manifest: envFromMap("${X}"), opts: asWritten, to: "${X}"},
+		{name: "as written and optional", manifest: optional, opts: asWritten, to: "${X}", why: "optional"},
+		{name: "as written and annotated", manifest: annotated, opts: asWritten, to: "${X}", why: "annotated"},
+		{name: "as written and assumed", manifest: envFromMap("${X}"),
+			opts: check.Options{AsWritten: true, AssumeExists: patterns(t, "ConfigMap/*")}, to: "${X}", why: "assumed"},
+		{name: "as written and baselined", manifest: envFromMap("${X}"),
+			opts: check.Options{AsWritten: true, Baseline: []check.Finding{missing("${X}")}}, to: "${X}", why: "baselined"},
 		{name: "read from a cluster", manifest: envFromMap("${X}"), opts: fromCluster, to: "${X}"},
 		{name: "in a complete input", manifest: envFromMap("${X}"), opts: check.Options{Complete: true}, to: "${X}"},
 	}
@@ -177,6 +192,7 @@ func TestRun_PlaceholderAskedNames(t *testing.T) {
 			why         string
 		}{
 			{"filled in later", "${P}", check.Options{}, "placeholder"},
+			{"filled in later, as written", "${P}", asWritten, ""},
 			{"a part filled in later", "a-${P}", check.Options{}, "placeholder"},
 			{"a dollar name", "$NAME", check.Options{}, ""},
 			{"a dollar in parentheses", "$(NAME)", check.Options{}, ""},
@@ -261,13 +277,15 @@ func assertDeclaredNames(t *testing.T, later string, silent bool) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := build(t, tt.manifests...)
 
-			report := check.Run(g, check.Options{})
+			for _, opts := range []check.Options{{}, asWritten} {
+				report := check.Run(g, opts)
 
-			if silent {
-				assertNothing(t, report)
-			} else {
-				assert.Len(t, report.Findings, tt.inCluster)
-				assert.Empty(t, report.Skipped)
+				if silent {
+					assertNothing(t, report)
+				} else {
+					assert.Len(t, report.Findings, tt.inCluster)
+					assert.Empty(t, report.Skipped)
+				}
 			}
 			assert.Len(t, check.Run(g, fromCluster).Findings, tt.inCluster)
 		})
@@ -423,6 +441,115 @@ func TestRun_PlaceholderImages(t *testing.T) {
 	}
 }
 
+// A cluster holds every name as it is, with or without the option.
+func TestRun_PlaceholderAsWrittenFromCluster(t *testing.T) {
+	g := build(t, envFromMap("${X}"), listenerGateway("shop", `"${N}"`),
+		attached("HTTPRoute", "shop", "{name: gw, sectionName: https}"))
+	opts := fromCluster
+	opts.AsWritten = true
+
+	report := check.Run(g, opts)
+
+	assert.Len(t, report.Findings, 2)
+	assert.Equal(t, check.Run(g, fromCluster), report)
+}
+
+// changesOf is what Changes says of two inputs, run as diff runs them.
+func changesOf(t *testing.T, old, changed []string) (broken, fixed []dependency.ReferenceChange) {
+	t.Helper()
+	before, after := build(t, old...), build(t, changed...)
+	return check.Changes(check.Run(before, asWritten), check.Run(after, asWritten),
+		check.Run(after, check.Options{AsWritten: true, Complete: true}), dependency.Compare(before, after))
+}
+
+// changesBetween is the sentences of changesOf, which it also holds against what
+// the same inputs with plain names give. No input of it may declare a name that
+// is filled in later where a plain one is asked for.
+func changesBetween(t *testing.T, old, changed []string) (broken, fixed []string) {
+	t.Helper()
+	b, f := changesOf(t, old, changed)
+	assertAsPlain(t, old, changed, b, f)
+	return references(b), references(f)
+}
+
+// filledName matches a "${...}", and first what makes it a protocol, which is no
+// name.
+var filledName = regexp.MustCompile(`(protocol: "?)?\$\{[^}]*\}`)
+
+// plainNames holds the plain name that stands for each "${...}" name.
+type plainNames map[string]string
+
+func (p plainNames) replace(manifests []string) []string {
+	out := make([]string, len(manifests))
+	for i, manifest := range manifests {
+		out[i] = filledName.ReplaceAllStringFunc(manifest, func(s string) string {
+			if strings.HasPrefix(s, "protocol:") {
+				return s
+			}
+			if p[s] == "" {
+				p[s] = fmt.Sprintf("plain%dq", len(p))
+			}
+			return p[s]
+		})
+	}
+	return out
+}
+
+// restore puts back each "${...}" that s has a plain name for.
+func (p plainNames) restore(s string) string {
+	for later, plain := range p {
+		s = strings.ReplaceAll(s, plain, later)
+	}
+	return s
+}
+
+// askedName is the name that c asks for.
+func askedName(t *testing.T, c dependency.ReferenceChange) string {
+	t.Helper()
+	data, err := json.Marshal(c.JSON)
+	require.NoError(t, err)
+	var f check.Finding
+	require.NoError(t, json.Unmarshal(data, &f))
+	return cmp.Or(f.Key, f.Port, f.Section, path.Base(f.To))
+}
+
+// assertAsPlain holds broken and fixed against what diff says of old and changed
+// with plain names. Nothing may be listed that is not listed then, and what is
+// left out is a "${...}" name: a broken one that old writes nowhere, or a fixed
+// one.
+func assertAsPlain(t *testing.T, old, changed []string, broken, fixed []dependency.ReferenceChange) {
+	t.Helper()
+	names := plainNames{}
+	plainBroken, plainFixed := changesOf(t, names.replace(old), names.replace(changed))
+	text := docs(old...)
+
+	for _, side := range []struct {
+		kind       string
+		got, plain []dependency.ReferenceChange
+		mayLack    func(asked string) bool
+	}{
+		{"broken", broken, plainBroken, func(asked string) bool { return !strings.Contains(text, asked) }},
+		{"fixed", fixed, plainFixed, func(string) bool { return true }},
+	} {
+		left := make(map[string]int)
+		for _, line := range references(side.got) {
+			left[line]++
+		}
+		for _, c := range side.plain {
+			line := names.restore(references([]dependency.ReferenceChange{c})[0])
+			if left[line] > 0 {
+				left[line]--
+				continue
+			}
+			asked := names.restore(askedName(t, c))
+			assert.True(t, strings.Contains(asked, "${") && side.mayLack(asked), "%s left out: %s", side.kind, line)
+		}
+		for line, n := range left {
+			assert.Zero(t, n, "%s only with a filled in name: %s", side.kind, line)
+		}
+	}
+}
+
 func TestChanges_Placeholder(t *testing.T) {
 	const gone = "shop/Deployment/in -> shop/ConfigMap/gone (envFrom): not in input"
 
@@ -438,24 +565,12 @@ func TestChanges_Placeholder(t *testing.T) {
 		{name: "it replaces a plain name", before: envFromMap("gone"), after: envFromMap("${X}"), fixed: []string{gone}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			before, after := build(t, tt.before), build(t, tt.after)
+			broken, fixed := changesBetween(t, []string{tt.before}, []string{tt.after})
 
-			broken, fixed := check.Changes(check.Run(before, check.Options{}), check.Run(after, check.Options{}),
-				check.Run(after, check.Options{Complete: true}), dependency.Compare(before, after))
-
-			assert.Equal(t, tt.broken, references(broken))
-			assert.Equal(t, tt.fixed, references(fixed))
+			assert.Equal(t, tt.broken, broken)
+			assert.Equal(t, tt.fixed, fixed)
 		})
 	}
-}
-
-// changesBetween is what Changes says of two inputs, run as diff runs them.
-func changesBetween(t *testing.T, old, changed []string) (broken, fixed []string) {
-	t.Helper()
-	before, after := build(t, old...), build(t, changed...)
-	b, f := check.Changes(check.Run(before, check.Options{}), check.Run(after, check.Options{}),
-		check.Run(after, check.Options{Complete: true}), dependency.Compare(before, after))
-	return references(b), references(f)
 }
 
 // A target that the change removes was there under the very name, so the break
@@ -489,6 +604,7 @@ func TestChanges_PlaceholderTargetRemoved(t *testing.T) {
 		{"optional", []string{optional, cfg}, []string{optional}, nil},
 		{"annotated", []string{annotated, cfg}, []string{annotated}, nil},
 		{"never there", []string{reads, spare}, []string{reads}, nil},
+		{"arrives", []string{reads}, []string{reads, cfg}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			broken, fixed := changesBetween(t, tt.before, tt.after)
@@ -499,52 +615,65 @@ func TestChanges_PlaceholderTargetRemoved(t *testing.T) {
 	}
 }
 
-// Each row asks for the name ${P}, of something that declares a name.
-func TestChanges_PlaceholderPartRemoved(t *testing.T) {
-	const asked = `"${P}"`
+// partRow asks for a name of something that declares another.
+type partRow struct {
+	name      string
+	manifests func(declared string) []string
+	line      string
+}
+
+// partRows are the rows that ask for name, with the line that says it is not
+// there.
+func partRows(name string) []partRow {
+	asked := fmt.Sprintf("%q", name)
+	// A port that a selector leads to is named without quotes.
+	section, key := fmt.Sprintf("section %q", name), fmt.Sprintf("key %q", name)
+	quoted := fmt.Sprintf("port %q", name)
 	keys := func(name string) string {
 		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop}\ndata: {" + name + ": x, z: x}"
 	}
-	for _, row := range []struct {
-		name      string
-		manifests func(declared string) []string
-		line      string
-	}{
+	return []partRow{
 		{"a probe", func(declared string) []string {
 			return []string{reading("ports: [{name: " + declared + ", containerPort: 80}], " +
 				"readinessProbe: {httpGet: {port: " + asked + "}}")}
-		}, `shop/Deployment/in (readinessProbe): port "${P}" not in its container`},
+		}, "shop/Deployment/in (readinessProbe): " + quoted + " not in its container"},
 		{"a lifecycle hook", func(declared string) []string {
 			return []string{reading("ports: [{name: " + declared + ", containerPort: 80}], " +
 				"lifecycle: {preStop: {httpGet: {port: " + asked + "}}}")}
-		}, `shop/Deployment/in (preStop): port "${P}" not in its container`},
+		}, "shop/Deployment/in (preStop): " + quoted + " not in its container"},
 		{"a targetPort", func(declared string) []string {
 			return []string{portService("{selector: {app: web}, ports: [{port: 80, targetPort: " + asked + "}]}"),
 				portPod("web", listening(declared))}
-		}, "shop/Service/web -> shop/Pod/web (selector): port ${P} not in input"},
+		}, "shop/Service/web -> shop/Pod/web (selector): port " + name + " not in input"},
 		{"an Ingress port name", func(declared string) []string {
 			return []string{ingress("{service: {name: web, port: {name: " + asked + "}}}"),
 				portService("{ports: [{port: 80, name: " + declared + "}]}")}
-		}, "shop/Ingress/in -> shop/Service/web (ingressBackend): port ${P} not in input"},
+		}, "shop/Ingress/in -> shop/Service/web (ingressBackend): port " + name + " not in input"},
 		{"a ServiceMonitor", func(declared string) []string {
 			return []string{serviceMonitor(asked), scraped("web", "shop", "[{name: "+declared+", port: 80}]")}
-		}, "shop/ServiceMonitor.monitoring.coreos.com/m -> shop/Service/web (selector): port ${P} not in input"},
+		}, "shop/ServiceMonitor.monitoring.coreos.com/m -> shop/Service/web (selector): port " + name + " not in input"},
 		{"a PodMonitor", func(declared string) []string {
 			return []string{podMonitor(asked), app("apps/v1", "Deployment", "web", declared)}
-		}, "shop/PodMonitor.monitoring.coreos.com/m -> shop/Deployment/web (selector): port ${P} not in input"},
+		}, "shop/PodMonitor.monitoring.coreos.com/m -> shop/Deployment/web (selector): port " + name + " not in input"},
 		{"a listener", func(declared string) []string {
 			return []string{attached("HTTPRoute", "shop", "{name: gw, sectionName: "+asked+"}"),
 				listenerGateway("shop", "other", declared)}
-		}, `shop/HTTPRoute/in -> shop/Gateway/gw (parentRef): section "${P}" not in input`},
+		}, "shop/HTTPRoute/in -> shop/Gateway/gw (parentRef): " + section + " not in input"},
 		{"a key of env", func(declared string) []string {
 			return []string{reading("env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: " + asked + "}}}]"),
 				keys(declared)}
-		}, `shop/Deployment/in -> shop/ConfigMap/cfg (env): key "${P}" not in input`},
+		}, "shop/Deployment/in -> shop/ConfigMap/cfg (env): " + key + " not in input"},
 		{"a key of a volume", func(declared string) []string {
 			return []string{inShop("v1", "Pod", "{containers: [{name: c, image: app:1}], volumes: "+
 				"[{name: v, configMap: {name: cfg, items: [{key: "+asked+", path: p}]}}]}"), keys(declared)}
-		}, `shop/Pod/in -> shop/ConfigMap/cfg (volume): key "${P}" not in input`},
-	} {
+		}, "shop/Pod/in -> shop/ConfigMap/cfg (volume): " + key + " not in input"},
+	}
+}
+
+// Each row asks for the name ${P}, of something that declares a name.
+func TestChanges_PlaceholderPartRemoved(t *testing.T) {
+	const asked = `"${P}"`
+	for _, row := range partRows("${P}") {
 		for _, tt := range []struct {
 			name, before, after string
 			broken              bool
@@ -564,6 +693,36 @@ func TestChanges_PlaceholderPartRemoved(t *testing.T) {
 				}
 				assert.Equal(t, want, broken)
 				assert.Empty(t, fixed)
+			})
+		}
+	}
+}
+
+// A declared "${...}" may be what a plain name asks for, so plain names say
+// something else and these are not held against them.
+func TestChanges_PlaceholderDeclaredPart(t *testing.T) {
+	const later = `"${N}"`
+	for _, row := range partRows("http") {
+		for _, tt := range []struct {
+			name, before, after string
+			broken, fixed       bool
+		}{
+			{name: "the name is filled in later now", before: "http", after: later},
+			{name: "the filled in name gets another", before: later, after: "web", broken: true},
+			{name: "a name that may be it comes", before: "web", after: later, fixed: true},
+		} {
+			t.Run(row.name+" "+tt.name, func(t *testing.T) {
+				broken, fixed := changesOf(t, row.manifests(tt.before), row.manifests(tt.after))
+
+				var wantBroken, wantFixed []string
+				if tt.broken {
+					wantBroken = []string{row.line}
+				}
+				if tt.fixed {
+					wantFixed = []string{row.line}
+				}
+				assert.Equal(t, wantBroken, references(broken))
+				assert.Equal(t, wantFixed, references(fixed))
 			})
 		}
 	}
@@ -635,9 +794,11 @@ func TestChanges_PlaceholderPartMoved(t *testing.T) {
 		{"a reference that was broken before", []string{probed(later)}, []string{probed("gone")}, nil},
 		{"a monitor selected only what may have any port",
 			[]string{podMonitor(later), custom},
-			[]string{podMonitor(later), app("apps/v1", "Deployment", "web", "x")}, nil},
+			[]string{podMonitor(later), app("apps/v1", "Deployment", "web", "x")},
+			[]string{"shop/PodMonitor.monitoring.coreos.com/m -> shop/Deployment/web (selector): port ${P} not in input"}},
 		{"a Gateway had no listener",
-			[]string{listeners, listenerGateway("shop")}, []string{listeners, listenerGateway("shop", "http")}, nil},
+			[]string{listeners, listenerGateway("shop")}, []string{listeners, listenerGateway("shop", "http")},
+			[]string{`shop/HTTPRoute/in -> shop/Gateway/gw (parentRef): section "${P}" not in input`}},
 		{"a protocol never had the port",
 			[]string{twice, portPod("web", listening(later))}, []string{twice, portPod("web", listening(later))}, nil},
 	} {
@@ -786,4 +947,120 @@ func TestChanges_PlaceholderKeyMakerRemoved(t *testing.T) {
 		assert.Empty(t, broken)
 		assert.Empty(t, fixed)
 	})
+}
+
+// Only one of the consumer and its target may write metadata.namespace, as with
+// manifests that are applied into a namespace.
+func TestChanges_PlaceholderOneNamespace(t *testing.T) {
+	const cfg = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: \"${APP}-cfg\", namespace: shop}"
+	bare := func(manifest string) string { return replaceOnce(t, manifest, ", namespace: shop", "") }
+	reads, spare := envFromMap("${APP}-cfg"), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: spare}"
+
+	for _, tt := range []struct {
+		name          string
+		before, after []string
+		broken        []string
+	}{
+		{"only the consumer writes it", []string{reads, bare(cfg)}, []string{reads},
+			[]string{"shop/Deployment/in -> shop/ConfigMap/${APP}-cfg (envFrom): not in input"}},
+		{"only the target writes it", []string{bare(reads), cfg}, []string{bare(reads)},
+			[]string{"default/Deployment/in -> default/ConfigMap/${APP}-cfg (envFrom): not in input"}},
+		{"never there", []string{bare(reads), spare}, []string{bare(reads)}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := changesBetween(t, tt.before, tt.after)
+
+			assert.Equal(t, tt.broken, broken)
+			assert.Empty(t, fixed)
+		})
+	}
+}
+
+// The change asks a selector for another name or protocol, and drops a workload
+// or a port with it.
+func TestChanges_PlaceholderSelectorPort(t *testing.T) {
+	const (
+		p, q = `"${P}"`, `"${Q}"`
+		line = "shop/Service/web -> shop/Pod/w1 (selector): "
+	)
+	service := func(port, protocol string) string {
+		return portService("{selector: {app: web}, ports: [{port: 80, protocol: " + protocol + ", targetPort: " +
+			port + "}]}")
+	}
+	port := func(name, protocol string) string {
+		return "{containerPort: 80, name: " + name + ", protocol: " + protocol + "}"
+	}
+	pod := func(name string, ports ...string) string {
+		return portPod(name, "{containers: [{name: c, ports: ["+strings.Join(ports, ", ")+"]}]}")
+	}
+	w1 := pod("w1", port(p, "TCP"))
+
+	for _, tt := range []struct {
+		name          string
+		before, after []string
+		broken        []string
+	}{
+		{"a new name, and the pod that has it goes",
+			[]string{service(p, "TCP"), w1, pod("w2", port(q, "TCP"))}, []string{service(q, "TCP"), w1},
+			[]string{line + "port ${Q} not in input"}},
+		{"a new name, and the port that has it goes",
+			[]string{service(p, "TCP"), pod("w1", port(p, "TCP"), port(q, "TCP"))}, []string{service(q, "TCP"), w1},
+			[]string{line + "port ${Q} not in input"}},
+		{"a new name that was written nowhere, and a pod goes",
+			[]string{service(p, "TCP"), w1, pod("w2", port("x", "TCP"))}, []string{service(q, "TCP"), w1}, nil},
+		{"UDP, and the pod keeps TCP",
+			[]string{service(p, "TCP"), w1}, []string{service(p, "UDP"), w1},
+			[]string{line + "UDP port ${P} not in input"}},
+		{"UDP, and the pod drops its UDP port",
+			[]string{service(p, "TCP"), pod("w1", port(p, "TCP"), port(p, "UDP"))}, []string{service(p, "UDP"), w1},
+			[]string{line + "UDP port ${P} not in input"}},
+		{"UDP, and the pod with a UDP port goes",
+			[]string{service(p, "TCP"), w1, pod("w2", port(p, "UDP"))}, []string{service(p, "UDP"), w1},
+			[]string{line + "UDP port ${P} not in input"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := changesBetween(t, tt.before, tt.after)
+
+			assert.Equal(t, tt.broken, broken)
+			assert.Empty(t, fixed)
+		})
+	}
+}
+
+// A name that OLD writes nowhere was never there to lose.
+func TestChanges_PlaceholderWritten(t *testing.T) {
+	const cfg = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop}\ndata: {a: x}"
+	noted := func(note string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: spare, namespace: shop, annotations: {note: " +
+			note + "}}"
+	}
+	reads := envFromMap("${APP}-cfg")
+	line := []string{"shop/Deployment/in -> shop/ConfigMap/${APP}-cfg (envFrom): not in input"}
+	idle := reading("tty: true")
+
+	for _, tt := range []struct {
+		name          string
+		before, after []string
+		broken        []string
+	}{
+		{"an object that is written nowhere", []string{idle}, []string{reads}, nil},
+		{"only a part of the name is written", []string{idle, noted(`"${APP}"`)}, []string{reads}, nil},
+		{"a key that is written nowhere", []string{idle, cfg},
+			[]string{reading(`env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: "${K}"}}}]`), cfg}, nil},
+		{"a port that is written nowhere", []string{portService("{ports: [{port: 80, name: http}]}")},
+			[]string{portService("{ports: [{port: 80, name: http}]}"),
+				ingress(`{service: {name: web, port: {name: "${P}"}}}`)}, nil},
+		{"a listener that is written nowhere", []string{listenerGateway("shop", "http")},
+			[]string{listenerGateway("shop", "http"),
+				attached("HTTPRoute", "shop", `{name: gw, sectionName: "${S}"}`)}, nil},
+		{"written only in an annotation", []string{idle, noted(`"${APP}-cfg"`)}, []string{reads}, line},
+		{"written only in a list", []string{idle, noted("x") + "\nitems: [\"${APP}-cfg\"]"}, []string{reads}, line},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := changesBetween(t, tt.before, tt.after)
+
+			assert.Equal(t, tt.broken, broken)
+			assert.Empty(t, fixed)
+		})
+	}
 }

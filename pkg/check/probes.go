@@ -50,16 +50,13 @@ func (c *checker) missingProbePorts(g *dependency.Graph) []partCandidate {
 		containers, asked := readContainers(g.Objects(n.Ref))
 		for _, a := range asked {
 			declared := containers[a.container]
-			f := Finding{From: n.ID(), To: n.ID(), Reason: a.reason, Port: a.port}
-			if slices.ContainsFunc(declared.ports, func(name string) bool { return c.matches(name, a.port) }) {
-				c.meet(f, n.Ref)
-				continue
-			}
 			// The operator of a custom kind may add the port, as for a targetPort.
 			added := len(declared.ports) == 0 && isCustom(n.GroupKind)
-			if !declared.whole || declared.unread || added {
+			has := func(name string) bool { return c.matches(name, a.port) }
+			if !declared.whole || declared.unread || added || slices.ContainsFunc(declared.ports, has) {
 				continue
 			}
+			f := Finding{From: n.ID(), To: n.ID(), Reason: a.reason, Port: a.port}
 			found = append(found, partCandidate{from: n.Ref, to: n.Ref, finding: f})
 		}
 	}

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
-	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 const (
@@ -223,13 +222,10 @@ func TestChanges_CopiedReferences(t *testing.T) {
 			after: []string{config(readsNone), revision(readsGone)}, broken: []string{ownsSentence}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			after := build(t, tt.after...)
+			broken, fixed := changesBetween(t, tt.before, tt.after)
 
-			broken, fixed := check.Changes(check.Run(build(t, tt.before...), check.Options{}),
-				check.Run(after, check.Options{}), check.Run(after, check.Options{Complete: true}), dependency.Diff{})
-
-			assert.Equal(t, tt.broken, references(broken))
-			assert.Equal(t, tt.fixed, references(fixed))
+			assert.Equal(t, tt.broken, broken)
+			assert.Equal(t, tt.fixed, fixed)
 		})
 	}
 }
@@ -332,13 +328,10 @@ func TestChanges_CopiedParts(t *testing.T) {
 			broken: []string{revisionID + ` -> shop/ConfigMap/cfg (env): key "a" not in input`}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			before, after := build(t, tt.before...), build(t, tt.after...)
+			broken, fixed := changesBetween(t, tt.before, tt.after)
 
-			broken, fixed := check.Changes(check.Run(before, check.Options{}), check.Run(after, check.Options{}),
-				check.Run(after, check.Options{Complete: true}), dependency.Compare(before, after))
-
-			assert.Equal(t, tt.broken, references(broken))
-			assert.Equal(t, tt.fixed, references(fixed))
+			assert.Equal(t, tt.broken, broken)
+			assert.Equal(t, tt.fixed, fixed)
 		})
 	}
 }

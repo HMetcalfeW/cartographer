@@ -2,55 +2,53 @@ package check
 
 import (
 	"cmp"
-	"maps"
-	"slices"
 	"strings"
-
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
-// partName is a key, port or listener name that the object with an ID declares.
-type partName struct{ object, name string }
-
 // partValue is the name of the key, port or listener that f is about, or "".
 func (f Finding) partValue() string { return cmp.Or(f.Key, f.Port, f.Section) }
 
-// declaredLater returns the names of parts that objects of g declare and that are
-// filled in later.
-func (c *checker) declaredLater(g *dependency.Graph) map[partName]bool {
-	later := make(map[partName]bool)
-	for _, n := range g.Nodes {
-		for _, obj := range g.Objects(n.Ref) {
-			for _, name := range declaredNames(n.GroupKind, obj) {
-				if c.filledLater(name) {
-					later[partName{n.ID(), name}] = true
-				}
+// noteLater records that f asks for name, when that is filled in later.
+func (c *checker) noteLater(report *Report, f Finding, name string) {
+	if c.filledLater(name) {
+		report.laterAsked[f] = name
+	}
+}
+
+// writtenLater returns each name of a node of g, and each string and map key of
+// its objects, that is filled in later.
+func (c *checker) writtenLater(g *dependency.Graph) map[string]bool {
+	written := make(map[string]bool)
+	note := func(s string) {
+		if c.filledLater(s) {
+			written[s] = true
+		}
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			note(v)
+		case map[string]any:
+			for key, value := range v {
+				note(key)
+				walk(value)
+			}
+		case []any:
+			for _, value := range v {
+				walk(value)
 			}
 		}
 	}
-	return later
-}
-
-// declaredNames returns the names of the keys of obj, which is of kind gk, of
-// the ports of its containers or Service, and of its listeners.
-func declaredNames(gk schema.GroupKind, obj *unstructured.Unstructured) []string {
-	var names []string
-	for _, field := range keyFields[gk] {
-		keys, _ := obj.Object[field].(map[string]any)
-		names = slices.AppendSeq(names, maps.Keys(keys))
+	for _, n := range g.Nodes {
+		note(n.Name)
+		for _, obj := range g.Objects(n.Ref) {
+			walk(obj.Object)
+		}
 	}
-	pods := podSpec(obj)
-	named := slices.Concat(
-		mappingsAt(pods, []string{"containers", "ports"}), mappingsAt(pods, []string{"initContainers", "ports"}),
-		mappingsAt(obj.Object, []string{"spec", "ports"}), mappingsAt(obj.Object, []string{"spec", "listeners"}))
-	for _, part := range named {
-		name, _ := part["name"].(string)
-		names = append(names, name)
-	}
-	return names
+	return written
 }
 
 // placeholderSpans returns where each "${...}" of s starts and ends. Braces may

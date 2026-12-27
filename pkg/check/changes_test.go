@@ -311,9 +311,9 @@ func TestChanges_Protocols(t *testing.T) {
 		onSCTP = "{containerPort: 53, name: dns, protocol: SCTP}"
 		none   = "{containerPort: 53, name: other}"
 	)
-	graph := func(s side) *dependency.Graph {
-		return build(t, portService("{selector: {app: web}, ports: ["+s.ports+"]}"),
-			portPod("web", "{containers: [{name: c, ports: ["+s.container+"]}]}"))
+	manifests := func(s side) []string {
+		return []string{portService("{selector: {app: web}, ports: [" + s.ports + "]}"),
+			portPod("web", "{containers: [{name: c, ports: ["+s.container+"]}]}")}
 	}
 
 	tests := []struct {
@@ -346,14 +346,10 @@ func TestChanges_Protocols(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			before, after := graph(tt.before), graph(tt.after)
-			report := check.Run(after, check.Options{})
+			broken, fixed := changesBetween(t, manifests(tt.before), manifests(tt.after))
 
-			broken, fixed := check.Changes(check.Run(before, check.Options{}), report, report,
-				dependency.Compare(before, after))
-
-			assert.Equal(t, tt.broken, references(broken))
-			assert.Equal(t, tt.fixed, references(fixed))
+			assert.Equal(t, tt.broken, broken)
+			assert.Equal(t, tt.fixed, fixed)
 		})
 	}
 }
