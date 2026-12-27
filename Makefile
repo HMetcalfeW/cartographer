@@ -132,5 +132,5 @@ vuln:
 # Known vulnerabilities in the Alpine packages of an image, which is pulled if it is not there.
 # The Go modules are left to `make vuln`: this scanner also reports code that is never called.
 scan-image:
-	go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan image \
+	go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.8.0 scan image \
 		--x-no-default-plugins --x-plugins os/apk $(IMAGE)
