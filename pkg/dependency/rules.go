@@ -36,6 +36,7 @@ type rule struct {
 	// References: the port of an old Ingress backend is not read.
 	unrecorded bool
 	// yieldsTo is a field next to the name which is read in its place when set.
+	// Only a pod spec rule has one, and any declaration of the object may set it.
 	yieldsTo string
 }
 
@@ -317,6 +318,9 @@ func (b *builder) applyRules(src source, root any, rules []rule) {
 
 // linkReference records that src depends on ref, which r found in holder.
 func (b *builder) linkReference(src source, r rule, holder map[string]any, ref reference) {
+	if r.yieldsTo != "" && b.podSpecSets(src.ref, r.yieldsTo) {
+		return
+	}
 	to := b.resolve(ref)
 	optional, _ := holder["optional"].(bool)
 	optional = optional && r.canBeOptional
@@ -336,10 +340,25 @@ func (b *builder) linkReference(src source, r rule, holder map[string]any, ref r
 	}
 }
 
+// podSpecSets reports whether a declaration of the object ref writes the string
+// field in its pod spec.
+func (b *builder) podSpecSets(ref Ref, field string) bool {
+	return slices.ContainsFunc(b.declarations, func(d declaration) bool {
+		if d.ref != ref {
+			return false
+		}
+		// addReferences reports the error of a declaration that has one.
+		spec, _ := PodSpec(d.obj)
+		fields, _ := spec.(map[string]any)
+		value, _ := fields[field].(string)
+		return value != ""
+	})
+}
+
 // needsNoClass reports whether the storage class in holder works without a
 // StorageClass object, which Kubernetes needs only to provision a volume: on a
 // volume, on a claim of a named volume, or on one that a declared volume has
-// the class of.
+// the class of. A patch may name the volume of a claim.
 func (b *builder) needsNoClass(src source, holder map[string]any, class string) bool {
 	if src.ref.GroupKind == pvKind {
 		return true
@@ -348,6 +367,9 @@ func (b *builder) needsNoClass(src source, holder map[string]any, class string) 
 		return true
 	}
 	return slices.ContainsFunc(b.declarations, func(d declaration) bool {
+		if d.ref == src.ref && d.ref.GroupKind == pvcKind {
+			return text(d.obj.Object, "spec", "volumeName") != ""
+		}
 		return d.ref.GroupKind == pvKind && text(d.obj.Object, "spec", "storageClassName") == class
 	})
 }
@@ -356,11 +378,6 @@ func (b *builder) needsNoClass(src source, holder map[string]any, class string) 
 // means nothing.
 func (r rule) reference(src source, holder map[string]any, name string) (reference, bool) {
 	ref := reference{gk: r.target, namespace: src.namespace, name: name, referrer: src.ref}
-	if r.yieldsTo != "" {
-		if other, _ := holder[r.yieldsTo].(string); other != "" {
-			return ref, false
-		}
-	}
 	if r.typed && !refersTo(holder, r.target) {
 		return ref, false
 	}

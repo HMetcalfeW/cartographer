@@ -109,6 +109,37 @@ func TestRuleRows_ServiceAccount(t *testing.T) {
 	}
 }
 
+// A patch is another declaration of the object, and its serviceAccountName wins
+// over the old field of the base.
+func TestRuleRows_ServiceAccountOfAPatchedObject(t *testing.T) {
+	const from = "default/Deployment/web -serviceAccount-> default/ServiceAccount/"
+	web := func(spec string) string { return deployment("", spec) + "---\n" }
+	other := object("apps/v1", "Deployment", "other", "",
+		"spec: {template: {spec: {serviceAccountName: new}}}") + "---\n"
+	ofOther := "default/Deployment/other -serviceAccount-> default/ServiceAccount/new"
+
+	tests := []struct {
+		name, manifest string
+		want           []string
+	}{
+		{"the patch after the base", web("{serviceAccount: old}") + web("{serviceAccountName: new}"),
+			[]string{from + "new"}},
+		{"the patch before the base", web("{serviceAccountName: new}") + web("{serviceAccount: old}"),
+			[]string{from + "new"}},
+		{"a patch with an empty name", web("{serviceAccount: old}") + web(`{serviceAccountName: ""}`),
+			[]string{from + "old"}},
+		{"a patch without the field", web("{serviceAccount: old}") + web("{priorityClassName: \"\"}"),
+			[]string{from + "old"}},
+		{"the name of another object", web("{serviceAccount: old}") + other,
+			[]string{ofOther, from + "old"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.ElementsMatch(t, tt.want, edgeList(buildYAML(t, tt.manifest, dependency.Options{})))
+		})
+	}
+}
+
 // Kubernetes needs the StorageClass object only to provision a volume.
 func TestRuleRows_OptionalStorageClass(t *testing.T) {
 	claim := func(spec string) string { return object("v1", "PersistentVolumeClaim", "c", "", "spec: "+spec) }
@@ -141,6 +172,15 @@ func TestRuleRows_OptionalStorageClass(t *testing.T) {
 			[]string{ofVolume + optional, ofPod + optional}},
 		{"a claim that nothing explains", claim("{storageClassName: x}"), []string{ofClaim + required}},
 		{"an empty volumeName", claim(`{storageClassName: x, volumeName: ""}`), []string{ofClaim + required}},
+		{"a volumeName that a patch adds", claim("{storageClassName: x}") + "---\n" + claim("{volumeName: v}"),
+			[]string{ofClaim + optional}},
+		{"a volumeName of the base of a patch", claim("{volumeName: v}") + "---\n" + claim("{storageClassName: x}"),
+			[]string{ofClaim + optional}},
+		{"a patch with an empty volumeName", claim("{storageClassName: x}") + "---\n" + claim(`{volumeName: ""}`),
+			[]string{ofClaim + required}},
+		{"the volumeName of another claim", claim("{storageClassName: x}") + "---\n" +
+			object("v1", "PersistentVolumeClaim", "d", "", "spec: {volumeName: v}"),
+			[]string{ofClaim + required}},
 		{"a claim template that nothing explains", set("{storageClassName: x}"), []string{ofSet + required}},
 		{"a volume of another class", claim("{storageClassName: x}") + volume("{storageClassName: other}"),
 			[]string{"PersistentVolume/v -storageClass?-> StorageClass/other", ofClaim + required}},
