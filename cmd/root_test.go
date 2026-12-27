@@ -1022,8 +1022,8 @@ type krewPlugin struct {
 
 type krewAsset struct{ uri, bin string }
 
-// renderKrew renders .krew.yaml as krew-release-bot does for tag, but hashes
-// nothing.
+// renderKrew renders .krew.yaml for tag with the two functions of
+// krew-release-bot (pkg/source/template.go), but downloads nothing to hash.
 func renderKrew(t *testing.T, tag string) krewPlugin {
 	t.Helper()
 	funcs := template.FuncMap{
@@ -1035,11 +1035,12 @@ func renderKrew(t *testing.T, tag string) krewPlugin {
 			}
 			var uri strings.Builder
 			err = inner.Execute(&uri, struct{ TagName string }{tag})
-			return "uri: " + uri.String() + "\nsha256: " + strings.Repeat("0", 64), err
+			return fmt.Sprintf("uri: %s\n    sha256: %s", uri.String(), strings.Repeat("0", 64)), err
 		},
-		// The first line is indented by the column of the action.
-		"indent": func(spaces int, s string) string {
-			return strings.ReplaceAll(s, "\n", "\n"+strings.Repeat(" ", spaces))
+		"indent": func(spaces int, v string) string {
+			v = strings.ReplaceAll(v, "    sha256:", "sha256:")
+			pad := strings.Repeat(" ", spaces)
+			return strings.TrimSpace(pad + strings.ReplaceAll(v, "\n", "\n"+pad))
 		},
 	}
 	source, err := os.ReadFile("../.krew.yaml")
