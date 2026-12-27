@@ -483,6 +483,50 @@ is "succeeds" succeeded
 is "says that its own is gone" printed "is not there"
 is "deletes nothing" not deleted
 
+# ---------- linked folders ----------
+
+# snapshot DIR prints every file under it with a checksum.
+snapshot() {
+    (cd "$1" && find . -type f -exec cksum {} + | sort -k 3)
+}
+
+# start_linked NAME LINK begins a case where LINK is a link to a folder elsewhere
+# that holds files of the names that down removes. LINKED is the folder that
+# stands for build/integration-test.
+start_linked() {
+    local link="$2" elsewhere="$TMP_DIR/elsewhere"
+    start "$1" "$CLUSTER"
+    rm -rf "$elsewhere"
+    LINKED="$elsewhere"
+    [ "$link" != "$REPO/build" ] || LINKED="$elsewhere/integration-test"
+    mkdir -p "$LINKED/cache" "$(dirname "$link")"
+    echo "theirs" >"$LINKED/cache/entry"
+    echo "theirs" >"$LINKED/cartographer"
+    echo "theirs" >"$LINKED/kubeconfig"
+    ln -s "$elsewhere" "$link"
+    BEFORE=$(snapshot "$elsewhere")
+}
+
+unchanged() { [ "$(snapshot "$TMP_DIR/elsewhere")" = "$BEFORE" ]; }
+
+for link in "$REPO/build" "$REPO/build/integration-test"; do
+    name="${link#"$REPO"/}"
+    for target in integration-cluster-up integration-cluster-down integration-test; do
+        start_linked "$name is a link, $target" "$link"
+        mk "$target"
+        is "fails" not succeeded
+        is "says which folder is a link" printed "'$link' is a symlink"
+        is "leaves the linked folder as it was" unchanged
+        is "calls nothing" not test -s "$STATE/calls"
+    done
+
+    start_linked "$name is a link, clean" "$link"
+    mk clean
+    is "succeeds" succeeded
+    is "leaves the linked folder as it was" unchanged
+    is "removes the build folder" not test -e "$REPO/build"
+done
+
 # ---------- variables ----------
 
 # Every one of these points a target at something of the developer's.

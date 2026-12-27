@@ -20,6 +20,14 @@ NAMESPACE=cartographer-test
 # deletes that cluster and no other of its name.
 RECORD="$DIR/created-$CLUSTER"
 
+# A linked folder would have up write, and down remove, files somewhere else.
+for folder in "$ROOT/build" "$DIR"; do
+    if [ -L "$folder" ]; then
+        echo "  '$folder' is a symlink, so nothing is written or removed. Remove the link first." >&2
+        exit 1
+    fi
+done
+
 # Every call names the context, because the current one can be another cluster.
 # The developer's kubectl preferences and cache are left alone too.
 kc() {
