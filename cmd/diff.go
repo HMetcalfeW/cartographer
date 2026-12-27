@@ -36,7 +36,7 @@ func newDiffCmd(global *globalOptions) *cobra.Command {
 	}}
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",
-		Short: "Show which resources and links a change adds, removes or changes",
+		Short: "Show which objects and links a change adds, removes or changes",
 		Long: `Show what a change does to manifests: which objects and links it adds and
 removes, which objects it changes, and which references it breaks and fixes.
 
@@ -44,11 +44,14 @@ OLD and NEW are each a manifest file or a directory of them. One of the two may
 be "-" for stdin. diff prints the changes, and its text output is empty when
 there are none.
 
-A link is one reason that an object depends on another. Objects are matched by
-namespace, kind and name. An object has changed when anything outside its
-metadata and status differs, or its annotations do. Its own labels do not
-count. Each changed object is listed with the objects of NEW that need it, but
-not with the fields that changed.
+The output calls an object a "resource". Here a link is one reason that an
+object depends on another, so two reasons between the same two objects are two
+links.
+
+Objects are matched by namespace, kind and name. An object has changed when
+anything outside its metadata and status differs, or its annotations do.
+Its own labels do not count. Each changed object is listed with the objects of
+NEW that need it, but not with the fields that changed.
 
 ConfigMaps and Secrets whose names differ only in a Kustomize hash are matched
 too, and listed as one changed object with its old name. They are not matched

@@ -48,7 +48,7 @@ func (o *drawOptions) addFlags(cmd *cobra.Command) {
 		"Output `format`: tree, dot, mermaid, json, png or svg (default: from the extension of --out, else tree)",
 		"Write to this `file`, or to stdout with -; png and svg need it (default: stdout)")
 	fs.StringVar(&o.focus, "focus", "",
-		"Show only what surrounds the resources that match this `pattern` ([[namespace/]Kind/]name globs)")
+		"Show only what surrounds the objects that match this `pattern` ([[namespace/]Kind/]name globs)")
 	fs.IntVar(&o.depth, "depth", 1, "How many links to follow from a --focus match, in each direction")
 }
 
@@ -113,9 +113,10 @@ as one input. A file among several that holds no Kubernetes object gives a
 warning instead of an error. With --cluster, analyze reads a live cluster
 instead, and takes no PATH.
 
-By default, analyze prints a tree on stdout. A link in it is one reason that an
-object depends on another. Pods and ReplicaSets that belong to another object
-are left out unless --exclude or the config says otherwise.
+By default, analyze prints a tree on stdout. A link goes from an object to one
+that it depends on. The tree shows a link as one row, with all its reasons.
+Pods and ReplicaSets that belong to another object are left out unless
+--exclude or the config says otherwise.
 
 Use -o for another format and --out to write a file. Without -o, the extension
 of the file picks the format: .txt (tree), .dot, .gv, .mmd, .mermaid, .json,

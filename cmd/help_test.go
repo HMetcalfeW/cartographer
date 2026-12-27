@@ -8,25 +8,43 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// help returns everything that --help prints for a command, or for the root
+// without one, as one line.
+func help(t *testing.T, command ...string) string {
+	t.Helper()
+	code, stdout, stderr := run(t, "", append(command, "--help")...)
+	require.Equal(t, exitOK, code, stderr)
+	return strings.Join(strings.Fields(stdout), " ")
+}
+
 // longHelp returns the long help of a command as one line.
 func longHelp(t *testing.T, command string) string {
 	t.Helper()
-	code, stdout, stderr := run(t, "", command, "--help")
-	require.Equal(t, exitOK, code, stderr)
-	long, _, found := strings.Cut(stdout, "\nUsage:\n")
-	require.True(t, found, stdout)
-	return strings.Join(strings.Fields(long), " ")
+	long, _, found := strings.Cut(help(t, command), " Usage: ")
+	require.True(t, found, long)
+	return long
 }
 
-// The writing rule of AGENTS.md: a long help says what the exit codes mean,
-// calls a Kubernetes object an object and has no sales words.
-func TestLongHelp_WritingRule(t *testing.T) {
+// The writing rule of AGENTS.md: a long help says what the exit codes mean.
+func TestLongHelp_ExitCodes(t *testing.T) {
 	for _, command := range []string{"analyze", "check", "diff", "why"} {
 		t.Run(command, func(t *testing.T) {
-			long := longHelp(t, command)
+			assert.Contains(t, longHelp(t, command), "The exit code is 0")
+		})
+	}
+}
 
-			assert.Contains(t, long, "The exit code is 0")
-			assert.NotRegexp(t, `(?i)\bresources?\b|\b(powerful|seamless|simply)\b`, long)
+// The writing rule of AGENTS.md: help calls a Kubernetes object an object and
+// has no sales words. This covers the long help, the flag help and, through the
+// root, the Short of each command.
+func TestHelp_WritingRule(t *testing.T) {
+	const banned = `(?i)\bresources?\b|\b(powerful|seamless|simply)\b`
+	for _, command := range [][]string{nil, {"analyze"}, {"check"}, {"diff"}, {"why"}, {"version"}} {
+		t.Run(strings.Join(append([]string{"cartographer"}, command...), " "), func(t *testing.T) {
+			// Quoted, it is the word that the output of diff prints.
+			text := strings.ReplaceAll(help(t, command...), `"resource"`, "")
+
+			assert.NotRegexp(t, banned, text)
 		})
 	}
 }
@@ -43,10 +61,13 @@ func TestLongHelp_Statements(t *testing.T) {
 			want: []string{
 				"With --cluster, analyze reads a live cluster instead, and takes no PATH.",
 				"By default, analyze prints a tree on stdout.",
+				"A link goes from an object to one that it depends on. The tree shows a link as one row, " +
+					"with all its reasons.",
 				"The png and svg formats need Graphviz, and --out.",
 				"The exit code is 0 when the result is written, and 2 on an error, such as a --focus pattern " +
 					"that matches nothing.",
 			},
+			gone: []string{"is one reason that an object depends on another"},
 		},
 		{
 			command: "check",
@@ -59,12 +80,19 @@ func TestLongHelp_Statements(t *testing.T) {
 					"unless --exclude leaves out the controller. This holds for findings about objects, keys, " +
 					"ports and images.",
 				"The exit code is 0 without findings, 1 with findings, which include WARN lines, and 2 on an error.",
+				"The text output is empty when there is no finding, no skipped reference and no baseline " +
+					"entry that no longer applies.",
+				"A probe or lifecycle hook is not checked in a container that no file gives an image, as in " +
+					"a patch without its base.",
 			},
-			gone: []string{"is reported for the controller only"},
+			gone: []string{"is reported for the controller only", "empty when there is nothing to report"},
 		},
 		{
 			command: "diff",
 			want: []string{
+				`The output calls an object a "resource".`,
+				"Here a link is one reason that an object depends on another, so two reasons between the " +
+					"same two objects are two links.",
 				"check leaves out a finding that only repeats one about a controller. diff does not list it " +
 					"either, but counts it as reported. So a reference that was left out of OLD this way is not " +
 					"broken in NEW, and one that is left out of NEW is not fixed.",
@@ -80,8 +108,12 @@ func TestLongHelp_Statements(t *testing.T) {
 			command: "why",
 			want: []string{
 				"An object that the input refers to but lacks can be named too.",
-				`"why TARGET SOURCE" prints the shortest chain of links that leads from SOURCE to TARGET.`,
+				`"why TARGET SOURCE" prints the shortest chain of links that leads from SOURCE to TARGET. ` +
+					"In this form each argument must mean one object",
+				"A link goes from an object to one that it depends on, and is shown as one row, with all " +
+					"its reasons.",
 			},
+			gone: []string{"There each argument", "is one reason that an object depends on another"},
 		},
 	}
 

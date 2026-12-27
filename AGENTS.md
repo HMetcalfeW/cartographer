@@ -25,7 +25,7 @@ For command help, the README and comments:
 
 - Use plain words and short sentences.
 - For a command, say what it reads, what it prints and what its exit codes mean.
-- Use one term for one thing: an **object** is a Kubernetes object, a **reference** is what an object needs from an object (itself or a part of it), a **finding** is what `check` reports, and **skipped** is what it counts and does not report.
+- Use one term for one thing: an **object** is a Kubernetes object, a **reference** is what an object needs from an object (itself or a part of it), a **finding** is what `check` reports, and **skipped** is what it counts and does not report. A **link** goes from an object to one that it refers to, selects or owns. The tree, the pictures and `why` show one link with all its reasons. `diff` and the JSON of `analyze` list one link for each reason.
 - No sales words, such as "powerful", "seamless" or "simply".
 
 ## Testing Expectations

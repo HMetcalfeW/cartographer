@@ -57,7 +57,7 @@ func (o *inputOptions) addFlags(cmd *cobra.Command) {
 
 func (o *inputOptions) addClusterFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
-	fs.BoolVar(&o.cluster, "cluster", false, "Read resources from a live Kubernetes cluster")
+	fs.BoolVar(&o.cluster, "cluster", false, "Read objects from a live Kubernetes cluster")
 	fs.BoolVarP(&o.allNamespaces, "all-namespaces", "A", false, "Read all namespaces (requires --cluster)")
 	fs.StringVar(&o.context, "context", "", "Kubeconfig context to read (requires --cluster)")
 }
@@ -74,7 +74,7 @@ func (o *inputOptions) addObjectFlags(cmd *cobra.Command, namespaceUsage string)
 			"belong to another object ('' leaves out nothing)")
 	fs.StringArrayVar(&o.refs, "refs", nil,
 		"Kustomize configuration `file` whose nameReference list adds references, such as those of "+
-			"custom resources; repeatable")
+			"custom kinds; repeatable")
 }
 
 // validate rejects flags that do not go with each other or with paths.

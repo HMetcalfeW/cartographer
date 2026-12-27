@@ -54,7 +54,8 @@ instead, and takes no PATH.
 
 check prints each finding, and then a line that counts the findings and the
 skipped references. -o json lists each skipped reference too. The text output
-is empty when there is nothing to report.
+is empty when there is no finding, no skipped reference and no baseline entry
+that no longer applies.
 
 A key is reported when a pod reads it from a ConfigMap or Secret that is in the
 input and has no such key.
@@ -75,7 +76,8 @@ Service, and a targetPort of a headless Service. A port that a selector looks
 for is not reported on a Pod, Job or CronJob that lists no ports. The operator
 of a custom workload may add ports, so nothing is reported for a probe of a
 container there that lists none, or for a selector that finds such a workload
-without any port.
+without any port. A probe or lifecycle hook is not checked in a container that
+no file gives an image, as in a patch without its base.
 
 A "${...}" in a name is filled in later. When the missing object, key, port or
 listener has one, check skips the reference, as placeholder if no other reason

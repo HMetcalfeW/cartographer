@@ -25,7 +25,7 @@ func newWhyCmd(global *globalOptions) *cobra.Command {
 	opts := &whyOptions{}
 	cmd := &cobra.Command{
 		Use:   "why TARGET [SOURCE]",
-		Short: "Show what depends on a resource, and through what",
+		Short: "Show what depends on an object, and through what",
 		Long: `Show what depends on an object, and through what.
 
 TARGET and SOURCE name objects: a name, Kind/name or namespace/Kind/name. Each
@@ -34,9 +34,10 @@ too.
 
 "why TARGET" prints a tree under each object that matches TARGET: what depends
 on it, what depends on that, and so on. "why TARGET SOURCE" prints the shortest
-chain of links that leads from SOURCE to TARGET. A link is one reason that an
-object depends on another. There each argument must mean one object: the one
-that it names in full, or else the only one it matches.
+chain of links that leads from SOURCE to TARGET. In this form each argument
+must mean one object: the one that it names in full, or else the only one it
+matches. A link goes from an object to one that it depends on, and is shown as
+one row, with all its reasons.
 
 Excluded objects, by default Pods and ReplicaSets that belong to another
 object, are not shown.
