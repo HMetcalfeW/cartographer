@@ -221,7 +221,7 @@ func writeOutput(stdout io.Writer, path string, data []byte) error {
 		_, err := stdout.Write(data)
 		return err
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := writeReport(path, data); err != nil {
 		return fmt.Errorf("failed to write %q: %w", path, withoutPath(err))
 	}
 	return nil

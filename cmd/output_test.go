@@ -584,6 +584,28 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 		data, err := os.ReadFile(out.Name())
 		require.NoError(t, err)
 		assert.Contains(t, string(data), "digraph")
+		held, err := out.Stat()
+		require.NoError(t, err)
+		assert.True(t, os.SameFile(held, stat(t, out.Name())), "stdout was replaced")
+	})
+
+	t.Run("a link to /dev/stdout", func(t *testing.T) {
+		out, err := os.Create(filepath.Join(t.TempDir(), "graph.dot"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = out.Close() })
+		link := filepath.Join(t.TempDir(), "link.dot")
+		require.NoError(t, os.Symlink("/dev/stdout", link))
+		cmd := exec.Command(binary, "analyze", writeTestInput(t, multiResourceYAML), "--out", link)
+		cmd.Stdout = out
+
+		require.NoError(t, cmd.Run())
+
+		held, err := out.Stat()
+		require.NoError(t, err)
+		assert.True(t, os.SameFile(held, stat(t, out.Name())), "stdout was replaced")
+		data, err := os.ReadFile(out.Name())
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "digraph")
 	})
 
 	// /dev/stdin is the stdin of the process, so only a child can be given one.

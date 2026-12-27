@@ -345,7 +345,7 @@ This needs the `bash-completion` package, and it does not work in the bash 3.2 t
 | `-h`, `--help` | every command | Print help |
 | `--no-descriptions` | completion | Leave descriptions out of the completion script |
 
-`--out` never writes over what the run reads: a config file, a `--refs` file, with `--cluster` a kubeconfig, stdin that is redirected from a file, a file named as a PATH, even one without an object, or a kustomization file. In a folder, a file without an object is read too: only an earlier JSON report of the same command, or an empty file, is written over. The `--baseline` report is not covered, so it can be refreshed in place, with `-o json` or a `.json` name, unless that would drop one of its entries.
+`--out` never writes over what the run reads: a config file, a `--refs` file, with `--cluster` a kubeconfig, stdin that is redirected from a file, a file named as a PATH, even one without an object, or a kustomization file. In a folder, a file without an object is read too: only an earlier JSON report of the same command, or an empty file, is written over. The `--baseline` report is not covered, so it can be refreshed in place, with `-o json` or a `.json` name, unless that would drop one of its entries. A file that is there already is replaced as a whole, so that a write that fails leaves it as it was, unless it can only be written in place: in a directory that takes no new files, or when a new file would have another owner or group.
 
 ### Input
 
