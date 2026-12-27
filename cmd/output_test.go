@@ -691,6 +691,7 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 			assert.Equal(t, exitFound, exit.ExitCode(), stderr.String())
 			data, err := os.ReadFile(other)
 			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(string(data), "kept\n"), "cut off: %.40q", data)
 			assert.Contains(t, string(data), "broken reference")
 		})
 	}
@@ -842,22 +843,53 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 		assertContent(t, other, string(report))
 	})
 
-	for _, stream := range []struct {
+	onStdin := func(cmd *exec.Cmd, file *os.File) { cmd.Stdin = file }
+	onThree := func(cmd *exec.Cmd, file *os.File) { cmd.ExtraFiles = []*os.File{file} }
+	linked := filepath.Join(t.TempDir(), "report.txt")
+	require.NoError(t, os.Symlink("/dev/fd/3", linked))
+	descriptors := []struct {
 		out    string
 		attach func(*exec.Cmd, *os.File)
 	}{
-		{"/dev/stdin", func(cmd *exec.Cmd, file *os.File) { cmd.Stdin = file }},
-		{"/dev/fd/3", func(cmd *exec.Cmd, file *os.File) { cmd.ExtraFiles = []*os.File{file} }},
-	} {
-		for _, before := range []string{"", "HEADER\n"} {
-			t.Run(fmt.Sprintf("read-write %s after %q", stream.out, before), func(t *testing.T) {
-				if runtime.GOOS != "darwin" {
-					t.Skip("opening it does not share the offset of the descriptor here")
-				}
+		{"/dev/stdin", onStdin},
+		{"/dev/fd/0", onStdin},
+		{"/dev/fd/3", onThree},
+		{linked, onThree},
+	}
+	// Elsewhere the name is an error.
+	if _, err := os.Stat("/proc/self/fd"); err == nil {
+		descriptors = append(descriptors, struct {
+			out    string
+			attach func(*exec.Cmd, *os.File)
+		}{"/proc/self/fd/3", onThree})
+	}
+	// A descriptor in append mode that was not written through is at position 0.
+	modes["read-write append"] = os.O_RDWR | os.O_APPEND
 
-				got := run(t, os.O_RDWR, before, stream.out, stream.attach)
+	for _, stream := range descriptors {
+		for mode, flag := range modes {
+			for _, before := range []string{"", "HEADER\n"} {
+				t.Run(fmt.Sprintf("%s %s after %q", mode, filepath.Base(stream.out), before), func(t *testing.T) {
+					got := run(t, flag, before, stream.out, stream.attach)
 
-				assert.Equal(t, before+string(report)+"TRAILER\n", got)
+					assert.Equal(t, before+string(report)+"TRAILER\n", got)
+				})
+			}
+		}
+
+		for _, mode := range []string{"append", "read-write append"} {
+			t.Run(fmt.Sprintf("%s %s of a log that was not written through", mode, filepath.Base(stream.out)), func(t *testing.T) {
+				old := strings.Repeat("an earlier line\n", 100)
+				log := writeTestInput(t, old)
+				file, err := os.OpenFile(log, modes[mode], 0)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = file.Close() })
+				cmd := exec.Command(binary, "check", reportInput, "--out", stream.out)
+				stream.attach(cmd, file)
+
+				require.ErrorContains(t, cmd.Run(), "exit status 1")
+
+				assertContent(t, log, old+string(report))
 			})
 		}
 	}

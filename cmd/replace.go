@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 )
 
@@ -20,9 +19,12 @@ type reportFile interface {
 // writeReport writes data to the file at path. A regular file is written in
 // place through one handle, so that it keeps its mode, owner, ACLs and other
 // names, and gets its content back when the write fails. A killed process can
-// leave it incomplete. The file of stdout or stderr is written through that
-// stream, so that what it holds stays.
+// leave it incomplete. A descriptor that path names, and the file of stdout or
+// stderr, are written through what is open, so that what they hold stays.
 func writeReport(path string, data []byte) error {
+	if fd, ok := descriptorNamed(path); ok {
+		return writeDescriptor(fd, data)
+	}
 	if stream := streamAt(path); stream != nil {
 		_, err := stream.Write(data)
 		return err
@@ -39,10 +41,6 @@ func writeReport(path string, data []byte) error {
 		}
 		return cmp.Or(err, file.Close())
 	}
-	if pastStart(file) {
-		_ = file.Close()
-		return os.WriteFile(path, data, 0o644)
-	}
 	reader, err := os.Open(path)
 	if err != nil {
 		// Without the old content there is nothing to put back.
@@ -54,11 +52,6 @@ func writeReport(path string, data []byte) error {
 	old, err := readSame(reader, info)
 	if err == nil {
 		err = overwrite(file, old, data)
-	}
-	if err == nil {
-		// Where /dev/fd/N duplicated a descriptor, what is written through that
-		// next follows the report.
-		_, err = file.Seek(int64(len(data)), io.SeekStart)
 	}
 	return cmp.Or(err, file.Close())
 }
@@ -79,14 +72,6 @@ func streamAt(path string) *os.File {
 	return nil
 }
 
-// pastStart reports whether file was opened past its start, as after /dev/fd/N
-// duplicated a descriptor that was written through, which macOS does. Writing in
-// place starts at 0, over that.
-func pastStart(file *os.File) bool {
-	offset, err := file.Seek(0, io.SeekCurrent)
-	return err != nil || offset != 0
-}
-
 // readSame returns the content of reader, which must be the file that written
 // describes.
 func readSame(reader *os.File, written fs.FileInfo) ([]byte, error) {
@@ -97,8 +82,7 @@ func readSame(reader *os.File, written fs.FileInfo) ([]byte, error) {
 	if !os.SameFile(written, info) {
 		return nil, errors.New("the file was replaced while it was opened")
 	}
-	// Not from the offset, which a handle on /dev/stdout may share with others.
-	return io.ReadAll(io.NewSectionReader(reader, 0, math.MaxInt64))
+	return io.ReadAll(reader)
 }
 
 // overwrite makes data the content of file, which holds old. What goes past the
