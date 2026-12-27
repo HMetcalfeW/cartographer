@@ -217,7 +217,7 @@ Ingress/shop
 (*) shown above
 ```
 
-Each object is listed under the object that refers to it. The last column is the reason. A `?` after the reason means that the manifest marks the reference as optional.
+Each object is listed under the object that refers to it. The last column gives the reason, or all of them when there are several. A `?` after the reason means that the manifest marks the reference as optional.
 
 On large input, `--focus Deployment/api` shows that object, what it needs and what needs it, one link away. `--depth 2` follows two links. A pattern is `name`, `Kind/name` or `namespace/Kind/name`, and each part may use `*`.
 
@@ -241,7 +241,7 @@ WARN shop/CronJob/backup -> postgres:latest: image has no fixed tag or digest
 3 broken references; 1 unpinned image
 ```
 
-The exit code here is 1. `check` exits 0 when it finds nothing, 1 when it finds something, and 2 on an error. When there is nothing to report, it prints nothing.
+The exit code here is 1. `check` exits 0 when it finds nothing, 1 when it finds something, and 2 on an error. The text output is empty when there is no finding, no skipped reference and no baseline entry that no longer applies.
 
 The `at` line gives the file and line where the first object of the finding starts. For a pipe, the file is `stdin`. The line also names the Helm template when the manifest does. What `--cluster` reads has no `at` line.
 
@@ -276,7 +276,9 @@ The `at` line gives the file and line where the first object of the finding star
 - A missing key, port or listener is not reported when a declared `${...}` name may be the one. For example, `${PREFIX}-key` may be `my-key`.
 - A declared object name does not stand for another one. `shop-web` is reported as missing even when `${PREFIX}-web` is declared.
 
-`diff` reads these names as they are written, so it still reports a break that the change causes. It reports a `${...}` name as broken only when the old input writes that name somewhere, and never lists one as fixed. With `--cluster`, every name is read as it is written.
+`diff` reads a `${...}` name that is asked for as it is written. It reports the reference as broken only when the old input writes that exact name somewhere, or makes it, as a StatefulSet makes the names of its claims. It never lists such a reference as fixed. A declared `${...}` key, port or listener name still counts as one that may match, as in `check`. So when the change renames the key `my-key` to `${PREFIX}-key` while a Pod reads `my-key`, `diff` lists no broken reference. With `--cluster`, every name is read as it is written.
+
+**Placeholders in selectors.** A `${...}` in a selector value is compared with labels as it is written. So a Service with `app: ${APP}` in its selector is linked to the pods labelled `app: ${APP}`. A selector with a value that is not valid for another reason, such as a space, is ignored with a warning. `check --selectors` counts a selector as a `placeholder` skip when it selects nothing only until a `${...}` in it, or in a pod label, is filled in. With `--cluster`, a selector value is read as it is written, so a selector with `${` in a value is not valid and is ignored with a warning.
 
 **Images.** `--images` also reports images that have no digest and either no tag or the tag `latest`. It reads containers and init containers of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. It also reads other objects with a pod template, such as an Argo Rollout (see [Supported kinds](#supported-kinds)).
 
@@ -286,6 +288,8 @@ An image without a tag whose last part has `${`, such as `registry/${IMAGE}`, is
 
 - a ConfigMap that a DeploymentConfig and its ReplicationController both lack;
 - an image that a CronJob gave to its Jobs.
+
+When `--exclude` leaves out the controller, the findings about the objects that it made are reported. For example, with `--exclude CronJob`, a missing ConfigMap and an image are reported for the Job.
 
 **Selectors.** `--selectors` also reports a Service, PodDisruptionBudget or NetworkPolicy whose selector matches no pods in the input. It is off by default because operators often start the pods later.
 
@@ -298,7 +302,7 @@ An image without a tag whose last part has `${`, such as `registry/${IMAGE}`, is
 |---|---|
 | `excluded` | the object or the referring object is excluded |
 | `optional` | the reference is optional, or it is the `claimRef` of a PersistentVolume |
-| `placeholder` | the name or the image is filled in later (see Placeholders above). Never with `--cluster` |
+| `placeholder` | the name or the image is filled in later, or a selector may select pods once it is (see Placeholders above). Never with `--cluster` |
 | `unread` | `--cluster` did not read that kind, or it read the kind in only some of its API groups and the reference names no group. For a ServiceMonitor or PodMonitor: it looks in a namespace that the run did not read. For a named `targetPort`, a selector or a PodMonitor: a kind that has pods could not be listed |
 | `external` | the object is cluster-scoped and the input has no object of that kind, or the input has nothing in the object's namespace. A typo in a namespace is skipped too. Never with `--cluster -A`, which lists each kind that it reads in full |
 | `created` | cert-manager, External Secrets or Sealed Secrets makes the Secret for an object in the input, or a StatefulSet makes the claim (see [Supported kinds](#supported-kinds)). The tree prints `(created)`. The keys of such a Secret are not checked, even when a file declares it too. Never with `--cluster` |
@@ -389,16 +393,23 @@ cartographer diff examples/shop.yaml examples/shop-next.yaml
 
 `diff` reads two inputs, the old one first. Each is a file or a folder, and one of them may be `-` for stdin.
 
-It prints the objects and references that were added or removed, and calls them `resource` and `link`. It also prints the objects whose content changed, and what needs them. An object has changed when its annotations differ, or when anything outside `metadata` and `status` differs. A new label alone does not count. `diff` does not show which field changed.
+It prints the objects and references that were added or removed, and calls them `resource` and `link`. A `link` there is one reason, so two reasons between the same two objects are two links. It also prints the objects whose content changed, and what needs them. An object has changed when its annotations differ, or when anything outside `metadata` and `status` differs. A new label alone does not count. `diff` does not show which field changed.
 
 A ConfigMap or Secret that Kustomize renamed by its hash, because its content changed, is one change: `~ resource NEW-ID (was OLD-NAME)`. It stays two changes when the new input still refers to the old name, or when it is not clear which name replaced which.
 
 **Broken and fixed references.** `diff` always lists the references that the change breaks and fixes. It uses the rules of `check` without `--images`, `--selectors` or a baseline. The annotation counts, and a CustomResourceDefinition in either input counts for both.
 
-- `! broken reference`: `check` reports it for the new input. For the old input, `check` neither reports it nor skips it as `external`. A reference to an object that the change removes is also listed when that object was the last one of its namespace or cluster-scoped kind. `check` alone skips this reference.
+- `! broken reference`: `check` reports it for the new input. For the old input, `check` neither reports it nor skips it as `external`. `diff` also lists a reference to an object that the change removes, or that nothing makes any longer, when the new input then has nothing in that namespace, or no object of that cluster-scoped kind. `check` alone skips such a reference as `external`.
 - `* fixed reference`: `check` reports it for the old input. For the new input, `check` neither reports nor skips it.
 
-When it is not certain, `diff` lists neither. For example, a missing key is not fixed when the whole Secret is gone. A missing key, port or listener can still be listed as fixed when `check` can no longer tell, as when the new input declares a `${...}` name that may be the one.
+`diff` also does not list a reference in these cases:
+
+- A missing key is not fixed when the whole Secret is gone.
+- When the old input lacks a whole object, and the new input has it without the key, port or listener that is needed, the reference is neither broken nor fixed.
+- A finding that `check` leaves out as a repeat counts as reported. So when the change removes a CronJob and keeps its Job, the reference of the Job is not broken. In the same way, a finding that is left out of the new input as a repeat is not fixed.
+- A port is not fixed when the Service or monitor stays and no longer selects the object that lacked it.
+
+A missing key, port or listener can still be listed as fixed when `check` can no longer tell, as when the new input declares a `${...}` name that may be the one.
 
 `-o markdown` writes a pull request comment. The broken references come first, in a table of at most 20 rows. The fixed ones are only counted.
 
@@ -452,7 +463,7 @@ On macOS and Linux, an `--out` that names a descriptor which the command was giv
 ### Input
 
 - **Files, folders or stdin.** `analyze` and `check` take one or more paths, one of which may be `-` for stdin. Without a path they read stdin. Several paths are read as one input, so an object in one may be referred to from another: `cartographer check base/ rendered.yaml`, or `k8s/*.yaml`. A folder is read with its subfolders (`.yaml`, `.yml`, `.json`). Names that start with a dot and linked folders are skipped. A `.yaml`, `.yml` or `.json` entry that is a special file rather than a regular file, such as a pipe or a link to a device, is skipped with a warning. A file that does not parse is an error. A document without a `kind` is an error too, but in a folder, or in one of several files, it is skipped with a warning (such as a Helm values file).
-- **Lost objects.** Input that would drop or change an object without notice is an error, also in a folder: a second object with no `---` before it; a repeated `kind`, `metadata` or `items`, a second value for `metadata.name` or `metadata.namespace`, or a `<<` that replaces one of these; a list with objects outside `items`; `kind`, `apiVersion` or `metadata` inside `metadata`; and a mapping among labels, annotations or the data of a ConfigMap or Secret. A `%YAML` directive for a version other than 1.1 is an error too.
+- **Lost objects.** Input that would drop or change an object without notice is an error, also in a folder: a second object with no `---` before it, also one after a `...` line; a repeated `kind`, `metadata` or `items`, a second value for `metadata.name`, `metadata.generateName` or `metadata.namespace`, or a `<<` that replaces one of these; a list with objects outside `items`; a `List` with no `items` but with other fields, such as a misspelled `items`; `kind`, `apiVersion` or `metadata` inside `metadata`; and a mapping among labels, annotations or the data of a ConfigMap or Secret. A `%YAML` directive for a version other than 1.1 is an error too.
 - **Helm and Kustomize** are not run by Cartographer. Pipe their output in: `helm template ./chart | cartographer analyze -` or `kustomize build overlays/prod | cartographer check -`. A Helm chart folder is an error. In a Kustomize folder, the files are read as they are written.
 - **A live cluster.** `cartographer analyze --cluster -n prod` reads with your kubeconfig. Without `-n`, it uses the namespace of the context. Cluster-scoped objects are listed only with `-A`, except the ClusterRoleBindings that grant to ServiceAccounts of the namespace. A kind that you may not list is skipped with a warning. For ClusterRoleBindings without `-A`, only `-v` shows it, unless the refusal comes after the first page, which prints the warning. A kind that the server does not serve is left out. Any other failed read, such as a server error or a timeout, stops the run with exit code 2, and nothing is written. To run without that kind, name it in `--exclude` or in the config's `exclude.kinds`; the failure is then a warning. `--exclude` replaces the config's `exclude` keys and the default that leaves out owned Pods and ReplicaSets, so they come back. With `--refs`, the kinds that the file names are read too (see [Custom resources](#custom-resources)).
 
