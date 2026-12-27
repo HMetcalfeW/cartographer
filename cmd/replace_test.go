@@ -403,42 +403,51 @@ func TestMain_FailedWriteKeepsTheFile(t *testing.T) {
 	}
 }
 
-func TestSharesOffset(t *testing.T) {
-	open := func(t *testing.T) *os.File {
+func TestPastStart(t *testing.T) {
+	file := openFile(t, tempFile(t, "report-*.json", "an earlier report"))
+
+	assert.False(t, pastStart(file), "just opened")
+
+	_, err := file.Seek(3, io.SeekStart)
+	require.NoError(t, err)
+
+	assert.True(t, pastStart(file))
+}
+
+func TestStreamAt(t *testing.T) {
+	// use makes file stdout or stderr for the test.
+	use := func(t *testing.T, stream **os.File, path string, flag int) *os.File {
 		t.Helper()
-		file, err := os.OpenFile(tempFile(t, "report-*.json", "an earlier report"), os.O_RDWR, 0)
+		file, err := os.OpenFile(path, flag, 0)
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = file.Close() })
+		was := *stream
+		t.Cleanup(func() {
+			*stream = was
+			_ = file.Close()
+		})
+		*stream = file
 		return file
 	}
-	shares := func(t *testing.T, file *os.File) bool {
-		t.Helper()
-		info, err := file.Stat()
-		require.NoError(t, err)
-		return sharesOffset(file, info)
-	}
-
-	t.Run("a file that was just opened", func(t *testing.T) {
-		assert.False(t, shares(t, open(t)))
-	})
-
-	t.Run("a handle that is past the start", func(t *testing.T) {
-		file := open(t)
-		_, err := file.Seek(3, io.SeekStart)
-		require.NoError(t, err)
-
-		assert.True(t, shares(t, file))
-	})
 
 	for name, stream := range map[string]**os.File{"stdout": &os.Stdout, "stderr": &os.Stderr} {
 		t.Run("the file on "+name, func(t *testing.T) {
-			file := open(t)
-			was := *stream
-			t.Cleanup(func() { *stream = was })
-			*stream = file
+			log := tempFile(t, "log-*", "earlier output\n")
+			held := use(t, stream, log, os.O_WRONLY|os.O_APPEND)
 
-			assert.True(t, shares(t, file))
-			assert.False(t, shares(t, open(t)), "another file")
+			assert.Same(t, held, streamAt(log))
+			assert.Nil(t, streamAt(tempFile(t, "other-*", "")), "another file")
+			assert.Nil(t, streamAt(filepath.Join(t.TempDir(), "absent")), "no file")
+
+			require.NoError(t, writeOutput(nil, log, []byte("graph\n")))
+			assertContent(t, log, "earlier output\ngraph\n")
 		})
 	}
+
+	// Only a file holds earlier output, and Windows takes every device and pipe
+	// for the same file.
+	t.Run("the device on stdout", func(t *testing.T) {
+		use(t, &os.Stdout, os.DevNull, os.O_WRONLY)
+
+		assert.Nil(t, streamAt(os.DevNull))
+	})
 }

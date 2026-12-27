@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -779,53 +780,84 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 		})
 	}
 
-	// A stream that is open for reading and writing can hold what others wrote
-	// through it. Writing in place would start at 0, over that.
+	// What a stream holds from before stays, and what goes to it afterwards
+	// follows the report.
 	reportInput := writeTestInput(t, brokenShop)
 	report, err := exec.Command(binary, "check", reportInput).Output()
 	var found *exec.ExitError
 	require.ErrorAs(t, err, &found)
 	require.Equal(t, exitFound, found.ExitCode())
-	streams := []struct {
-		name, out string
-		attach    func(cmd *exec.Cmd, file *os.File)
-		// before is what was written through the stream before the run.
-		before []string
-	}{
-		{name: "stdout", out: "/dev/stdout", before: []string{"", "HEADER\n"},
-			attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stdout = file }},
-		{name: "stderr", out: "/dev/stderr", before: []string{"", "HEADER\n"},
-			attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stderr = file }},
-		{name: "stdin", out: "/dev/stdin", before: []string{"HEADER\n"},
-			attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stdin = file }},
-		{name: "fd 3", out: "/dev/fd/3", before: []string{"HEADER\n"},
-			attach: func(cmd *exec.Cmd, file *os.File) { cmd.ExtraFiles = []*os.File{file} }},
+	// run checks reportInput with a log, which before is written to, attached to
+	// the process, and then writes "TRAILER\n" to the log. out names --out; it
+	// is the log itself when empty. It returns what the log holds.
+	run := func(t *testing.T, mode int, before, out string, attach func(*exec.Cmd, *os.File)) string {
+		t.Helper()
+		log := filepath.Join(t.TempDir(), "log")
+		file, err := os.OpenFile(log, os.O_CREATE|mode, 0o600)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = file.Close() })
+		_, err = file.WriteString(before)
+		require.NoError(t, err)
+		cmd := exec.Command(binary, "check", reportInput, "--out", cmp.Or(out, log))
+		attach(cmd, file)
+
+		require.ErrorAs(t, cmd.Run(), &found)
+		require.Equal(t, exitFound, found.ExitCode())
+		_, err = file.WriteString("TRAILER\n")
+		require.NoError(t, err)
+
+		data, err := os.ReadFile(log)
+		require.NoError(t, err)
+		return string(data)
 	}
-	for _, stream := range streams {
-		for _, before := range stream.before {
-			t.Run(fmt.Sprintf("read-write %s after %q", stream.name, before), func(t *testing.T) {
-				file, err := os.Create(filepath.Join(t.TempDir(), "log"))
-				require.NoError(t, err)
-				t.Cleanup(func() { _ = file.Close() })
-				_, err = file.WriteString(before)
-				require.NoError(t, err)
-				cmd := exec.Command(binary, "check", reportInput, "--out", stream.out)
-				stream.attach(cmd, file)
+	onStdout := func(cmd *exec.Cmd, file *os.File) { cmd.Stdout = file }
+	onStderr := func(cmd *exec.Cmd, file *os.File) { cmd.Stderr = file }
+	modes := map[string]int{"read-write": os.O_RDWR, "append": os.O_WRONLY | os.O_APPEND}
 
-				require.ErrorAs(t, cmd.Run(), &found)
-				require.Equal(t, exitFound, found.ExitCode())
-				_, err = file.WriteString("TRAILER\n")
-				require.NoError(t, err)
+	for _, stream := range []struct {
+		out    string
+		attach func(*exec.Cmd, *os.File)
+	}{{"/dev/stdout", onStdout}, {"/dev/stderr", onStderr}} {
+		for mode, flag := range modes {
+			for _, before := range []string{"", "HEADER\n"} {
+				for _, out := range []string{stream.out, ""} {
+					name := fmt.Sprintf("%s %s after %q as %s", mode, stream.out, before, cmp.Or(out, "its file"))
+					t.Run(name, func(t *testing.T) {
+						got := run(t, flag, before, out, stream.attach)
 
-				written := string(report)
-				want := before + written + "TRAILER\n"
-				if runtime.GOOS != "darwin" {
-					// Opening the stream does not share its offset here: the
-					// report starts at 0, and the trailer lands where the
-					// stream still is.
-					want = written[:len(before)] + "TRAILER\n" + written[len(before)+len("TRAILER\n"):]
+						assert.Equal(t, before+string(report)+"TRAILER\n", got)
+					})
 				}
-				assertContent(t, file.Name(), want)
+			}
+		}
+	}
+
+	t.Run("another file than the one on stdout", func(t *testing.T) {
+		other := filepath.Join(t.TempDir(), "report.txt")
+		writeFile(t, other, "left from an earlier run")
+
+		got := run(t, os.O_RDWR, "HEADER\n", other, onStdout)
+
+		assert.Equal(t, "HEADER\nTRAILER\n", got)
+		assertContent(t, other, string(report))
+	})
+
+	for _, stream := range []struct {
+		out    string
+		attach func(*exec.Cmd, *os.File)
+	}{
+		{"/dev/stdin", func(cmd *exec.Cmd, file *os.File) { cmd.Stdin = file }},
+		{"/dev/fd/3", func(cmd *exec.Cmd, file *os.File) { cmd.ExtraFiles = []*os.File{file} }},
+	} {
+		for _, before := range []string{"HEADER\n"} {
+			t.Run(fmt.Sprintf("read-write %s after %q", stream.out, before), func(t *testing.T) {
+				if runtime.GOOS != "darwin" {
+					t.Skip("opening it does not share the offset of the descriptor here")
+				}
+
+				got := run(t, os.O_RDWR, before, stream.out, stream.attach)
+
+				assert.Equal(t, before+string(report)+"TRAILER\n", got)
 			})
 		}
 	}
