@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
@@ -481,6 +482,33 @@ subjects:
 			assertOutcome(t, report, subject, tt.why)
 		})
 	}
+
+	t.Run("a CRD of ScopeFrom", func(t *testing.T) {
+		parse := func(manifest string) []*unstructured.Unstructured {
+			objs, _, err := parser.ParseYAML([]byte(manifest))
+			require.NoError(t, err)
+			return objs
+		}
+		other := strings.Replace(crd("Namespaced"), "kind: ClusterPolicy}", "kind: Policy}", 1)
+		lookalike := custom("example.com/v1", "Definition", "name: d") +
+			"spec: {group: kyverno.io, names: {kind: ClusterPolicy}}\n"
+
+		for _, tt := range []struct {
+			name      string
+			scopeFrom []*unstructured.Unstructured
+			why       string
+		}{
+			{name: "of the kind", scopeFrom: parse(crd("Namespaced"))},
+			{name: "of another kind", scopeFrom: parse(other), why: "external"},
+			{name: "not a CRD", scopeFrom: parse(lookalike), why: "external"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				report := check.Run(build(t, policy, prod), check.Options{ScopeFrom: tt.scopeFrom})
+
+				assertOutcome(t, report, subject, tt.why)
+			})
+		}
+	})
 
 	// The groups of these kinds end in ".k8s.io", as a built-in group does.
 	t.Run("a custom kind of a Kubernetes project", func(t *testing.T) {

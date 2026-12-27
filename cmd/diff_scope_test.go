@@ -74,3 +74,26 @@ func TestDiffCommand_ScopeClusterScopedCustomKind(t *testing.T) {
 			[]brokenReference{brokenSubject})
 	})
 }
+
+func TestDiffCommand_ScopeFromOldCRD(t *testing.T) {
+	policy := scopeProd[:strings.Index(scopeProd, "---")]
+	before := policy + diffScopeBinding
+
+	t.Run("only OLD has the CRD", func(t *testing.T) {
+		assertDiffBroken(t, before+scopePolicyCRD, policy+diffScopeSubjects, []brokenReference{brokenSubject})
+	})
+
+	t.Run("only NEW has the CRD", func(t *testing.T) {
+		assertDiffBroken(t, before, policy+diffScopeSubjects+scopePolicyCRD, []brokenReference{brokenSubject})
+	})
+
+	t.Run("neither has the CRD", func(t *testing.T) {
+		assertDiffBroken(t, before, policy+diffScopeSubjects, nil)
+	})
+
+	t.Run("OLD has the CRD of another kind", func(t *testing.T) {
+		other := strings.Replace(scopePolicyCRD, "kind: ClusterPolicy}", "kind: Policy}", 1)
+
+		assertDiffBroken(t, before+other, policy+diffScopeSubjects, nil)
+	})
+}

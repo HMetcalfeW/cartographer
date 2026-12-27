@@ -150,6 +150,9 @@ type Options struct {
 	// Read reports whether the run read the objects of a kind. Nil means every
 	// kind was read.
 	Read func(schema.GroupKind) bool
+	// ScopeFrom holds further objects whose CustomResourceDefinitions count as
+	// those of the graph do, as dependency.Options.ScopeFrom does.
+	ScopeFrom []*unstructured.Unstructured
 	// Complete says that the input holds every object of the kinds that were
 	// read, as the lists of a whole cluster do. A target that is missing from
 	// them does not exist, so none is external.
@@ -316,7 +319,7 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 	for _, e := range g.Edges {
 		c.index(e)
 	}
-	withCRD := kindsWithCRD(g)
+	withCRD := kindsWithCRD(g, opts.ScopeFrom)
 	for _, n := range g.Nodes {
 		// A derived graph may have left out the maker and its link.
 		if n.Created {
@@ -340,18 +343,23 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 	return c
 }
 
-// kindsWithCRD returns the kinds that a CustomResourceDefinition of g defines.
-func kindsWithCRD(g *dependency.Graph) map[schema.GroupKind]bool {
-	kinds := make(map[schema.GroupKind]bool)
+// kindsWithCRD returns the kinds that a CustomResourceDefinition of g or of
+// more defines.
+func kindsWithCRD(g *dependency.Graph, more []*unstructured.Unstructured) map[schema.GroupKind]bool {
+	objs := slices.Clone(more)
 	for _, n := range g.Nodes {
-		if n.GroupKind != crdKind {
+		if n.GroupKind == crdKind {
+			objs = append(objs, g.Objects(n.Ref)...)
+		}
+	}
+	kinds := make(map[schema.GroupKind]bool)
+	for _, obj := range objs {
+		if obj.GroupVersionKind().GroupKind() != crdKind {
 			continue
 		}
-		for _, obj := range g.Objects(n.Ref) {
-			group, _, _ := unstructured.NestedString(obj.Object, "spec", "group")
-			kind, _, _ := unstructured.NestedString(obj.Object, "spec", "names", "kind")
-			kinds[schema.GroupKind{Group: group, Kind: kind}] = true
-		}
+		group, _, _ := unstructured.NestedString(obj.Object, "spec", "group")
+		kind, _, _ := unstructured.NestedString(obj.Object, "spec", "names", "kind")
+		kinds[schema.GroupKind{Group: group, Kind: kind}] = true
 	}
 	return kinds
 }
