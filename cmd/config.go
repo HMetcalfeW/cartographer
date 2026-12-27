@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 
 	yamlv3 "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
@@ -121,6 +125,9 @@ func readConfig(file string) (config, error) {
 		err = yaml.UnmarshalStrict(data, &cfg)
 	}
 	if err == nil {
+		err = checkKeys(data)
+	}
+	if err == nil {
 		err = checkOneDocument(data)
 	}
 	if err == nil {
@@ -131,6 +138,38 @@ func readConfig(file string) (config, error) {
 	}
 
 	return config{}, fmt.Errorf("config file %q: %w", file, withoutPath(err))
+}
+
+// checkKeys rejects a key that differs in case from the one it was taken for.
+// UnmarshalStrict decodes with encoding/json, which ignores case, so of
+// "exclude" and "Exclude" one would silently replace the other.
+func checkKeys(data []byte) error {
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	return checkSpelling("", doc, reflect.TypeFor[config]())
+}
+
+// checkSpelling checks the keys of doc, which was decoded into a t.
+func checkSpelling(prefix string, doc map[string]any, t reflect.Type) error {
+	for _, key := range slices.Sorted(maps.Keys(doc)) {
+		for field := range t.Fields() {
+			name := field.Tag.Get("json")
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			if key != name {
+				return fmt.Errorf("unknown field %q: use %q", prefix+key, prefix+name)
+			}
+			if section, ok := doc[key].(map[string]any); ok {
+				if err := checkSpelling(prefix+name+".", section, field.Type); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // checkOneDocument rejects a document after the first that is not empty, which
