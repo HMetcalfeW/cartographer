@@ -122,6 +122,9 @@ func checkHelpTopic(help *cobra.Command) {
 // completion is not runnable, so cobra shows its help without a look at the
 // arguments, and making it runnable would change that help.
 func checkShellName(completion *cobra.Command, opts *globalOptions) {
+	// cobra looks for the subcommand before it defines --help, and until then
+	// takes the zsh of "completion -h zsh" for the value of -h.
+	completion.InitDefaultHelpFlag()
 	show := completion.HelpFunc()
 	completion.SetHelpFunc(func(cmd *cobra.Command, args []string) {
 		if err := cobra.NoArgs(cmd, cmd.Flags().Args()); err != nil {
