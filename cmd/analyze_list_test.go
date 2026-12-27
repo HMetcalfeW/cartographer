@@ -60,6 +60,11 @@ func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
 			input: "apiVersion: v1\nkind: PodList\nmetadata:\n  name: all\n  items:\n  - metadata: {name: a}\n",
 			want:  "PodList has entries outside `items`",
 		},
+		{
+			name:  "the one item of a named list without its dash",
+			input: "apiVersion: v1\nkind: PodList\nmetadata: {name: all}\nitems:\n  metadata: {name: a}\n",
+			want:  "PodList items: expected a list, got a mapping",
+		},
 	}
 
 	for _, tt := range tests {

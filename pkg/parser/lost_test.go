@@ -230,6 +230,61 @@ func TestParseYAML_NamedListOfObjects(t *testing.T) {
 	})
 }
 
+// A list with one item whose dash is missing has a mapping for its `items`.
+func TestParseYAML_NamedListWithoutADash(t *testing.T) {
+	const (
+		object  = "items:\n  apiVersion: v1\n  kind: Secret\n  metadata: {name: a}\n"
+		refusal = "items: expected a list, got a mapping"
+	)
+	list := func(apiVersion, rest string) string {
+		return "apiVersion: " + apiVersion + "\nkind: AllowList\nmetadata: {name: all}\n" + rest
+	}
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "a Kubernetes group", input: list("apps/v1", object), wantErr: "AllowList " + refusal},
+			{name: "another group", input: list("example.com/v1", object), wantErr: "AllowList " + refusal},
+			{name: "metadata only", input: list("v1", "items:\n  metadata: {name: a}\n"), wantErr: "AllowList " + refusal},
+			{
+				name:    "a generateName",
+				input:   "apiVersion: v1\nkind: SecretList\nmetadata: {generateName: all-}\n" + object,
+				wantErr: "SecretList " + refusal,
+			},
+			{name: "then empty items", input: list("v1", object+"items: []\n"), wantErr: lostMessage},
+			{name: "beside a spec in a Kubernetes group", input: list("v1", object+"spec: {a: b}\n"), wantErr: "AllowList has entries outside `items`"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+
+	t.Run("one object", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "another mapping", input: list("example.com/v1", "items: {a: b}\n")},
+			{name: "another mapping in a Kubernetes group", input: list("v1", "items: {type: object, name: a}\n")},
+			{name: "a reference", input: list("example.com/v1", "items: {apiVersion: v1, kind: Secret, name: a}\n")},
+			{name: "metadata that is no mapping", input: list("example.com/v1", "items: {metadata: a}\n")},
+			{name: "a custom resource with a spec", input: list("example.com/v1", object+"spec: {a: b}\n")},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, "AllowList/all")
+			})
+		}
+	})
+}
+
 func TestParseYAML_ItemsUnderListMetadata(t *testing.T) {
 	const (
 		pod     = "{apiVersion: v1, kind: Pod, metadata: {name: a}}"

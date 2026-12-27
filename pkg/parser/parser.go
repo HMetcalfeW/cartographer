@@ -265,9 +265,13 @@ func isFilledList(value any) bool {
 }
 
 // countObjects returns how many entries items has, and how many of them are
-// meant as objects.
+// meant as objects. What is no list counts as one entry: a list with one object
+// and no dash before it has that object for its `items`.
 func countObjects(items any) (objects, entries int) {
-	list, _ := items.([]any)
+	list, ok := items.([]any)
+	if !ok {
+		list = []any{items}
+	}
 	for _, entry := range list {
 		if fields, _ := entry.(map[string]any); looksLikeObject(fields) {
 			objects++
