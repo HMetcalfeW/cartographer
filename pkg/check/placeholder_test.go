@@ -642,3 +642,130 @@ func TestChanges_PlaceholderPartMoved(t *testing.T) {
 		})
 	}
 }
+
+// What something made before and nothing makes now was there, so it is lost. Each
+// case has the same outcome whether the name is filled in later or not.
+func TestChanges_PlaceholderMakerRemoved(t *testing.T) {
+	for _, name := range []string{"${APP}", "app"} {
+		secret := name + "-tls"
+		reads := reading(fmt.Sprintf("envFrom: [{secretRef: {name: %q}}]", secret))
+		optional := reading(fmt.Sprintf("envFrom: [{secretRef: {name: %q, optional: true}}]", secret))
+		annotated := replaceOnce(t, reads, "namespace: shop}",
+			`namespace: shop, annotations: {cartographer/ignore-missing: "Secret/*: known"}}`)
+		external := externalSecret(fmt.Sprintf("{target: {name: %q}}", secret))
+		other := externalSecret("{target: {name: other}}")
+		certificate := inShop("cert-manager.io/v1", "Certificate", fmt.Sprintf("{secretName: %q}", secret))
+		sealed := fmt.Sprintf("apiVersion: bitnami.com/v1alpha1\nkind: SealedSecret\n"+
+			"metadata: {name: %q, namespace: shop}", secret)
+		declared := fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata: {name: %q, namespace: shop}", secret)
+		line := "shop/Deployment/in -> shop/Secret/" + secret + " (envFrom): not in input"
+
+		set := inShop("apps/v1", "StatefulSet", "{volumeClaimTemplates: [{metadata: {name: data}}]}")
+		claims := inShop("v1", "Pod", fmt.Sprintf("{containers: [{name: c, image: app:1}], "+
+			"volumes: [{name: v, persistentVolumeClaim: {claimName: %q}}]}", "data-in-"+name+"-0"))
+		set = replaceOnce(t, set, "name: in,", fmt.Sprintf("name: %q,", "in-"+name))
+		claimLine := "shop/Pod/in -> shop/PersistentVolumeClaim/data-in-" + name + "-0 (volume): not in input"
+
+		// The Gateway is in another namespace than the Secret, which the change
+		// leaves empty.
+		gw := inShop("gateway.networking.k8s.io/v1", "Gateway", fmt.Sprintf("{listeners: [{name: l, port: 443, "+
+			"protocol: HTTPS, tls: {certificateRefs: [{name: %q, namespace: certs}]}}]}", secret))
+		elsewhere := replaceOnce(t, certificate, "namespace: shop", "namespace: certs")
+		otherLine := "shop/Gateway/in -> certs/Secret/" + secret + " (certificateRef): not in input"
+
+		for _, tt := range []struct {
+			name          string
+			before, after []string
+			broken        []string
+		}{
+			{"an ExternalSecret goes", []string{reads, external}, []string{reads}, []string{line}},
+			{"a Certificate goes", []string{reads, certificate}, []string{reads}, []string{line}},
+			{"a SealedSecret goes", []string{reads, sealed}, []string{reads}, []string{line}},
+			{"the maker makes another", []string{reads, external}, []string{reads, other}, []string{line}},
+			{"read by one that comes", []string{external}, []string{reads}, []string{line}},
+			{"a StatefulSet goes", []string{claims, set}, []string{claims}, []string{claimLine}},
+			{"a maker of another namespace goes", []string{gw, elsewhere}, []string{gw}, []string{otherLine}},
+			{"the maker stays", []string{reads, external}, []string{reads, external}, nil},
+			{"one of two makers stays", []string{reads, external, sealed}, []string{reads, sealed}, nil},
+			{"declared, then made", []string{reads, declared}, []string{reads, external}, nil},
+			{"made, then declared", []string{reads, external}, []string{reads, declared}, nil},
+			{"the declared one goes and the maker stays",
+				[]string{reads, declared, external}, []string{reads, external}, nil},
+			{"optional", []string{optional, external}, []string{optional}, nil},
+			{"annotated", []string{annotated, external}, []string{annotated}, nil},
+			{"never made", []string{reads, other}, []string{reads}, nil},
+		} {
+			t.Run(name+" "+tt.name, func(t *testing.T) {
+				broken, fixed := changesBetween(t, tt.before, tt.after)
+
+				assert.Equal(t, tt.broken, broken)
+				assert.Empty(t, fixed)
+			})
+		}
+	}
+}
+
+// A maker fills in the keys of what it makes, so a key may go with the maker.
+func TestChanges_PlaceholderKeyMakerRemoved(t *testing.T) {
+	const hashed, rehashed = "s-2456789bcd", "s-fghkmt2456"
+	reads := func(name, key string) string {
+		return reading(fmt.Sprintf("env: [{name: A, valueFrom: {secretKeyRef: {name: %q, key: %q}}}]", name, key))
+	}
+	declared := func(name, key string) string {
+		return fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata: {name: %q, namespace: shop}\n"+
+			"data: {%q: eA==}", name, key)
+	}
+	maker := func(name string) string {
+		return externalSecret(fmt.Sprintf("{target: {name: %q}}", name))
+	}
+
+	for _, names := range []struct{ secret, key string }{
+		{"${A}", "${A}"}, {"a", "${A}"}, {"${A}", "a"}, {"a", "a"},
+	} {
+		s, k := names.secret, names.key
+		line := fmt.Sprintf("shop/Deployment/in -> shop/Secret/%s (env): key %q not in input", s, k)
+		lacks, has := declared(s, "other"), declared(s, k)
+
+		for _, tt := range []struct {
+			name          string
+			before, after []string
+			broken        []string
+		}{
+			{"the maker goes", []string{reads(s, k), lacks, maker(s)}, []string{reads(s, k), lacks}, []string{line}},
+			{"the maker makes another",
+				[]string{reads(s, k), lacks, maker(s)}, []string{reads(s, k), lacks, maker("other")}, []string{line}},
+			{"made, then declared without it",
+				[]string{reads(s, k), maker(s)}, []string{reads(s, k), lacks}, []string{line}},
+			{"made, then declared with it", []string{reads(s, k), maker(s)}, []string{reads(s, k), has}, nil},
+			{"declared, then made", []string{reads(s, k), has}, []string{reads(s, k), maker(s)}, nil},
+			{"the maker stays",
+				[]string{reads(s, k), lacks, maker(s)}, []string{reads(s, k), lacks, maker(s)}, nil},
+			{"never made", []string{reads(s, k), lacks}, []string{reads(s, k), lacks}, nil},
+		} {
+			t.Run("secret "+s+" key "+k+" "+tt.name, func(t *testing.T) {
+				broken, fixed := changesBetween(t, tt.before, tt.after)
+
+				assert.Equal(t, tt.broken, broken)
+				assert.Empty(t, fixed)
+			})
+		}
+	}
+
+	t.Run("the maker goes from a Secret of another hash", func(t *testing.T) {
+		broken, fixed := changesBetween(t,
+			[]string{reads(hashed, "${K}"), declared(hashed, "other"), maker(hashed)},
+			[]string{reads(rehashed, "${K}"), declared(rehashed, "other")})
+
+		assert.Equal(t, []string{`shop/Deployment/in -> shop/Secret/` + rehashed + ` (env): key "${K}" not in input`},
+			broken)
+		assert.Empty(t, fixed)
+	})
+	t.Run("the maker follows the other hash", func(t *testing.T) {
+		broken, fixed := changesBetween(t,
+			[]string{reads(hashed, "${K}"), declared(hashed, "other"), maker(hashed)},
+			[]string{reads(rehashed, "${K}"), declared(rehashed, "other"), maker(rehashed)})
+
+		assert.Empty(t, broken)
+		assert.Empty(t, fixed)
+	})
+}

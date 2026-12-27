@@ -510,3 +510,122 @@ metadata: {name: "${SA}", namespace: ops}
 		assert.Empty(t, referenceLines(assertDiff(t, exitFound, "", before, more)))
 	})
 }
+
+// What the change no longer makes was there, so diff reports it.
+func TestDiffCommand_PlaceholderMakerRemoved(t *testing.T) {
+	const (
+		consumer = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    spec:
+      containers:
+        - name: c
+          image: app:1
+          envFrom: [{secretRef: {name: "${APP}-tls"}}]
+          env: [{name: A, valueFrom: {secretKeyRef: {name: "${A}", key: "${A}"}}}]
+`
+		declared = `---
+apiVersion: v1
+kind: Secret
+metadata: {name: "${APP}-tls", namespace: shop}
+`
+		keyless = `---
+apiVersion: v1
+kind: Secret
+metadata: {name: "${A}", namespace: shop}
+data: {other: eA==}
+`
+		keyed = `---
+apiVersion: v1
+kind: Secret
+metadata: {name: "${A}", namespace: shop}
+data: {"${A}": eA==}
+`
+		sealedKeys = `---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata: {name: "${A}", namespace: shop}
+`
+		externalSecret = `---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: tls, namespace: shop}
+spec: {target: {name: "${APP}-tls"}}
+`
+		certificate = `---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: tls, namespace: shop}
+spec: {secretName: "${APP}-tls"}
+`
+		sealedSecret = `---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata: {name: "${APP}-tls", namespace: shop}
+`
+		whole = "shop/Deployment/api -> shop/Secret/${APP}-tls (envFrom): not in input"
+		key   = `shop/Deployment/api -> shop/Secret/${A} (env): key "${A}" not in input`
+	)
+
+	for _, tt := range []struct {
+		name          string
+		before, after string
+		want, named   string
+	}{
+		{"an ExternalSecret goes", consumer + keyed + externalSecret, consumer + keyed, whole, "${APP}-tls"},
+		{"a Certificate goes", consumer + keyed + certificate, consumer + keyed, whole, "${APP}-tls"},
+		{"a SealedSecret goes", consumer + keyed + sealedSecret, consumer + keyed, whole, "${APP}-tls"},
+		{"the maker of a key goes", consumer + declared + keyless + sealedKeys, consumer + declared + keyless, key, `"${A}"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := writeTestInput(t, tt.before), writeTestInput(t, tt.after)
+
+			t.Run(formatText, func(t *testing.T) {
+				got := referenceLines(assertDiff(t, exitFound, "", before, after))
+
+				assert.Equal(t, "! broken reference "+tt.want+"\n", got)
+			})
+			t.Run(formatJSON, func(t *testing.T) {
+				var doc struct{ Broken, Fixed []struct{ From string } }
+				decode(t, assertDiff(t, exitFound, "", before, after, "-o", "json"), &doc)
+
+				require.Len(t, doc.Broken, 1)
+				assert.Equal(t, "shop/Deployment/api", doc.Broken[0].From)
+				assert.Empty(t, doc.Fixed)
+			})
+			t.Run(formatMarkdown, func(t *testing.T) {
+				got := assertDiff(t, exitFound, "", before, after, "-o", "markdown")
+
+				assert.Contains(t, got, "### Broken by this change")
+				assert.Contains(t, got, tt.named)
+				assert.NotContains(t, got, "Fixes ")
+			})
+		})
+	}
+
+	for _, tt := range []struct{ name, before, after string }{
+		{"declared, then made", consumer + keyed + declared, consumer + keyed + externalSecret},
+		{"made, then declared", consumer + keyed + externalSecret, consumer + keyed + declared},
+		{"a key declared, then made", consumer + declared + keyed, consumer + declared + sealedKeys},
+		{"a key made, then declared", consumer + declared + sealedKeys, consumer + declared + keyed},
+		{"the makers stay", consumer + keyless + sealedKeys + externalSecret,
+			consumer + keyless + sealedKeys + externalSecret + configMapNamed("other")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := writeTestInput(t, tt.before), writeTestInput(t, tt.after)
+
+			assert.Empty(t, referenceLines(assertDiff(t, exitFound, "", before, after)))
+
+			var doc struct{ Broken, Fixed []struct{ From string } }
+			decode(t, assertDiff(t, exitFound, "", before, after, "-o", "json"), &doc)
+			assert.Empty(t, doc.Broken)
+			assert.Empty(t, doc.Fixed)
+
+			markdown := assertDiff(t, exitFound, "", before, after, "-o", "markdown")
+			assert.NotContains(t, markdown, "### Broken by this change")
+			assert.NotContains(t, markdown, "Fixes ")
+		})
+	}
+}

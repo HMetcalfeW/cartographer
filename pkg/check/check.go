@@ -167,6 +167,9 @@ type Report struct {
 	// needs both to see one go.
 	met        map[Finding]bool
 	namesLater map[partName]bool
+	// made holds the objects that something in the input makes, declared or not.
+	// Changes needs it to see a maker go.
+	made map[dependency.Ref]bool
 }
 
 // targetPortName is a targetPort name of the Service with an ID.
@@ -245,12 +248,11 @@ type checker struct {
 	clusterKinds map[schema.GroupKind]bool
 	ignores      map[dependency.Ref][]dependency.Pattern
 	baseline     map[Finding]bool
-	// asked, met and namesLater become those of Report.
+	// asked, met, namesLater and made become those of Report.
 	asked      map[targetPortName][]string
 	met        map[Finding]bool
 	namesLater map[partName]bool
-	// made holds the objects that something in the input makes, declared or not.
-	made map[dependency.Ref]bool
+	made       map[dependency.Ref]bool
 	// The links of the graph, as the rules about parts of objects look them up:
 	// by name, what each object selects, and what owns each object.
 	targets          map[targetLink][]dependency.Ref
@@ -262,7 +264,7 @@ type checker struct {
 func Run(g *dependency.Graph, opts Options) Report {
 	c := newChecker(g, opts)
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
-		Sources: sourcesByID(g, opts.Sources), asked: c.asked, met: c.met, namesLater: c.namesLater}
+		Sources: sourcesByID(g, opts.Sources), asked: c.asked, met: c.met, namesLater: c.namesLater, made: c.made}
 
 	matched := make(map[Finding]bool)
 	c.addCandidates(&report, matched, c.candidates(g))

@@ -12,26 +12,46 @@ import (
 // Options.Complete, and d is what Compare found between the two.
 //
 // A reference to a name that is filled in later, which after skips, is broken
-// when the change removed what had that very name.
+// when the change removed what had that very name, or what made it.
 func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed []dependency.ReferenceChange) {
 	renamed := d.Renamed()
-	old, copied, unmet, external := underNewNames(before, renamed)
+	unmade := unmadeBy(before, after, renamed)
+	old, copied, unmet, external := underNewNames(before, renamed, unmade)
 	gone := make(map[string]bool, len(d.RemovedNodes))
 	for _, r := range d.RemovedNodes {
 		gone[r.ID()] = true
 	}
-	now := slices.Concat(after.Findings, removedByChange(after, complete, gone, lostPart(before, after, renamed)))
+	now := slices.Concat(after.Findings,
+		removedByChange(after, complete, gone, lostPart(before, after, renamed, unmade)))
 	// What before lists only once was broken in its copies too, and what it
-	// skips for a name that is filled in later was not there either.
+	// skips for a name that is filled in later was not there either, unless
+	// something made it.
 	broken = newlyBroken(slices.Concat(old, copied, unmet), external, now, after, before.asked)
 	return broken, noLongerBroken(old, before.asked, after, d.RemovedLinks, gone)
 }
 
+// unmadeBy returns the IDs of what something in before makes and nothing in after
+// does, under the names that renamed gives.
+func unmadeBy(before, after Report, renamed map[string]string) map[string]bool {
+	still := make(map[string]bool, len(after.made))
+	for r := range after.made {
+		still[r.ID()] = true
+	}
+	unmade := make(map[string]bool)
+	for r := range before.made {
+		if id := cmp.Or(renamed[r.ID()], r.ID()); !still[id] {
+			unmade[id] = true
+		}
+	}
+	return unmade
+}
+
 // underNewNames returns the findings of r, its copies, those that it skips for a
 // name that is filled in later, and those that it skips as external, under the
-// names that renamed gives.
+// names that renamed gives. A skip for such a name is left out when unmade holds
+// its target.
 func underNewNames(
-	r Report, renamed map[string]string,
+	r Report, renamed map[string]string, unmade map[string]bool,
 ) (findings, copied, unmet []Finding, external map[Finding]bool) {
 	all := func(found []Finding) []Finding {
 		out := make([]Finding, len(found))
@@ -46,7 +66,9 @@ func underNewNames(
 		case whyExternal:
 			external[s.under(renamed)] = true
 		case whyPlaceholder:
-			unmet = append(unmet, s.under(renamed))
+			if f := s.under(renamed); !unmade[f.To] {
+				unmet = append(unmet, f)
+			}
 		}
 	}
 	return all(r.Findings), all(r.copies), unmet, external
@@ -60,9 +82,10 @@ func (f Finding) under(renamed map[string]string) Finding {
 }
 
 // lostPart returns a function that reports whether the change took away what had
-// the very name that f asks for: before found that name for this reference, or
-// the object that f names declared it and no longer does.
-func lostPart(before, after Report, renamed map[string]string) func(Finding) bool {
+// the very name that f asks for: before found that name for this reference, the
+// object that f names declared it and no longer does, or unmade holds that
+// object.
+func lostPart(before, after Report, renamed map[string]string, unmade map[string]bool) func(Finding) bool {
 	met := make(map[Finding]bool, len(before.met))
 	for f := range before.met {
 		met[f.under(renamed).subject()] = true
@@ -75,7 +98,7 @@ func lostPart(before, after Report, renamed map[string]string) func(Finding) boo
 		}
 	}
 	return func(f Finding) bool {
-		return wasMet(met, f, after.asked) || dropped[partName{f.To, f.partValue()}]
+		return unmade[f.To] || wasMet(met, f, after.asked) || dropped[partName{f.To, f.partValue()}]
 	}
 }
 
@@ -153,10 +176,10 @@ func noLongerBroken(
 }
 
 // removedByChange returns what after skips although the change broke it: the
-// input did hold the target, which the change removed, or lost the part. after
-// may take such a target for external, when the change removed the last object
-// of a namespace or of a cluster-scoped kind, and skips a name that is filled in
-// later. complete does neither, and reports those.
+// input did hold the target, which the change removed or stopped making, or lost
+// the part. after may take such a target for external, when the change removed
+// the last object of a namespace or of a cluster-scoped kind, and skips a name
+// that is filled in later. complete does neither, and reports those.
 func removedByChange(after, complete Report, gone map[string]bool, lost func(Finding) bool) []Finding {
 	missing := make(map[Finding]bool, len(complete.Findings))
 	for _, f := range complete.Findings {
