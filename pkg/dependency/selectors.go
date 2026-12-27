@@ -118,6 +118,8 @@ func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
 	case gk == jobKind:
 		target.labels = jobPodLabels(obj, podLabels)
 	}
+	standInLabels(target.labels)
+	target.statefulSet, _ = standIn(target.statefulSet)
 	b.targets = append(b.targets, target)
 }
 
@@ -140,7 +142,8 @@ func jobPodLabels(job *unstructured.Unstructured, template labels.Set) labels.Se
 // PodSelector returns the selector by which a Service, NetworkPolicy or
 // PodDisruptionBudget chooses pods, and the reason of the links it makes. Both
 // are empty for any other object: a custom resource of one of these kinds has
-// its own selector semantics.
+// its own selector semantics. A value with a "${...}" matches only labels that
+// Build has written stand-ins into, and MatchFilled matches it with others.
 func PodSelector(obj *unstructured.Unstructured) (selector labels.Selector, reason string, err error) {
 	if !isBuiltIn(obj) {
 		return nil, "", nil
@@ -286,7 +289,11 @@ func serviceSelector(svc *unstructured.Unstructured) (labels.Selector, error) {
 	if len(set) == 0 {
 		return labels.Nothing(), nil
 	}
-	return labels.ValidatedSelectorFromSet(set)
+	var words standIns
+	for key, value := range set {
+		set[key] = words.of(value)
+	}
+	return words.selector(labels.ValidatedSelectorFromSet(set))
 }
 
 // pdbSelector follows the API versions: a nil selector matches no pods, and an
@@ -317,5 +324,14 @@ func labelSelector(obj *unstructured.Unstructured, absent labels.Selector, path 
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &ls); err != nil {
 		return nil, fmt.Errorf(".%s has a field of the wrong type%s", strings.Join(path, "."), quoteAdvice)
 	}
-	return metav1.LabelSelectorAsSelector(&ls)
+	var words standIns
+	for key, value := range ls.MatchLabels {
+		ls.MatchLabels[key] = words.of(value)
+	}
+	for _, expression := range ls.MatchExpressions {
+		for i, value := range expression.Values {
+			expression.Values[i] = words.of(value)
+		}
+	}
+	return words.selector(metav1.LabelSelectorAsSelector(&ls))
 }

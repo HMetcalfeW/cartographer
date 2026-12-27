@@ -232,13 +232,15 @@ func (c candidate) finding() Finding {
 }
 
 // partCandidate is something that from reads of to, which is declared without
-// it. assumed says that something else fills it in, and unread that it may be in
-// what the run did not read.
+// it. assumed says that something else fills it in, unread that it may be in
+// what the run did not read, and unsure that to may not be selected once a
+// "${...}" is filled in.
 type partCandidate struct {
 	from, to dependency.Ref
 	finding  Finding
 	assumed  bool
 	unread   bool
+	unsure   bool
 }
 
 // targetLink is a namedLink to objects of one kind.
@@ -539,7 +541,7 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
-	case !c.opts.AsWritten && c.partFilledLater(x.finding):
+	case !c.opts.AsWritten && (x.unsure || c.partFilledLater(x.finding)):
 		return whyPlaceholder
 	case x.unread:
 		return whyUnread

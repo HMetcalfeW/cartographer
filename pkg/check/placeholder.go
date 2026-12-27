@@ -85,34 +85,10 @@ func (r Report) writes(f Finding, name string) bool {
 	return r.laterWritten[name] || r.claimStems[stem] && err == nil && strconv.Itoa(n) == ordinal
 }
 
-// placeholderSpans returns where each "${...}" of s starts and ends. Braces may
-// nest in one, and one that is not closed takes the rest of s.
-func placeholderSpans(s string) [][2]int {
-	var spans [][2]int
-	for at := 0; ; {
-		start := strings.Index(s[at:], "${")
-		if start < 0 {
-			return spans
-		}
-		start += at
-		end := start + len("${")
-		for depth := 1; end < len(s) && depth > 0; end++ {
-			switch s[end] {
-			case '{':
-				depth++
-			case '}':
-				depth--
-			}
-		}
-		spans = append(spans, [2]int{start, end})
-		at = end
-	}
-}
-
 // couldBecome reports whether declared can turn into asked when each "${...}" of
 // it is filled in, with any text or none. A name without one cannot.
 func couldBecome(declared, asked string) bool {
-	spans := placeholderSpans(declared)
+	spans := dependency.PlaceholderSpans(declared)
 	if len(spans) == 0 {
 		return false
 	}
@@ -127,10 +103,37 @@ func couldBecome(declared, asked string) bool {
 // that nothing inside one is taken for a separator.
 func maskPlaceholders(s string) string {
 	masked := []byte(s)
-	for _, span := range placeholderSpans(s) {
+	for _, span := range dependency.PlaceholderSpans(s) {
 		for i := span[0]; i < span[1]; i++ {
 			masked[i] = '_'
 		}
 	}
 	return string(masked)
+}
+
+// mayBeSame reports whether two names may be the same once every "${...}" of
+// them is filled in. Where neither is, that is whether they are.
+func (c *checker) mayBeSame(a, b string) bool {
+	switch x, y := c.filledLater(a), c.filledLater(b); {
+	case x && y:
+		return endsMayBeSame(a, b)
+	case x:
+		return couldBecome(a, b)
+	case y:
+		return couldBecome(b, a)
+	}
+	return a == b
+}
+
+// endsMayBeSame reports whether two names that each have a "${...}" may be the
+// same. What either has between two of them, one of the other can take.
+func endsMayBeSame(a, b string) bool {
+	ends := func(s string) (head, tail string) {
+		spans := dependency.PlaceholderSpans(s)
+		return s[:spans[0][0]], s[spans[len(spans)-1][1]:]
+	}
+	headA, tailA := ends(a)
+	headB, tailB := ends(b)
+	return (strings.HasPrefix(headA, headB) || strings.HasPrefix(headB, headA)) &&
+		(strings.HasSuffix(tailA, tailB) || strings.HasSuffix(tailB, tailA))
 }
