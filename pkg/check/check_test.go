@@ -364,6 +364,15 @@ spec:
   volumes: [{name: c, configMap: {name: ` + name + `}}]
 `
 	}
+	backend := func(namespace, name string) string {
+		return `
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: api, namespace: ` + namespace + `}
+spec:
+  defaultBackend: {service: {name: ` + name + `, port: {number: 443}}}
+`
+	}
 	authReader := func(namespace string) string {
 		return `
 apiVersion: rbac.authorization.k8s.io/v1
@@ -403,6 +412,9 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: extension-apise
 		{"auth reader elsewhere", authReader("shop"), false},
 		{"auth ConfigMap in kube-system", configVolume("kube-system", "extension-apiserver-authentication"), true},
 		{"auth ConfigMap elsewhere", configVolume("shop", "extension-apiserver-authentication"), false},
+		{"kubernetes Service in default", backend("default", "kubernetes"), true},
+		{"kubernetes Service elsewhere", backend("shop", "kubernetes"), false},
+		{"other Service in default", backend("default", "kubernetes-api"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -418,6 +430,75 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: extension-apise
 			assert.Empty(t, report.Skipped)
 		})
 	}
+}
+
+// A custom object that writes no namespace may be cluster-scoped unless its CRD
+// is in the input, so it says nothing of the namespace "default".
+func TestRun_ScopeOfCustomObjects(t *testing.T) {
+	const prod = `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: reader, namespace: prod}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: read, namespace: prod}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}
+subjects:
+  - {kind: ServiceAccount, name: x, namespace: default}
+`
+	custom := func(apiVersion, kind, metadata string) string {
+		return "apiVersion: " + apiVersion + "\nkind: " + kind + "\nmetadata: {" + metadata + "}\n"
+	}
+	policy := custom("kyverno.io/v1", "ClusterPolicy", "name: labels")
+	crd := func(scope string) string {
+		return "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+			"metadata: {name: clusterpolicies.kyverno.io}\n" +
+			"spec: {group: kyverno.io, scope: " + scope + ", names: {kind: ClusterPolicy}}\n"
+	}
+	subject := check.Finding{From: "prod/RoleBinding/read", To: "default/ServiceAccount/x", Reason: "subject"}
+
+	tests := []struct {
+		name      string
+		manifests []string
+		why       string
+	}{
+		{name: "a custom object without its CRD", manifests: []string{policy}, why: "external"},
+		{name: "a ClusterIssuer without its CRD", manifests: []string{custom("cert-manager.io/v1", "ClusterIssuer", "name: ca")}, why: "external"},
+		{name: "its CRD says cluster-scoped", manifests: []string{policy, crd("Cluster")}, why: "external"},
+		{name: "its CRD says namespaced", manifests: []string{policy, crd("Namespaced")}},
+		{name: "a CRD of another kind", manifests: []string{policy,
+			strings.Replace(crd("Namespaced"), "kind: ClusterPolicy}", "kind: Policy}", 1)}, why: "external"},
+		{name: "a custom object that writes default", manifests: []string{custom("kyverno.io/v1", "ClusterPolicy", "name: labels, namespace: default")}},
+		{name: "one of its two declarations writes default", manifests: []string{policy,
+			custom("kyverno.io/v1", "ClusterPolicy", "name: labels, namespace: default")}},
+		{name: "a built-in object without a namespace", manifests: []string{custom("v1", "ConfigMap", "name: c")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, append(tt.manifests, prod)...), check.Options{})
+
+			assertOutcome(t, report, subject, tt.why)
+		})
+	}
+
+	const scaled = `
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: api}
+spec: {scaleTargetRef: {name: api}}
+`
+	missing := check.Finding{From: "default/ScaledObject.keda.sh/api", To: "default/Deployment/api", Reason: "scaleTargetRef"}
+
+	t.Run("a custom object alone still reports what it names in its namespace", func(t *testing.T) {
+		rules := []string{"{kind: Deployment, group: apps, fieldSpecs: [{kind: ScaledObject, path: spec/scaleTargetRef/name}]}"}
+
+		assertOutcome(t, check.Run(buildRefs(t, rules, scaled), check.Options{}), missing, "")
+	})
+
+	t.Run("a cluster-scoped referrer has no namespace of its own", func(t *testing.T) {
+		assertOutcome(t, check.Run(build(t, clusterBinding), check.Options{}), missingRole, "external")
+	})
 }
 
 // Each step switches off the escape that took the candidate before. No candidate
