@@ -14,14 +14,15 @@ import (
 
 // The values of Skip.Why.
 const (
-	whyExcluded  = "excluded"
-	whyOptional  = "optional"
-	whyUnread    = "unread"
-	whyExternal  = "external"
-	whyCreated   = "created"
-	whyAssumed   = "assumed"
-	whyAnnotated = "annotated"
-	whyBaselined = "baselined"
+	whyExcluded    = "excluded"
+	whyOptional    = "optional"
+	whyPlaceholder = "placeholder"
+	whyUnread      = "unread"
+	whyExternal    = "external"
+	whyCreated     = "created"
+	whyAssumed     = "assumed"
+	whyAnnotated   = "annotated"
+	whyBaselined   = "baselined"
 )
 
 // optInRule is a rule that runs only when Options turn it on. What it finds is a
@@ -41,6 +42,7 @@ var (
 	}
 
 	persistentVolumeKind = schema.GroupKind{Kind: "PersistentVolume"}
+	claimKind            = schema.GroupKind{Kind: "PersistentVolumeClaim"}
 	crdKind              = schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}
 
 	// clusterScopedCustom are kinds that have no namespace and come with a CRD,
@@ -62,10 +64,16 @@ var (
 		{Group: "metacontroller.k8s.io", Kind: "DecoratorController"}:               true,
 		{Group: "cbt.storage.k8s.io", Kind: "SnapshotMetadataService"}:              true,
 		{Group: "topology.node.k8s.io", Kind: "NodeResourceTopology"}:               true,
+		{Group: "windows.k8s.io", Kind: "GMSACredentialSpec"}:                       true,
+		{Group: "migration.k8s.io", Kind: "StorageVersionMigration"}:                true,
+		{Group: "migration.k8s.io", Kind: "StorageState"}:                           true,
 	}
 
 	// whyOrder is the order in which the escapes apply.
-	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated, whyBaselined}
+	whyOrder = []string{
+		whyExcluded, whyOptional, whyPlaceholder, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated,
+		whyBaselined,
+	}
 
 	// podKinds are the built-in kinds with pods that a cluster read asks for.
 	// ReplicationController is not one of them: it is never listed, and its
@@ -155,6 +163,16 @@ type Report struct {
 	// controller. Their objects have the reference all the same, which Changes
 	// needs.
 	copies []Finding
+	// laterAsked holds, for each candidate that asks for a name that is filled in
+	// later, that name, and laterWritten every such name that the input writes
+	// anywhere. claimStems holds what each StatefulSet names its claims by,
+	// which it makes without writing their names. Changes needs all three.
+	laterAsked   map[Finding]string
+	laterWritten map[string]bool
+	claimStems   map[string]bool
+	// made holds the IDs of what something in the input makes, declared or not.
+	// Changes needs it to see a maker go.
+	made map[string]bool
 }
 
 // targetPortName is a targetPort name of the Service with an ID.
@@ -172,8 +190,13 @@ type Options struct {
 	ScopeFrom []*unstructured.Unstructured
 	// Complete says that the input holds every object of the kinds that were
 	// read, as the lists of a whole cluster do. A target that is missing from
-	// them does not exist, so none is external.
+	// them does not exist, so none is external, and every name is read as it is
+	// written, with any "${...}" in it.
 	Complete bool
+	// AsWritten reads a name that is asked for as it is written, with any
+	// "${...}" in it, as Changes needs. One that is declared may still be what a
+	// plain name asks for.
+	AsWritten bool
 	// AssumeExists matches targets that exist although the input lacks them.
 	AssumeExists []dependency.Pattern
 	// Baseline lists findings that are already known.
@@ -251,13 +274,15 @@ type checker struct {
 func Run(g *dependency.Graph, opts Options) Report {
 	c := newChecker(g, opts)
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
-		Sources: sourcesByID(g, opts.Sources), asked: c.asked}
+		Sources: sourcesByID(g, opts.Sources), asked: c.asked, made: idsOf(c.made),
+		laterAsked: make(map[Finding]string), laterWritten: c.writtenLater(g),
+		claimStems: claimStems(g)}
 
 	matched := make(map[Finding]bool)
 	c.addCandidates(&report, matched, c.candidates(g))
 	c.addParts(&report, matched, c.missingKeys(g))
-	c.addParts(&report, matched, slices.Concat(c.missingPorts(g), missingProbePorts(g), c.missingMonitorPorts(g)))
-	c.addParts(&report, matched, missingSections(g))
+	c.addParts(&report, matched, slices.Concat(c.missingPorts(g), c.missingProbePorts(g), c.missingMonitorPorts(g)))
+	c.addParts(&report, matched, c.missingSections(g))
 	if opts.Images {
 		c.checkImages(g, &report, matched)
 	}
@@ -284,6 +309,15 @@ func optInRuleOf(reason string) (optInRule, bool) {
 		return optInRule{}, false
 	}
 	return optInRules[i], true
+}
+
+// idsOf returns the IDs of the objects that set holds.
+func idsOf(set map[dependency.Ref]bool) map[string]bool {
+	ids := make(map[string]bool, len(set))
+	for r := range set {
+		ids[r.ID()] = true
+	}
+	return ids
 }
 
 // sourcesByID takes the source of the first declaration of each object of g.
@@ -318,6 +352,7 @@ func (c *checker) addCandidates(report *Report, matched map[Finding]bool, found 
 	for _, x := range found {
 		f := x.finding()
 		matched[f] = true
+		c.noteLater(report, f, x.to.Name)
 		c.file(report, needed, x.from, f, c.escape(x))
 	}
 }
@@ -338,6 +373,7 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 	}
 	for _, x := range found {
 		matched[x.finding] = true
+		c.noteLater(report, x.finding, x.finding.partValue())
 		c.file(report, needed, x.from, x.finding, c.partEscape(x))
 	}
 }
@@ -482,6 +518,8 @@ func (c *checker) escape(x candidate) string {
 	// that a StatefulSet creates later.
 	case x.reason.Optional || x.reason.Name == "claimRef" && x.from.GroupKind == persistentVolumeKind:
 		return whyOptional
+	case !c.opts.AsWritten && c.filledLater(x.to.Name):
+		return whyPlaceholder
 	case c.opts.Read != nil && !c.opts.Read(x.to.GroupKind):
 		return whyUnread
 	case c.external(x.from, x.to):
@@ -504,6 +542,8 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
+	case !c.opts.AsWritten && c.partFilledLater(x.finding):
+		return whyPlaceholder
 	case x.unread:
 		return whyUnread
 	case c.created(x.to):
@@ -523,6 +563,26 @@ func creates(r dependency.Reason) bool { return r.Creates }
 func isOwner(r dependency.Reason) bool { return r.Class == dependency.OwnerLink }
 
 func isSelector(r dependency.Reason) bool { return r.Class == dependency.SelectorLink }
+
+// filledLater reports whether name is filled in before a cluster sees it, so
+// that it cannot be judged. A cluster, or another complete input, holds every
+// name as it is.
+func (c *checker) filledLater(name string) bool {
+	return c.opts.Read == nil && !c.opts.Complete && isPlaceholder(name)
+}
+
+// partFilledLater reports whether f is about a key, port or listener whose name
+// is filled in later.
+func (c *checker) partFilledLater(f Finding) bool {
+	return slices.ContainsFunc([]string{f.Key, f.Port, f.Section}, c.filledLater)
+}
+
+// matches reports whether what is declared under the name declared may be what
+// asked names. A name that is asked for with a "${...}" is matched as it is
+// written.
+func (c *checker) matches(declared, asked string) bool {
+	return declared == asked || c.filledLater(declared) && !isPlaceholder(asked) && couldBecome(declared, asked)
+}
 
 // created reports whether something in the input makes r. That says nothing of a
 // cluster: what it lacks is missing, whatever was meant to make it.

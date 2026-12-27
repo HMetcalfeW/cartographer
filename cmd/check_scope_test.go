@@ -133,8 +133,13 @@ func TestCheckCommand_ScopeClusterScopedProjectKinds(t *testing.T) {
 		{"metacontroller.k8s.io/v1alpha1", "DecoratorController", true},
 		{"cbt.storage.k8s.io/v1alpha1", "SnapshotMetadataService", true},
 		{"topology.node.k8s.io/v1alpha2", "NodeResourceTopology", true},
+		{"windows.k8s.io/v1", "GMSACredentialSpec", true},
+		{"migration.k8s.io/v1alpha1", "StorageVersionMigration", true},
+		{"migration.k8s.io/v1alpha1", "StorageState", true},
 		{"metacontroller.k8s.io/v1alpha1", "ControllerRevision", false},
 		{"other.node.k8s.io/v1", "NodeResourceTopology", false},
+		{"other.windows.k8s.io/v1", "GMSACredentialSpec", false},
+		{"other.k8s.io/v1", "StorageState", false},
 	} {
 		t.Run(tt.kind+" "+tt.apiVersion, func(t *testing.T) {
 			input := "\napiVersion: " + tt.apiVersion + "\nkind: " + tt.kind + "\nmetadata: {name: c}\n" + subjects

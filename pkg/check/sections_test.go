@@ -179,7 +179,6 @@ func TestRun_SectionsNotReported(t *testing.T) {
 		{"core group", []string{https(`, group: ""`), http}},
 		{"route of another group", []string{
 			strings.Replace(https(""), "gateway.networking.k8s.io/v1", "example.com/v1", 1), http}},
-		{"section filled in later", []string{attached("HTTPRoute", "shop", `{name: gw, sectionName: "${SECTION}"}`), http}},
 		{"listener filled in later", []string{https(""), listenerGateway("shop", "http", `"${NAME}"`)}},
 		{"no listeners", []string{https(""), listenerGateway("shop")}},
 		{"empty listeners", []string{https(""), withListeners("[]")}},

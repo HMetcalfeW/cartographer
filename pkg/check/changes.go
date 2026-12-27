@@ -2,48 +2,89 @@ package check
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
 // Changes returns the references that are broken in after and not in before, and
-// those broken in before that after no longer has. complete is after run with
-// Options.Complete, and d is what Compare found between the two.
+// those broken in before that after no longer has. before and after are run with
+// Options.AsWritten, complete is after run with Options.Complete, and d is what
+// Compare found between the two.
+//
+// A name with a "${...}", which is filled in later, is compared as a plain name
+// is, less what check cannot say of it.
 func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed []dependency.ReferenceChange) {
-	old, copied, external := underNewNames(before, d.Renamed())
+	renamed := d.Renamed()
+	old, copied, external := underNewNames(before, renamed)
 	gone := make(map[string]bool, len(d.RemovedNodes))
 	for _, r := range d.RemovedNodes {
 		gone[r.ID()] = true
 	}
-	now := slices.Concat(after.Findings, removedExternals(after, complete, gone))
+	// What something made and nothing makes now is lost as what is removed is.
+	lost := unmadeBy(before, after, renamed)
+	maps.Copy(lost, gone)
+	now := slices.Concat(after.Findings, removedExternals(after, complete, lost))
+	// A name that before neither writes nor makes was never there to lose.
+	now = slices.DeleteFunc(now, func(f Finding) bool {
+		name, later := after.laterAsked[f]
+		return later && !before.writes(f, name)
+	})
 	// What before lists only once was broken in its copies too.
 	broken = newlyBroken(slices.Concat(old, copied), external, now, after, before.asked)
-	return broken, noLongerBroken(old, before.asked, after, d.RemovedLinks, gone)
+	return broken, noLongerBroken(before.judged(renamed), before.asked, after, d.RemovedLinks, gone)
+}
+
+// judged returns the findings of r that check reports, which leaves out those
+// about a name that is filled in later, under the names that renamed gives. What
+// check never reported was not fixed.
+func (r Report) judged(renamed map[string]string) []Finding {
+	var found []Finding
+	for _, f := range r.Findings {
+		if _, later := r.laterAsked[f]; !later {
+			found = append(found, f.under(renamed))
+		}
+	}
+	return found
+}
+
+// unmadeBy returns the IDs of what something in before makes and nothing in after
+// does, under the names that renamed gives.
+func unmadeBy(before, after Report, renamed map[string]string) map[string]bool {
+	unmade := make(map[string]bool)
+	for made := range before.made {
+		if id := cmp.Or(renamed[made], made); !after.made[id] {
+			unmade[id] = true
+		}
+	}
+	return unmade
 }
 
 // underNewNames returns the findings of r, its copies, and those that it skips
 // as external, under the names that renamed gives.
 func underNewNames(r Report, renamed map[string]string) (findings, copied []Finding, external map[Finding]bool) {
-	moved := func(f Finding) Finding {
-		f.From = cmp.Or(renamed[f.From], f.From)
-		f.To = cmp.Or(renamed[f.To], f.To)
-		return f
-	}
 	all := func(found []Finding) []Finding {
 		out := make([]Finding, len(found))
 		for i, f := range found {
-			out[i] = moved(f)
+			out[i] = f.under(renamed)
 		}
 		return out
 	}
 	external = make(map[Finding]bool)
 	for _, s := range r.Skipped {
 		if s.Why == whyExternal {
-			external[moved(s.Finding)] = true
+			external[s.under(renamed)] = true
 		}
 	}
 	return all(r.Findings), all(r.copies), external
+}
+
+// under is f with the names that renamed gives.
+func (f Finding) under(renamed map[string]string) Finding {
+	f.From = cmp.Or(renamed[f.From], f.From)
+	f.To = cmp.Or(renamed[f.To], f.To)
+	return f
 }
 
 // newlyBroken returns what of now was neither broken before, as old, nor
@@ -110,7 +151,8 @@ func noLongerBroken(
 
 // removedExternals returns what after skips as external only because the change
 // removed the last object of a namespace or of a cluster-scoped kind: the input
-// did hold the target. Those are the skips that complete reports instead.
+// did hold the target, or what made it. Those are the skips that complete
+// reports instead.
 func removedExternals(after, complete Report, gone map[string]bool) []Finding {
 	missing := make(map[Finding]bool, len(complete.Findings))
 	for _, f := range complete.Findings {

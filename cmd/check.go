@@ -60,9 +60,12 @@ selects has.
 A port is also reported when a probe or lifecycle hook names one that its own
 container does not have, and when a ServiceMonitor or PodMonitor names one that
 nothing it selects has. A route's sectionName is reported when its Gateway or
-ListenerSet is in the input and has no listener of that name. A name with a
-"${...}" that is filled in later is not checked for a probe or hook, a monitor
-or a sectionName.
+ListenerSet is in the input and has no listener of that name.
+
+A reference to a name with a "${...}", which is filled in later, is skipped as
+placeholder, and so is an image without a tag that has one. An object that
+declares such a port, listener or key may have the one that is asked for, so
+nothing is said of it. With --cluster, every name is read as it is written.
 
 Some references are skipped, such as optional ones and those that point
 outside the input. To skip a target of one object, annotate that object:

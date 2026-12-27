@@ -62,6 +62,11 @@ else in its namespace, or of its cluster-scoped kind. A reference is listed as
 fixed when check reports it for OLD, and for NEW neither reports nor skips it.
 The cartographer/ignore-missing annotation applies as it does in check.
 
+A name with a "${...}", which is filled in later, is read here as it is
+written, where check skips it, but is not listed as broken when OLD neither
+writes nor makes that exact name. Nor is a reference to such a name ever listed
+as fixed.
+
 A missing key, port or listener is not fixed while NEW lacks the whole object.
 An object that OLD lacks and NEW has without such a part is neither broken nor
 fixed.
@@ -148,6 +153,7 @@ func checkInput(in *input, complete bool) check.Report {
 		ScopeFrom:      in.scopeFrom,
 		Complete:       complete,
 		NamespaceGiven: in.namespaceGiven,
+		AsWritten:      true,
 		Sources:        in.sources,
 	})
 }

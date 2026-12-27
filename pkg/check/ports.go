@@ -111,7 +111,7 @@ func isCustom(gk schema.GroupKind) bool {
 
 // missingPorts returns the ports that are named and not there.
 func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
-	found := missingBackendPorts(g)
+	found := c.missingBackendPorts(g)
 	unread := !c.readsPodSources()
 	for _, x := range c.missingTargetPorts(g) {
 		x.unread = unread
@@ -122,7 +122,7 @@ func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
 
 // missingBackendPorts returns the ports that an object names and the Service it
 // names does not have.
-func missingBackendPorts(g *dependency.Graph) []partCandidate {
+func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, e := range g.Edges {
 		if e.To.GroupKind != serviceKind {
@@ -134,7 +134,9 @@ func missingBackendPorts(g *dependency.Graph) []partCandidate {
 		}
 		for _, r := range e.Reasons {
 			for _, want := range askedPorts(g, e, r.Name) {
-				if !slices.Contains(s.listens, want) {
+				// A number has no "${...}", so only a name matches another one.
+				has := func(p port) bool { return p.named == want.named && c.matches(p.value, want.value) }
+				if !slices.ContainsFunc(s.listens, has) {
 					f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
 					found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
 				}
@@ -395,10 +397,10 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 		for _, want := range s.targets {
 			key := targetPortName{service: n.ID(), name: want.name}
 			c.asked[key] = append(c.asked[key], want.protocol)
-			lacks := func(p podPorts) bool { return !p.serves(want) }
+			lacks := func(p podPorts) bool { return !p.serves(want, c.matches) }
 			// When a pod has the name, only the protocol can be what is missing.
 			protocol := ""
-			if slices.ContainsFunc(pods, func(p podPorts) bool { return p.reaches(want.name) }) {
+			if slices.ContainsFunc(pods, func(p podPorts) bool { return p.reaches(want.name, c.matches) }) {
 				protocol = want.protocol
 			}
 			for _, to := range sourcesLacking(sources, pods, lacks) {
@@ -509,23 +511,26 @@ func mayAlwaysRestart(policy any) bool {
 
 // serves reports whether a targetPort that asks for want may find a port of the
 // pod. A protocol that cannot be told may be any.
-func (p podPorts) serves(want protocolPort) bool {
+func (p podPorts) serves(want protocolPort, matches func(declared, asked string) bool) bool {
 	return slices.ContainsFunc(p.ports, func(has protocolPort) bool {
 		same := has.protocol == want.protocol || has.protocol == "" || want.protocol == ""
-		return has.name == want.name && same
+		return matches(has.name, want.name) && same
 	})
 }
 
 // reaches reports whether a Service can reach a port of the pod by name, under
 // some protocol.
-func (p podPorts) reaches(name string) bool {
-	return slices.ContainsFunc(p.ports, func(has protocolPort) bool { return has.name == name })
+func (p podPorts) reaches(name string, matches func(declared, asked string) bool) bool {
+	return slices.ContainsFunc(p.ports, func(has protocolPort) bool { return matches(has.name, name) })
 }
 
 // sourcesWithout is sourcesLacking for a port that is asked for by its name
 // alone.
-func sourcesWithout(sources []dependency.Ref, pods []podPorts, name string) []dependency.Ref {
-	lacks := func(p podPorts) bool { return !slices.Contains(p.names, name) }
+func sourcesWithout(
+	sources []dependency.Ref, pods []podPorts, name string, matches func(declared, asked string) bool,
+) []dependency.Ref {
+	has := func(declared string) bool { return matches(declared, name) }
+	lacks := func(p podPorts) bool { return !slices.ContainsFunc(p.names, has) }
 	return sourcesLacking(sources, pods, lacks)
 }
 

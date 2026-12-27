@@ -44,15 +44,16 @@ type declaredContainer struct {
 
 // missingProbePorts returns the port names that a probe or lifecycle hook asks
 // for and its own container does not declare.
-func missingProbePorts(g *dependency.Graph) []partCandidate {
+func (c *checker) missingProbePorts(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, n := range g.Nodes {
 		containers, asked := readContainers(g.Objects(n.Ref))
 		for _, a := range asked {
-			c := containers[a.container]
+			declared := containers[a.container]
 			// The operator of a custom kind may add the port, as for a targetPort.
-			added := len(c.ports) == 0 && isCustom(n.GroupKind)
-			if !c.whole || c.unread || added || slices.Contains(c.ports, a.port) {
+			added := len(declared.ports) == 0 && isCustom(n.GroupKind)
+			has := func(name string) bool { return c.matches(name, a.port) }
+			if !declared.whole || declared.unread || added || slices.ContainsFunc(declared.ports, has) {
 				continue
 			}
 			f := Finding{From: n.ID(), To: n.ID(), Reason: a.reason, Port: a.port}
@@ -90,7 +91,7 @@ func (c *declaredContainer) add(container map[string]any) {
 	c.unread = c.unread || !ok
 	for _, p := range ports {
 		name, isString := p["name"].(string)
-		c.unread = c.unread || !isString && p["name"] != nil || isPlaceholder(name)
+		c.unread = c.unread || !isString && p["name"] != nil
 		c.ports = append(c.ports, name)
 	}
 }
@@ -104,7 +105,7 @@ func namedPorts(key containerKey, container map[string]any) []namedPort {
 			for _, handler := range portHandlers {
 				fields, _ := holder[handler].(map[string]any)
 				name, _ := fields["port"].(string)
-				if isPortName(name) && !isPlaceholder(name) {
+				if isPortName(name) {
 					found = append(found, namedPort{container: key, reason: field[len(field)-1], port: name})
 				}
 			}
