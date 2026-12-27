@@ -278,16 +278,82 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 	in.title, in.objs, in.listed = conn.Context, result.Objects, result.Listed
 	in.unlisted = unlistedKinds(result)
 	in.clusterScoped = result.ClusterScoped
-	if d := result.Discovery; d != nil {
-		in.notices = append(in.notices, skipNotice("discovery", *d)+", so --cluster read only the built-in kinds")
-	}
-	for _, s := range result.Skipped {
-		in.notices = append(in.notices, skipNotice(s.Resource.String(), s))
+	if err := in.noteUnread(result); err != nil {
+		return err
 	}
 	if len(in.objs) == 0 {
 		return fmt.Errorf("no Kubernetes objects in %s", source)
 	}
 	return nil
+}
+
+// noteUnread gives in a notice for what a cluster read left out and may leave
+// out: a refusal, which a user limited to a namespace meets, and a kind that
+// --exclude or the config names. Any other kind that was not read is an error,
+// so that half a cluster is never taken for the whole. --quiet hides the notices
+// and not the error.
+func (in *input) noteUnread(result cluster.Result) error {
+	var (
+		failed []string
+		unread []string // the kinds to exclude, to run without them
+		// ungrouped are those that a group would limit to groups that are not stale.
+		ungrouped []string
+	)
+	note := func(line string, s cluster.Skipped, kinds ...schema.GroupKind) {
+		kinds = slices.DeleteFunc(slices.Clone(kinds), in.exclude.ofKind)
+		if s.Forbidden() || len(kinds) == 0 {
+			in.notices = append(in.notices, line)
+			return
+		}
+		failed = append(failed, "\t"+printable.Text(line))
+		unread = append(unread, kindNames(kinds)...)
+	}
+	if d := result.Discovery; d != nil {
+		line := skipNotice("discovery", *d) + ", so --cluster did not read " +
+			strings.Join(kindNames(result.NotLookedUp), ", ")
+		note(line, *d, result.NotLookedUp...)
+		if d.Stale() {
+			ungrouped = ungroupedKinds(result.NotLookedUp, in.exclude)
+		}
+	}
+	if u := result.Unsearched; u != nil {
+		in.notices = append(in.notices, skipNotice("discovery", *u))
+	}
+	for _, s := range result.Skipped {
+		note(skipNotice(s.Resource.String(), s), s, s.Kind)
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	hint := ""
+	if len(ungrouped) > 0 {
+		hint = "\nOr give " + printable.Text(strings.Join(ungrouped, ", ")) +
+			" its group in the --refs file, so that no other group is looked at for it"
+	}
+	return fmt.Errorf("failed to read the cluster in full, so nothing is written:\n%s\n"+
+		"To run without a kind, name it in --exclude or in the config's exclude.kinds, as in --exclude %s%s",
+		strings.Join(failed, "\n"), printable.Text(strings.Join(unread, ",")), hint)
+}
+
+// ungroupedKinds returns those of kinds that have no group and that exclude does
+// not leave out.
+func ungroupedKinds(kinds []schema.GroupKind, exclude exclusions) []string {
+	var names []string
+	for _, gk := range kinds {
+		if gk.Group == "" && !exclude.ofKind(gk) {
+			names = append(names, gk.Kind)
+		}
+	}
+	return names
+}
+
+// kindNames writes each of kinds as --exclude takes it.
+func kindNames(kinds []schema.GroupKind) []string {
+	names := make([]string, len(kinds))
+	for i, gk := range kinds {
+		names[i] = gk.String()
+	}
+	return names
 }
 
 // unlistedKinds returns the kinds that the server has and whose objects were not
@@ -635,14 +701,18 @@ func parsePatterns(entries []string) ([]dependency.Pattern, error) {
 	return patterns, nil
 }
 
+// ofKind reports whether e leaves out every object of gk.
+func (e exclusions) ofKind(gk schema.GroupKind) bool {
+	return slices.ContainsFunc(e.kinds, func(kind string) bool {
+		return strings.EqualFold(kind, gk.Kind) || strings.EqualFold(kind, gk.String())
+	})
+}
+
 // matches reports whether r is left out. obj is the object that r stands for,
 // and nil when the input does not have it.
 func (e exclusions) matches(r dependency.Ref, obj *unstructured.Unstructured) bool {
-	ofKind := func(kind string) bool {
-		return strings.EqualFold(kind, r.Kind) || strings.EqualFold(kind, r.GroupKind.String())
-	}
 	byName := func(p dependency.Pattern) bool { return p.Matches(r) }
-	if slices.ContainsFunc(e.kinds, ofKind) || slices.ContainsFunc(e.patterns, byName) {
+	if e.ofKind(r.GroupKind) || slices.ContainsFunc(e.patterns, byName) {
 		return true
 	}
 	return e.owned && (r.Kind == "ReplicaSet" || r.Kind == "Pod") &&

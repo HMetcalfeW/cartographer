@@ -2,6 +2,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"k8s.io/klog/v2"
 
 	"github.com/HMetcalfeW/cartographer/cmd/version"
 	"github.com/HMetcalfeW/cartographer/internal/printable"
@@ -147,24 +149,64 @@ func errorText(err error) string {
 	return strings.Join(lines, "\n")
 }
 
-// borrowLogger makes slog's default logger write to w, showing warnings and
-// worse until level says otherwise, and returns a function that puts it back.
+// borrowLogger makes slog's default logger, and klog, which client-go logs
+// through, write to w, showing warnings and worse until level says otherwise,
+// and returns a function that puts both back.
 func borrowLogger(w io.Writer, level *slog.LevelVar) (restore func()) {
 	// SetDefault also points the log package at the handler and clears its
 	// flags, and setting the old default again undoes neither.
 	logger, out, flags := slog.Default(), log.Writer(), log.Flags()
+	klogState := klog.CaptureState()
 
 	level.Set(slog.LevelWarn)
-	slog.SetDefault(slog.New(slog.NewTextHandler(printableLines{w}, &slog.HandlerOptions{
+	handler := slog.NewTextHandler(printableLines{w}, &slog.HandlerOptions{
 		Level:       level,
 		ReplaceAttr: withoutTime,
-	})))
+	})
+	slog.SetDefault(slog.New(handler))
+	klog.SetSlogLogger(slog.New(libraryLogs{handler}))
 
 	return func() {
+		klogState.Restore()
 		slog.SetDefault(logger)
 		log.SetOutput(out)
 		log.SetFlags(flags)
 	}
+}
+
+// libraryLogs gives what a library logs a lower standing than the same from
+// cartographer, which reports what fails for itself: an error is a warning, so
+// that --quiet hides it, and the rest is for --verbose.
+type libraryLogs struct{ next slog.Handler }
+
+// Enabled drops what is below info, klog's verbose levels: client-go writes
+// request bodies and headers there.
+func (h libraryLogs) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= slog.LevelInfo && h.next.Enabled(ctx, lowered(level))
+}
+
+func (h libraryLogs) Handle(ctx context.Context, r slog.Record) error {
+	// logr hands over an error without asking Enabled.
+	if !h.Enabled(ctx, r.Level) {
+		return nil
+	}
+	r.Level = lowered(r.Level)
+	return h.next.Handle(ctx, r)
+}
+
+func (h libraryLogs) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return libraryLogs{h.next.WithAttrs(attrs)}
+}
+
+func (h libraryLogs) WithGroup(name string) slog.Handler {
+	return libraryLogs{h.next.WithGroup(name)}
+}
+
+func lowered(level slog.Level) slog.Level {
+	if level >= slog.LevelError {
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
 }
 
 func withoutTime(groups []string, a slog.Attr) slog.Attr {
