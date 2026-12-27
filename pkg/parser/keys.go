@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"reflect"
+	"slices"
 
 	yamlv2 "go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+// identityKeys are the keys of `metadata` that name an object.
+var identityKeys = []string{"name", "generateName", "namespace"}
+
 // repeatedKey returns the key that written, a document with every pair it is
 // given, repeats in a way that drops an object, or "". read is the same document
 // as the decoder has it. A repeated `kind` or `metadata` is two objects run
-// together, and a repeated `items` of a list takes the earlier items with it.
+// together, a repeated `items` of a list takes the earlier items with it, and a
+// second value in `metadata` for what names the object takes the first one's place.
 func repeatedKey(written, read any) string {
 	fields, ok := written.(yamlv2.MapSlice)
 	if !ok {
@@ -32,14 +38,37 @@ func repeatedKey(written, read any) string {
 			return key
 		}
 		seen[key] = true
-		if key == "items" {
+		switch key {
+		case "items":
 			items = field.Value
+		case "metadata":
+			if renamed := repeatedIdentity(field.Value); renamed != "" {
+				return renamed
+			}
 		}
 	}
 	if !list {
 		return ""
 	}
 	return repeatedItemKey(items, object["items"])
+}
+
+// repeatedIdentity returns the key that metadata, as written, gives a value and
+// then another, or "". An empty value is as none.
+func repeatedIdentity(metadata any) string {
+	fields, _ := metadata.(yamlv2.MapSlice)
+	held := map[string]any{}
+	for _, field := range fields {
+		key, _ := field.Key.(string)
+		if !slices.Contains(identityKeys, key) {
+			continue
+		}
+		if earlier := held[key]; !isEmpty(earlier) && !reflect.DeepEqual(earlier, field.Value) {
+			return "metadata." + key
+		}
+		held[key] = field.Value
+	}
+	return ""
 }
 
 func repeatedItemKey(written, read any) string {
@@ -57,7 +86,7 @@ func repeatedItemKey(written, read any) string {
 // of earlier. object, which has the other ones, may be no list where it was one
 // with earlier.
 func losesItems(earlier any, object map[string]any, list bool) bool {
-	return holdsEntries(earlier) && (list || isListWith(object, earlier))
+	return !saysNothing(asRead(earlier)) && (list || isListWith(object, earlier))
 }
 
 // isListWith reports whether object is a list to flatten with items, as written,

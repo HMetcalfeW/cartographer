@@ -1105,3 +1105,191 @@ func TestParseYAML_MappingAmongLabels(t *testing.T) {
 		}
 	})
 }
+
+// A document ends at `...` and at a directive, and nothing that YAML reads
+// after that end is kept.
+func TestParseYAML_TextAfterTheEndOfADocument(t *testing.T) {
+	const (
+		separator = lostMessage + "is a `---` missing between objects, or on a line that does not end in a newline?"
+		secret    = "kind: Secret\nmetadata: {name: b}\n"
+	)
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "kind and metadata", input: cmA + "...\n" + secret},
+			{name: "apiVersion and kind", input: cmA + "...\napiVersion: v1\nkind: Secret\n"},
+			{name: "a directive, then kind and metadata", input: cmA + "...\n%YAML 1.1\n" + secret},
+			{name: "a directive, then apiVersion and kind", input: cmA + "...\n%YAML 1.1\napiVersion: v1\nkind: Secret\n"},
+			{name: "a directive without a marker", input: cmA + "%YAML 1.2\nkind: Secret\n"},
+			{name: "another key", input: cmA + "...\nfoo: bar\n"},
+			{name: "a directive, then another key", input: cmA + "...\n%YAML 1.1\nfoo: bar\n"},
+			{name: "another key after a directive alone", input: cmA + "%YAML 1.1\nfoo: bar\n"},
+			{name: "a word", input: cmA + "...\nx\n"},
+			{name: "a word on a separator behind a BOM", input: cmA + "...\n\ufeff--- x\n"},
+			{name: "a list", input: cmA + "...\n- a\n"},
+			{name: "a list, then stray text", input: cmA + "...\n- a\n@y\n"},
+			{name: "stray text, then a key", input: cmA + "...\n@x\nkind: Secret\n"},
+			{name: "an object, then stray text", input: cmA + "... # e\n" + secret + "@x\n"},
+			{name: "an open quote after a key", input: cmA + "...\nkind: \"Secret\n"},
+			{name: "a key before a comment", input: cmA + "...\n@x\nkind: Secret # a\n"},
+			{name: "a key after a quoted hash", input: cmA + "...\n@x\n\"a #\": b\n"},
+			{name: "kind and metadata on the separator line", input: cmA + "--- # c\rkind: Secret\rmetadata: {name: b}\r"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, "document 1: "+separator)
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  []string
+		}{
+			{name: "stray text", input: cmA + "... # e\n@x\n"},
+			{name: "stray text between markers", input: cmA + "...\n@x\n...\n"},
+			{name: "an open quote", input: cmA + "...\n\"x\n"},
+			{name: "stray text after a directive", input: cmA + "%YAML 1.1\n@x\n"},
+			{name: "a comment with a colon, then stray text", input: cmA + "...\n# a: b\n@x\n"},
+			{name: "stray text, then a comment with a colon", input: cmA + "...\n@x # a: b\n"},
+			{name: "a directive at the end", input: cmA + "...\n%YAML 1.1\n"},
+			{name: "a separator behind a BOM", input: cmA + "...\n\ufeff--- # c\n"},
+			{name: "a comment on the separator line", input: cmA + "--- # c\r# kind: Secret\n" + cmB, want: []string{"ConfigMap/a", "ConfigMap/b"}},
+			{
+				name:  "a stream with a version directive for each document",
+				input: "%YAML 1.1\n---\n" + cmA + "...\n%YAML 1.1\n---\n" + cmB + "...\n",
+				want:  []string{"ConfigMap/a", "ConfigMap/b"},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				if tt.want == nil {
+					tt.want = []string{"ConfigMap/a"}
+				}
+				assertReads(t, tt.input, tt.want...)
+			})
+		}
+	})
+}
+
+// An empty value says nothing, so a `<<` that gives another one drops nothing.
+func TestParseYAML_MergeKeyThatFillsAnEmptyValue(t *testing.T) {
+	const (
+		head  = "apiVersion: v1\nkind: ConfigMap\n"
+		cm    = head + "metadata: {name: a}\n"
+		named = "<<: {metadata: {name: a}}\n"
+		items = "<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}]}\n"
+		list  = "apiVersion: v1\nkind: List\n"
+	)
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "an empty namespace", input: head + "metadata: {name: a, namespace: \"\", <<: {namespace: ns}}\n"},
+			{name: "a null name", input: head + "metadata:\n  name:\n  <<: {name: a}\n"},
+			{name: "an empty generateName", input: head + "metadata: {name: a, generateName: \"\", <<: {generateName: g-}}\n"},
+			{name: "null metadata", input: head + "metadata:\n" + named},
+			{name: "empty metadata", input: head + "metadata: {}\n" + named},
+			{name: "metadata with an empty name", input: head + "metadata: {name: \"\"}\n" + named},
+			{name: "a null kind", input: "apiVersion: v1\nkind:\nmetadata: {name: a}\n<<: {kind: ConfigMap}\n"},
+			{name: "an empty apiVersion", input: "apiVersion: \"\"\nkind: ConfigMap\nmetadata: {name: a}\n<<: {apiVersion: v1}\n"},
+			{name: "empty string items", input: list + "items: \"\"\n" + items},
+			{name: "empty mapping items", input: list + "items: {}\n" + items},
+			{name: "a null name of a List item", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: , <<: {name: a}}}\n"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, "ConfigMap/a")
+			})
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			input string
+		}{
+			{name: "two names for an empty one", key: "metadata.name", input: head + "metadata: {name: \"\", <<: {name: a}, <<: {name: b}}\n"},
+			{name: "two metadata for an empty one", key: "metadata", input: head + "metadata: {}\n" + named + "<<: {metadata: {name: b}}\n"},
+			{name: "the metadata of a List emptied", key: "metadata", input: list + "metadata: {continue: t}\n<<: {metadata: {}}\nitems: []\n"},
+			{name: "a namespace emptied", key: "metadata.namespace", input: head + "metadata: {name: a, namespace: x, <<: {namespace: \"\"}}\n"},
+			{name: "labels beside an empty name", key: "metadata", input: head + "metadata: {name: \"\", labels: {x: y}}\n" + named},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, "document 1: "+replaced(tt.key))
+			})
+		}
+	})
+}
+
+// The decoder keeps the last of a repeated key, so a second value for what names
+// an object takes the place of the first.
+func TestParseYAML_RepeatedIdentity(t *testing.T) {
+	const head = "apiVersion: v1\nkind: ConfigMap\n"
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			key   string
+			input string
+			doc   string
+		}{
+			{name: "name", key: "metadata.name", input: head + "metadata:\n  name: a\n  name: b\n"},
+			{name: "namespace", key: "metadata.namespace", input: head + "metadata: {name: a, namespace: x, namespace: z}\n"},
+			{name: "generateName", key: "metadata.generateName", input: head + "metadata: {generateName: a-, generateName: b-}\n"},
+			{name: "a namespace emptied", key: "metadata.namespace", input: head + "metadata: {name: a, namespace: x, namespace: \"\"}\n"},
+			{name: "the first value again after another", key: "metadata.name", input: head + "metadata: {name: a, name: b, name: a}\n"},
+			{name: "a later document", key: "metadata.name", input: cmB + "---\n" + head + "metadata: {name: a, name: b}\n", doc: "document 2: "},
+			{name: "a List item", key: "metadata.name", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a, name: b}}\n"},
+			{name: "JSON", key: "metadata.namespace", input: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a","namespace":"x","namespace":"z"}}`},
+			{name: "a JSON List item", key: "metadata.name", input: `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a","name":"b"}}]}`},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				if tt.doc == "" {
+					tt.doc = "document 1: "
+				}
+				assertRefuses(t, tt.input, tt.doc+repeated(tt.key))
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "the same name", input: head + "metadata:\n  name: a\n  name: a\n"},
+			{name: "the same name quoted", input: head + "metadata: {name: a, name: \"a\"}\n"},
+			{name: "the same namespace", input: head + "metadata: {name: a, namespace: x, namespace: x}\n"},
+			{name: "the same generateName", input: head + "metadata: {name: a, generateName: g-, generateName: g-}\n"},
+			{name: "an empty namespace filled", input: head + "metadata: {name: a, namespace: \"\", namespace: x}\n"},
+			{name: "a null name filled", input: head + "metadata: {name: , name: a}\n"},
+			{name: "another key of metadata", input: head + "metadata: {name: a, uid: x, uid: z}\n"},
+			{name: "a name elsewhere", input: head + "metadata: {name: a}\nspec: {name: x, name: z}\n"},
+			{name: "the same JSON name", input: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a","name":"a"}}`},
+			{name: "empty string items, then items", input: "apiVersion: v1\nkind: List\nitems: \"\"\nitems:\n" + itemA},
+			{name: "empty mapping items, then items", input: "apiVersion: v1\nkind: List\nitems: {}\nitems:\n" + itemA},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, "ConfigMap/a")
+			})
+		}
+	})
+}

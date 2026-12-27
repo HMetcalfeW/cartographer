@@ -74,7 +74,7 @@ func objectReplacedByMerge(object *yamlv3.Node, read any) string {
 		return "items"
 	}
 	if metadata := kept["metadata"]; metadata != nil {
-		if key := replacedKey(metadata, "name", "generateName", "namespace"); key != "" {
+		if key := replacedKey(metadata, identityKeys...); key != "" {
 			return "metadata." + key
 		}
 	}
@@ -95,6 +95,21 @@ func itemReplacedByMerge(items *yamlv3.Node, read any) string {
 	return ""
 }
 
+// saysNothing reports whether value, as the decoder reads it, is empty or a
+// mapping of nothing but such values, so that a `<<` may give another.
+func saysNothing(value any) bool {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return isEmpty(value)
+	}
+	for _, field := range fields {
+		if !saysNothing(field) {
+			return false
+		}
+	}
+	return true
+}
+
 // replacedKey returns the first of keys of a mapping whose value a `<<` takes
 // the place of, or "": the value written for it, or, where none or an empty one
 // is written, the value that an earlier `<<` gives.
@@ -104,14 +119,17 @@ func replacedKey(mapping *yamlv3.Node, keys ...string) string {
 		return ""
 	}
 	written, kept := writtenFields(mapping), readFields(mapping)
-	isSet := func(value any) bool { return !isEmpty(value) }
+	isSet := func(value any) bool { return !saysNothing(value) }
 	for _, key := range keys {
 		value := written[key]
-		// What is written is read unless a `<<` follows it.
-		if value != nil && !sameValue(value, kept[key]) {
-			return key
+		if value == nil || saysNothing(valueOf(value)) {
+			if mergesDisagree(mapping, key, isSet) {
+				return key
+			}
+			continue
 		}
-		if (value == nil || isEmpty(valueOf(value))) && mergesDisagree(mapping, key, isSet) {
+		// What is written is read unless a `<<` follows it.
+		if !sameValue(value, kept[key]) {
 			return key
 		}
 	}
@@ -128,7 +146,7 @@ func dropsItems(mapping, kept *yamlv3.Node, object map[string]any, list bool) bo
 	}
 	loses := func(items any) bool { return losesItems(items, object, list) }
 	if written := writtenFields(mapping)["items"]; written != nil {
-		if value := valueOf(written); holdsEntries(value) {
+		if value := valueOf(written); !saysNothing(value) {
 			return !sameValue(written, kept) && loses(value)
 		}
 	}

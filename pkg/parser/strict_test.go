@@ -300,10 +300,9 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 			input: cmA + "data: {x: \"one\n%two\"}\n",
 			want:  []string{"a"},
 		},
-		// Too few `:` follow the one object to write another.
+		// Nothing that follows the one object can be read.
 		{name: "one object, commented marker, then stray text", input: cmA + "... # e\n@x\n", want: []string{"a"}},
 		{name: "marker, stray text, marker", input: cmA + "...\n@x\n...\n", want: []string{"a"}},
-		{name: "marker, directive, then a key", input: cmA + "...\n%YAML 1.1\nfoo: bar\n", want: []string{"a"}},
 		{name: "directive, then stray text", input: cmA + "%YAML 1.1\n@x\n", want: []string{"a"}},
 		{name: "directive at the end", input: cmA + "%YAML 1.2\n", want: []string{"a"}},
 		{name: "TAG directive at the end", input: cmA + "%TAG ! tag:x,2000:\n# c: d\n", want: []string{"a"}},
@@ -419,7 +418,8 @@ func TestParseYAML_ManyLinesLikeADocumentEnd(t *testing.T) {
 		input string
 		lost  bool
 	}{
-		{name: "directive, then a key", input: cmA + value + "%YAML 1.2\nfoo: bar\n"},
+		{name: "directive, then stray text", input: cmA + value + "%YAML 1.2\n@x\n"},
+		{name: "directive, then a key", input: cmA + value + "%YAML 1.2\nfoo: bar\n", lost: true},
 		{name: "commented marker, then stray text", input: cmA + value + "... # e\n@x\n"},
 		{name: "repeated kind, then stray text", input: cmA + "kind: Secret\n" + value + "... # e\n@x\n", lost: true},
 	}

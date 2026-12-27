@@ -23,9 +23,6 @@ const (
 	jsonSpace = " \t\r\n"
 	// yamlBlank is what YAML takes for white space within a line.
 	yamlBlank = " \t"
-	// objectColons is the fewest `:` that an object can be written with: one for
-	// each of apiVersion, kind, metadata and name.
-	objectColons = 4
 
 	versionHint = ": only YAML 1.1 is read; remove the `%YAML` directive"
 
@@ -39,6 +36,8 @@ var (
 	directive = regexp.MustCompile(`^%(YAML[ \t]+[0-9]+\.[0-9]+|TAG[ \t]+![0-9A-Za-z_-]*!?[ \t]+[0-9A-Za-z;/?:@&=+$,._~*'()\[\]%!#-]+)([ \t]+(#.*)?)?$`)
 	// version11 matches the directive for the version that the decoder reads.
 	version11 = regexp.MustCompile(`^%YAML[ \t]+1\.1([ \t]+(#.*)?)?$`)
+	// trailingComment matches a comment on a line with no quote to hold the `#`.
+	trailingComment = regexp.MustCompile(`[ \t]#.*`)
 )
 
 // commentPreludes turns into comments the `%YAML 1.1` directives of data that
@@ -227,10 +226,10 @@ func commentTrailingDirectives(piece []byte) []byte {
 	return out
 }
 
-// onlyStrayText reports whether no object follows the first document of piece,
-// though YAML cannot read what does. That document ends before a directive, or
-// at the first `...`, which no document holds. A directive's line can also be
-// part of a quoted scalar, so of those only the last is tried.
+// onlyStrayText reports whether nothing that can be content follows the first
+// document of piece. That document ends before a directive, or at the first
+// `...`, which no document holds. A directive's line can also be part of a quoted
+// scalar, so of those only the last is tried.
 func onlyStrayText(piece []byte) bool {
 	offset, directiveStart, directiveEnd := 0, 0, 0
 	for _, line := range yamlLines(piece) {
@@ -249,16 +248,46 @@ func onlyStrayText(piece []byte) bool {
 	return directiveEnd > 0 && endsFirstDocument(piece, directiveStart, directiveEnd)
 }
 
-// endsFirstDocument reports whether piece[:end] is one document and no object
-// stands in piece[after:].
+// endsFirstDocument reports whether piece[:end] is one document and
+// piece[after:] is nothing but what may follow it.
 func endsFirstDocument(piece []byte, end, after int) bool {
-	return holdsNoObject(piece[after:]) && isOneDocument(piece[:end])
+	return isStray(piece, piece[after:]) && isOneDocument(piece[:end])
 }
 
-// holdsNoObject reports whether no object can be written in text, readable or
-// not: it has too few `:`, or only comments and the like.
-func holdsNoObject(text []byte) bool {
-	return bytes.Count(text, []byte(":")) < objectColons || isBlank(text)
+// isStray reports whether text, which follows the first document of piece, holds
+// no content: it is comments and the like, or stray characters. Those are text
+// without a `:`, which an object cannot be written without, that stops yaml/v3
+// while it still reads the first document. Where yaml/v3 gets past that, what
+// follows is YAML, and dropping it would lose it.
+func isStray(piece, text []byte) bool {
+	if !slices.ContainsFunc(yamlLines(text), func(line []byte) bool { return holdsText(line) && !isBareStart(line) }) {
+		return true
+	}
+	if mayHoldPair(text) {
+		return false
+	}
+	_, err := parseRoot(piece)
+	return err != nil
+}
+
+// isBareStart reports whether line only starts a document, as a `---` does that
+// the decoder does not split at: behind a byte order mark or a CR.
+func isBareStart(line []byte) bool {
+	rest, ok := bytes.CutPrefix(bytes.TrimPrefix(line, byteOrderMark), documentMarker)
+	rest = bytes.TrimRightFunc(rest, isBreak)
+	return ok && (len(rest) == 0 || bytes.ContainsRune([]byte(yamlBlank), rune(rest[0])) && !holdsContent(rest))
+}
+
+// mayHoldPair reports whether a line of text has a `:` outside its comment, as
+// each key of an object with its value does. Comment and directive lines have no
+// key.
+func mayHoldPair(text []byte) bool {
+	return slices.ContainsFunc(yamlLines(text), func(line []byte) bool {
+		if !bytes.ContainsAny(line, `"'`) {
+			line = trailingComment.ReplaceAll(line, nil)
+		}
+		return holdsText(line) && bytes.ContainsRune(line, ':')
+	})
 }
 
 // isBlank reports whether no line of text holds more than a marker, comment,
@@ -278,7 +307,7 @@ func droppedBySeparator(rest []byte) (n int, lost bool) {
 			first = false
 			continue
 		}
-		if !holdsNoObject(line[len(yamlLines(line)[0]):]) {
+		if mayHoldPair(line[len(yamlLines(line)[0]):]) {
 			return n, true
 		}
 		n, first = n+1, true

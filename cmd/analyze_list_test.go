@@ -350,3 +350,69 @@ func TestAnalyzeCommand_ObjectThatWouldBeDropped(t *testing.T) {
 		}
 	}
 }
+
+// What follows `...`, or a second value for what names an object, is refused in
+// every format.
+func TestAnalyzeCommand_ContentAfterTheEndOrRenamed(t *testing.T) {
+	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"
+	separator := "content would be dropped: is a `---` missing between objects"
+	repeated := func(key string) string {
+		return "content would be dropped: the key `" + key + "` is repeated"
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "kind and metadata after a marker", input: cm + "...\nkind: Secret\nmetadata: {name: b}\n", want: separator},
+		{name: "apiVersion and kind after a directive", input: cm + "...\n%YAML 1.1\napiVersion: v1\nkind: Secret\n", want: separator},
+		{name: "a repeated name", input: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, name: b}\n", want: repeated("metadata.name")},
+		{name: "a repeated namespace of an item", input: "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: Secret, metadata: {name: a, namespace: x, namespace: z}}\n", want: repeated("metadata.namespace")},
+		{name: "a repeated generateName", input: "apiVersion: v1\nkind: ConfigMap\nmetadata: {generateName: a-, generateName: b-}\n", want: repeated("metadata.generateName")},
+	}
+
+	for _, tt := range tests {
+		sources := map[string]string{
+			"file":   writeTestInput(t, tt.input),
+			"folder": writeDir(t, map[string]string{"a.yaml": tt.input}),
+			"stdin":  "-",
+		}
+		for source, path := range sources {
+			for _, format := range drawnFormats {
+				t.Run(tt.name+" "+source+" "+format, func(t *testing.T) {
+					code, stdout, stderr := run(t, tt.input, "analyze", path, "-o", format, "--out", "-")
+
+					assert.Equal(t, exitError, code)
+					assert.Empty(t, stdout)
+					assert.Contains(t, stderr, tt.want)
+				})
+			}
+		}
+	}
+}
+
+// A `<<` that fills an empty value, a key repeated with the same value and stray
+// text that YAML cannot read after `...` drop nothing.
+func TestAnalyzeCommand_EmptyValuesFilled(t *testing.T) {
+	const manifest = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {}
+<<: {metadata: {name: web}}
+spec: {template: {spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}}}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: creds, namespace: "", <<: {namespace: default}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: once, name: once}
+spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}
+...
+@x
+`
+
+	assertEverySource(t, manifest, resources{present: []string{"Deployment/web", "Secret/creds", "Pod/once"}})
+}
