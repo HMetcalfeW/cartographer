@@ -252,6 +252,26 @@ func TestMayBeSame(t *testing.T) {
 		{"api-${E}", "web", false},
 		{"a-${X}", "${Y}-z", true},
 		{"a-${X}", "b-${Y}", false},
+		// The same "${...}" is filled in the same way on both sides.
+		{"${X}", "${X}", true},
+		{"${X}", "${X}-a", false},
+		{"${X}-a", "${X}", false},
+		{"${X}", "a-${X}", false},
+		{"a-${X}", "${X}", false},
+		{"${X}-a", "${X}-b", false},
+		{"${X:-y}", "${X:-y}-a", false},
+		{"${X}-${Y}-a", "${X}-${Y}", false},
+		{"a-${X}-${Y}", "a-${Y}", false},
+		{"${X}", "${X}${Y}", true},
+		{"${X}-${Y}", "${X}-web", true},
+		// Another one may be filled in with anything, and so may one that only
+		// begins or ends alike.
+		{"${X}", "web", true},
+		{"${X}-a", "${Y}", true},
+		{"a-${X}", "${X}-a", true},
+		{"${X:-a}", "${X:-b}", true},
+		{"${AB}", "${AC}", true},
+		{"${BA}", "${CA}", true},
 	} {
 		assert.Equal(t, tt.want, dependency.MayBeSame(tt.a, tt.b), "%s %s", tt.a, tt.b)
 	}
@@ -281,6 +301,12 @@ func TestGraph_SurelySelects(t *testing.T) {
 		{"a pod name", "{matchLabels: {statefulset.kubernetes.io/pod-name: web-3}}", statefulSet, "StatefulSet", true},
 		{"a pod index", `{matchLabels: {apps.kubernetes.io/pod-index: "3"}}`, statefulSet, "StatefulSet", true},
 		{"NotIn a filled in value", notIn("app", `"${X}"`), job, "Job", false},
+		{"NotIn a plain value of a filled in label", notIn("app", "db"),
+			shopManifest("batch/v1", "Job", "web", "{}", `{template: {metadata: {labels: {app: "${APP}"}}}}`),
+			"Job", false},
+		{"Exists on a filled in label", "{matchExpressions: [{key: app, operator: Exists}]}",
+			shopManifest("batch/v1", "Job", "web", "{}", `{template: {metadata: {labels: {app: "${APP}"}}}}`),
+			"Job", true},
 		{"NotIn a filled in pod index", notIn("apps.kubernetes.io/pod-index", `"${X}"`),
 			statefulSet, "StatefulSet", false},
 	} {
@@ -353,6 +379,10 @@ func TestGraph_MaySelect(t *testing.T) {
 		return shopManifest("monitoring.coreos.com/v1", "PodMonitor", "s", "{}", "{selector: "+selector+"}")
 	}
 	pod := func(labels string) string { return shopPod("p", labels) }
+	serviceMonitor := func(selector string) string {
+		return shopManifest("monitoring.coreos.com/v1", "ServiceMonitor", "s", "{}", "{selector: "+selector+"}")
+	}
+	labelled := func(labels string) string { return shopManifest("v1", "Service", "t", labels, "{}") }
 	statefulSet := shopManifest("apps/v1", "StatefulSet", "web-${N}", "{}",
 		`{template: {metadata: {labels: {app: web}}}}`)
 	podName := "statefulset.kubernetes.io/pod-name"
@@ -374,6 +404,27 @@ func TestGraph_MaySelect(t *testing.T) {
 		{name: "text that does not fit", selector: service(`{app: "api-${E}"}`), target: pod("{app: web}")},
 		{name: "another pod name", selector: monitor("{matchLabels: {" + podName + ": db-1}}"), target: statefulSet},
 		{name: "plain", selector: service("{app: db}"), target: pod("{app: web}")},
+		{name: "the same text with more after it", selector: service(`{app: "${APP}"}`),
+			target: pod(`{app: "${APP}-worker"}`)},
+		{name: "the same text with more before it", selector: service(`{app: "${APP}"}`),
+			target: pod(`{app: "a-${APP}"}`)},
+		{name: "a PodMonitor and the same text with more after it",
+			selector: monitor(`{matchLabels: {app: "${APP}"}}`), target: pod(`{app: "${APP}-a"}`)},
+		{name: "a PodMonitor and the same text with more before it",
+			selector: monitor(`{matchExpressions: [{key: app, operator: In, values: ["a-${APP}"]}]}`),
+			target:   pod(`{app: "${APP}"}`)},
+		{name: "a ServiceMonitor and the same text with more after it",
+			selector: serviceMonitor(`{matchLabels: {app: "${APP}"}}`), target: labelled(`{app: "${APP}-a"}`)},
+		{name: "a ServiceMonitor and the same text with more before it",
+			selector: serviceMonitor(`{matchLabels: {app: "${APP}"}}`), target: labelled(`{app: "a-${APP}"}`)},
+		{name: "a ServiceMonitor and a plain label", selector: serviceMonitor(`{matchLabels: {app: "${APP}"}}`),
+			target: labelled("{app: web}"), may: true},
+		{name: "text after one and another one", selector: service(`{app: "${X}-a"}`),
+			target: pod(`{app: "${Y}"}`), may: true},
+		{name: "text on either side of the same one", selector: service(`{app: "a-${X}"}`),
+			target: pod(`{app: "${X}-a"}`), may: true},
+		{name: "two defaults of one name", selector: service(`{app: "${APP:-a}"}`),
+			target: pod(`{app: "${APP:-b}"}`), may: true},
 		{name: "no selector", selector: shopService("{}"), target: pod(`{app: "${APP}"}`)},
 		{name: "from a cluster", selector: service(`{app: web}`), target: pod(`{app: "${APP}"}`), fromCluster: true},
 	} {

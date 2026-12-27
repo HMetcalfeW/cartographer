@@ -283,3 +283,92 @@ func TestAnalyzeCommand_Cluster_LiteralSelectors(t *testing.T) {
 		}
 	}
 }
+
+// sameTextSelector is a Service that selects by a value filled in later, the
+// Deployment with that text, and one whose label has more beside it.
+func sameTextSelector(port, other string) string {
+	return `apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: "${APP}"}, ports: [{port: 80, targetPort: http}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: "${APP}"}}
+    spec: {containers: [{name: c, image: "x:1", ports: [{name: ` + port + `, containerPort: 80}]}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: worker, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: "` + other + `"}}
+    spec: {containers: [{name: c, image: "x:1", ports: [{name: http, containerPort: 80}]}]}
+`
+}
+
+func TestCheckCommand_PlaceholderSameText(t *testing.T) {
+	const found = "shop/Service/web -> shop/Deployment/web (selector)"
+	for _, format := range []string{formatText, formatGitHub, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, sameTextSelector("web", "${APP}-worker"), "check", "-o", format)
+
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Empty(t, stderr)
+			assert.NotContains(t, stdout, "placeholder")
+			if format == formatJSON {
+				assert.Contains(t, stdout, `"port": "http"`)
+				return
+			}
+			assert.Contains(t, stdout, found)
+		})
+
+		t.Run(format+" a plain label may be it", func(t *testing.T) {
+			code, stdout, stderr := run(t, sameTextSelector("web", "other"), "check", "-o", format)
+
+			assert.Equal(t, exitOK, code, stderr)
+			assert.NotContains(t, stdout, found)
+		})
+	}
+
+	t.Run("selectors", func(t *testing.T) {
+		const manifest = `apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: "${APP}"}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: p, namespace: shop, labels: {app: "${APP}-web"}}
+spec: {containers: [{name: c}]}
+`
+		code, stdout, stderr := run(t, manifest, "check", "--selectors")
+
+		assert.Equal(t, exitFound, code, stderr)
+		assert.Contains(t, stdout, "app=${APP}")
+		assert.NotContains(t, stdout, "placeholder")
+	})
+}
+
+// A port that only a pod of another value has was not there to fix.
+func TestDiffCommand_PlaceholderSameText(t *testing.T) {
+	fixed := map[string]string{
+		formatText:     "shop/Service/web -> shop/Deployment/web (selector): port http not in input",
+		formatJSON:     `"port": "http"`,
+		formatMarkdown: "Fixes 1 broken reference",
+	}
+	for _, format := range diffFormats {
+		t.Run(format, func(t *testing.T) {
+			before := writeTestInput(t, sameTextSelector("web", "${APP}-worker"))
+			after := writeTestInput(t, sameTextSelector("http", "${APP}-worker"))
+
+			code, stdout, stderr := run(t, "", "diff", before, after, "-o", format)
+
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Contains(t, stdout, fixed[format])
+		})
+	}
+}

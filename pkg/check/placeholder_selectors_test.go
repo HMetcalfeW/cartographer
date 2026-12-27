@@ -52,6 +52,16 @@ func TestRun_PlaceholderSelectors(t *testing.T) {
 		{name: "both with text that cannot fit", selector: selects(`{app: "api-${X}"}`), pod: `{app: "web-${Y}"}`,
 			text: "app=api-${X}"},
 		{name: "another key", selector: selects(`{app: "${APP}"}`), pod: "{tier: web}", text: "app=${APP}"},
+		{name: "the same text with more after it", selector: selects(`{app: "${APP}"}`), pod: `{app: "${APP}-a"}`,
+			text: "app=${APP}"},
+		{name: "the same text with more before it", selector: selects(`{app: "${APP}"}`), pod: `{app: "a-${APP}"}`,
+			text: "app=${APP}"},
+		{name: "the label is the shorter one", selector: selects(`{app: "${APP}-a"}`), pod: `{app: "${APP}"}`,
+			text: "app=${APP}-a"},
+		{name: "text on either side of the same one", selector: selects(`{app: "a-${X}"}`), pod: `{app: "${X}-a"}`,
+			text: "app=a-${X}", why: "placeholder"},
+		{name: "two defaults of one name", selector: selects(`{app: "${APP:-a}"}`), pod: `{app: "${APP:-b}"}`,
+			text: "app=${APP:-a}", why: "placeholder"},
 		{name: "another label is wrong", selector: selects(`{app: "${APP}", tier: db}`), pod: "{app: web, tier: web}",
 			text: "app=${APP},tier=db"},
 		{name: "a plain selector", selector: selects("{app: typo}"), pod: "{app: web}", text: "app=typo"},
@@ -408,6 +418,61 @@ func TestChanges_PlaceholderUnsure(t *testing.T) {
 
 				assert.Empty(t, broken)
 				assert.ElementsMatch(t, tt.fixed, references(fixed))
+			})
+		}
+	}
+}
+
+// The same "${...}" is filled in the same way wherever it is written, so more
+// text beside it makes another value, which nothing that is selected can be.
+func TestRun_PlaceholderSameText(t *testing.T) {
+	pod := func(name, app, port string) string {
+		return fmt.Sprintf("apiVersion: v1\nkind: Pod\nmetadata: {name: %s, namespace: shop, labels: {app: %q}}\n"+
+			"spec: %s", name, app, listening(port))
+	}
+	svc := func(name, app, port string) string {
+		return fmt.Sprintf("apiVersion: v1\nkind: Service\nmetadata: {name: %s, namespace: shop, labels: {app: %q}}\n"+
+			"spec: {ports: [{port: 80, name: %s}]}", name, app, port)
+	}
+	monitor := func(kind, field, app string) string {
+		return monitorOf(kind, "shop", fmt.Sprintf("{selector: {matchLabels: {app: %q}}, %s: [{port: http}]}", app, field))
+	}
+	for _, kind := range []struct {
+		name     string
+		selector func(app string) string
+		target   func(name, app, port string) string
+		finding  check.Finding
+	}{
+		{"Service", func(app string) string {
+			return portService(fmt.Sprintf("{selector: {app: %q}, ports: [{port: 80, targetPort: http}]}", app))
+		}, pod, check.Finding{From: "shop/Service/web", To: "shop/Pod/web", Reason: "selector", Port: "http"}},
+		{"PodMonitor", func(app string) string { return monitor("PodMonitor", "podMetricsEndpoints", app) },
+			pod, check.Finding{From: "shop/PodMonitor.monitoring.coreos.com/m", To: "shop/Pod/web",
+				Reason: "selector", Port: "http"}},
+		{"ServiceMonitor", func(app string) string { return monitor("ServiceMonitor", "endpoints", app) },
+			svc, check.Finding{From: "shop/ServiceMonitor.monitoring.coreos.com/m", To: "shop/Service/web",
+				Reason: "selector", Port: "http"}},
+	} {
+		for _, tt := range []struct {
+			name, asked, other string
+			why                string
+		}{
+			{name: "text after it", asked: "${APP}", other: "${APP}-a"},
+			{name: "text before it", asked: "${APP}", other: "a-${APP}"},
+			{name: "text after the one asked for", asked: "${APP}-a", other: "${APP}"},
+			{name: "text before the one asked for", asked: "a-${APP}", other: "${APP}"},
+			{name: "a plain one", asked: "${APP}", other: "web", why: "placeholder"},
+			{name: "another one beside text", asked: "${APP}-a", other: "${NAME}", why: "placeholder"},
+			{name: "text on either side", asked: "a-${APP}", other: "${APP}-a", why: "placeholder"},
+			{name: "two defaults", asked: "${APP:-a}", other: "${APP:-b}", why: "placeholder"},
+		} {
+			t.Run(kind.name+" "+tt.name, func(t *testing.T) {
+				g := build(t, kind.selector(tt.asked), kind.target("web", tt.asked, "web"),
+					kind.target("worker", tt.other, "http"))
+
+				report := check.Run(g, check.Options{})
+
+				assertOutcome(t, report, kind.finding, tt.why)
 			})
 		}
 	}
