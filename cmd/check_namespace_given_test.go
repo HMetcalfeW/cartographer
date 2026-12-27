@@ -234,6 +234,92 @@ func TestCheckCommand_NamespaceGiven_Cases(t *testing.T) {
 	})
 }
 
+var (
+	// customUnwritten is of a custom kind that has no CRD here and writes no
+	// namespace, so only -n says that it has one.
+	customUnwritten = "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: web}\n"
+	// bindsIntoProd is all in staging, but for its subject.
+	bindsIntoProd = "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\n" +
+		"metadata: {name: reader, namespace: staging}\n---\n" +
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\n" +
+		"metadata: {name: read, namespace: staging}\n" +
+		"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}\n" +
+		"subjects: [{kind: ServiceAccount, name: typo, namespace: prod}]\n"
+)
+
+const subjectTypo = "staging/RoleBinding/read -> prod/ServiceAccount/typo (subject)"
+
+func TestCheckCommand_NamespaceGiven_CustomKind(t *testing.T) {
+	external := wantReport{
+		skipped: []string{subjectTypo + " external"},
+		summary: "0 broken references; 1 skipped (1 external)",
+	}
+	clusterIssuer := "apiVersion: cert-manager.io/v1\nkind: ClusterIssuer\nmetadata: {name: ca}\n"
+	clusterCRD := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+		"metadata: {name: certificates.cert-manager.io}\n" +
+		"spec: {group: cert-manager.io, scope: Cluster, names: {kind: Certificate}}\n"
+
+	tests := []struct {
+		name, other string
+		args        []string
+		want        wantReport
+	}{
+		{"puts the given namespace in the input", customUnwritten, []string{"-n", "prod"},
+			wantReport{found: []string{subjectTypo}, summary: "1 broken reference", line: 5}},
+		{"says nothing of a namespace without -n", customUnwritten, nil, external},
+		{"is not in a namespace other than the given one", customUnwritten, []string{"-n", "dev"}, external},
+		{"a known cluster-scoped kind brings none", clusterIssuer, []string{"-n", "prod"}, external},
+		{"a kind that its CRD says is cluster-scoped brings none", clusterCRD + "---\n" + customUnwritten,
+			[]string{"-n", "prod"}, external},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertCheckEveryFormat(t, bindsIntoProd+"---\n"+tt.other, tt.want, tt.args...)
+		})
+	}
+}
+
+func TestDiffCommand_NamespaceGiven_CustomKind(t *testing.T) {
+	without := writeTestInput(t, customUnwritten)
+	with := writeTestInput(t, customUnwritten+"---\n"+bindsIntoProd)
+	lines := map[string]struct{ broken, fixed string }{
+		formatText: {"! broken reference " + subjectTypo, "* fixed reference " + subjectTypo},
+		formatJSON: {
+			`"broken":[{"from":"staging/RoleBinding/read","to":"prod/ServiceAccount/typo"`,
+			`"fixed":[{"from":"staging/RoleBinding/read","to":"prod/ServiceAccount/typo"`,
+		},
+		formatMarkdown: {"### Broken by this change", "Fixes 1 broken reference"},
+	}
+	// Without spaces, which differ between the formats and their alignment.
+	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+
+	for _, format := range diffFormats {
+		t.Run(format+" broken in NEW", func(t *testing.T) {
+			out := assertDiff(t, exitFound, "", without, with, "-n", "prod", "-o", format)
+
+			assert.Contains(t, squash(out), squash(lines[format].broken))
+			assert.Contains(t, out, "prod/ServiceAccount/typo")
+			assert.NotContains(t, squash(out), squash(lines[format].fixed))
+		})
+
+		t.Run(format+" fixed from OLD", func(t *testing.T) {
+			out := assertDiff(t, exitFound, "", with, without, "-n", "prod", "-o", format)
+
+			assert.Contains(t, squash(out), squash(lines[format].fixed))
+			assert.NotContains(t, squash(out), squash(lines[format].broken))
+		})
+
+		t.Run(format+" without -n", func(t *testing.T) {
+			for _, args := range [][]string{{without, with}, {with, without}} {
+				out := assertDiff(t, exitFound, "", args[0], args[1], "-o", format)
+
+				assert.NotContains(t, squash(out), squash(lines[format].broken))
+				assert.NotContains(t, squash(out), squash(lines[format].fixed))
+			}
+		})
+	}
+}
+
 // kubectl apply -n gives a cluster-scoped object no namespace, so -n does not
 // say where one that writes none looks, while it does for a namespaced one.
 func TestCheckCommand_NamespaceGiven_ClusterScopedReferrer(t *testing.T) {
