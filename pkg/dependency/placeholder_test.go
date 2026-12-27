@@ -346,3 +346,62 @@ func TestBuild_MonitorPlaceholder(t *testing.T) {
 	require.Len(t, warnings, 1)
 	assert.Contains(t, warnings[0].err, `"my ${APP}"`)
 }
+
+func TestGraph_MaySelect(t *testing.T) {
+	service := func(selector string) string { return shopService("{selector: " + selector + "}") }
+	monitor := func(selector string) string {
+		return shopManifest("monitoring.coreos.com/v1", "PodMonitor", "s", "{}", "{selector: "+selector+"}")
+	}
+	pod := func(labels string) string { return shopPod("p", labels) }
+	statefulSet := shopManifest("apps/v1", "StatefulSet", "web-${N}", "{}",
+		`{template: {metadata: {labels: {app: web}}}}`)
+	podName := "statefulset.kubernetes.io/pod-name"
+
+	for _, tt := range []struct {
+		name, selector, target string
+		may                    bool
+		fromCluster            bool
+	}{
+		{name: "a filled in selector", selector: service(`{app: "${APP}"}`), target: pod("{app: web}"), may: true},
+		{name: "a filled in label", selector: service("{app: web}"), target: pod(`{app: "${APP}"}`), may: true},
+		{name: "a filled in pod name", selector: monitor("{matchLabels: {" + podName + ": web-a-1}}"),
+			target: statefulSet, may: true},
+		{name: "NotIn the same text, which is left out however it is filled in",
+			selector: monitor(`{matchExpressions: [{key: app, operator: NotIn, values: ["${APP}"]}]}`),
+			target:   pod(`{app: "${APP}"}`)},
+		{name: "what is linked", selector: service(`{app: "${APP}"}`), target: pod(`{app: "${APP}"}`)},
+		{name: "another key", selector: service(`{app: "${APP}"}`), target: pod("{tier: web}")},
+		{name: "text that does not fit", selector: service(`{app: "api-${E}"}`), target: pod("{app: web}")},
+		{name: "another pod name", selector: monitor("{matchLabels: {" + podName + ": db-1}}"), target: statefulSet},
+		{name: "plain", selector: service("{app: db}"), target: pod("{app: web}")},
+		{name: "no selector", selector: shopService("{}"), target: pod(`{app: "${APP}"}`)},
+		{name: "from a cluster", selector: service(`{app: web}`), target: pod(`{app: "${APP}"}`), fromCluster: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.selector+"---\n"+tt.target, dependency.Options{FromCluster: tt.fromCluster})
+			var from, to dependency.Ref
+			for _, n := range g.Nodes {
+				if n.Name == "s" {
+					from = n.Ref
+				} else {
+					to = n.Ref
+				}
+			}
+			var want []dependency.Ref
+			if tt.may {
+				want = []dependency.Ref{to}
+			}
+
+			assert.Equal(t, want, g.MaySelect(from))
+			assert.Equal(t, want, g.Neighborhood([]dependency.Ref{from}, 1).MaySelect(from))
+			assert.Empty(t, g.MaySelect(to))
+		})
+	}
+}
+
+func TestMatchFilled_SelectsNothing(t *testing.T) {
+	may, surely := dependency.MatchFilled(labels.Nothing(), labels.Set{"app": "web"}, dependency.MayBeSame)
+
+	assert.False(t, may)
+	assert.False(t, surely)
+}

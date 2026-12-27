@@ -52,7 +52,10 @@ type builder struct {
 	edges         map[edgeKey][]Reason
 	// sure holds the links that selectors make. The value is false when each is
 	// in doubt until a "${...}" is filled in.
-	sure     map[edgeKey]bool
+	sure map[edgeKey]bool
+	// may holds what a selector does not link as written, and may choose once a
+	// "${...}" is filled in.
+	may      map[Ref][]Ref
 	mentions []mention // in input order
 	// made holds what a maker makes, which edges cannot say once a reference of
 	// the same name has joined the maker's link.
@@ -143,6 +146,7 @@ func newBuilder(opts Options) *builder {
 		edges:            make(map[edgeKey][]Reason),
 		made:             make(map[Ref]bool),
 		sure:             make(map[edgeKey]bool),
+		may:              make(map[Ref][]Ref),
 		fromCluster:      opts.FromCluster,
 		byKind:           make(map[schema.GroupKind][]rule),
 	}
@@ -263,7 +267,7 @@ func (b *builder) graph() *Graph {
 	}
 	g.objects = b.objectsByNode(one)
 	g.references = b.referencesByLink(one)
-	g.sure, g.fromCluster = b.sureByLink(one), b.fromCluster
+	g.sure, g.may, g.fromCluster = b.sureByLink(one), b.mayByNode(one), b.fromCluster
 	g.sort()
 	return g
 }
@@ -287,6 +291,17 @@ func (b *builder) sureByLink(one map[Ref]Ref) map[edgeKey]bool {
 		sure[merged] = sure[merged] || surely
 	}
 	return sure
+}
+
+// mayByNode keys may by the nodes that the ends became.
+func (b *builder) mayByNode(one map[Ref]Ref) map[Ref][]Ref {
+	may := make(map[Ref][]Ref, len(b.may))
+	for from, targets := range b.may {
+		for _, to := range targets {
+			may[one[from]] = append(may[one[from]], one[to])
+		}
+	}
+	return may
 }
 
 // referencesByLink keys the mentions by the nodes that their ends became.

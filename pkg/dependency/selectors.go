@@ -229,10 +229,13 @@ func (b *builder) linkSelected(
 		if !inReach {
 			continue
 		}
-		if matched, surely := query.matches(t); matched {
+		switch matched, surely := query.matches(t); {
+		case matched:
 			b.link(src.ref, t.ref, Reason{Name: reason, Class: SelectorLink})
 			pair := edgeKey{src.ref, t.ref}
 			b.sure[pair] = b.sure[pair] || surely || b.fromCluster
+		case !b.fromCluster && query.mayMatch(t):
+			b.may[src.ref] = append(b.may[src.ref], t.ref)
 		}
 	}
 }
@@ -301,12 +304,29 @@ func (q podQuery) matches(t selectorTarget) (matched, surely bool) {
 			continue
 		}
 		matched = true
-		numbered := labels.Set{podNameLabel: t.writtenName + "-" + ordinal, podIndexLabel: ordinal}
-		if q.surelyMatches(labels.Merge(t.written, numbered)) {
+		if q.surelyMatches(t.writtenPod(ordinal)) {
 			return true, true
 		}
 	}
 	return matched, false
+}
+
+// mayMatch reports whether the selector may match a pod that t can have, once
+// every "${...}" is filled in.
+func (q podQuery) mayMatch(t selectorTarget) bool {
+	may := func(pod labels.Set) bool {
+		may, _ := MatchFilled(q.selector, pod, MayBeSame)
+		return may
+	}
+	if t.statefulSet == "" || len(q.ordinals) == 0 {
+		return may(t.written)
+	}
+	return slices.ContainsFunc(q.ordinals, func(ordinal string) bool { return may(t.writtenPod(ordinal)) })
+}
+
+// writtenPod returns the labels of the pod of a StatefulSet with the ordinal.
+func (t selectorTarget) writtenPod(ordinal string) labels.Set {
+	return labels.Merge(t.written, labels.Set{podNameLabel: t.writtenName + "-" + ordinal, podIndexLabel: ordinal})
 }
 
 func (q podQuery) surelyMatches(pod labels.Set) bool {

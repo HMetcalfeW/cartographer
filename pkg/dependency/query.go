@@ -59,7 +59,7 @@ func within(start []Ref, next map[Ref][]Ref, depth int) map[Ref]bool {
 // both in the order g holds them.
 func (g *Graph) subgraph(keep func(Node) bool) *Graph {
 	sub := &Graph{Nodes: []Node{}, Edges: []Edge{}, objects: g.objects, references: g.references, roots: g.roots,
-		sure: g.sure, fromCluster: g.fromCluster}
+		sure: g.sure, may: g.may, fromCluster: g.fromCluster}
 	kept := make(map[Ref]bool, len(g.Nodes))
 	for _, n := range g.Nodes {
 		if keep(n) {

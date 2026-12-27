@@ -164,8 +164,9 @@ func MatchFilled(selector labels.Selector, set labels.Set, same func(asked, has 
 	if s, ok := selector.(writtenSelector); ok {
 		written = s.written.Replace
 	}
-	may, surely = true, true
-	requirements, _ := selector.Requirements()
+	// A selector that is not selectable matches nothing, whatever fills it in.
+	requirements, selectable := selector.Requirements()
+	may, surely = selectable, selectable
 	for _, r := range requirements {
 		value, ok := set[r.Key()]
 		plain, _ := standIn(value)
