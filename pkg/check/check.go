@@ -165,8 +165,9 @@ type Report struct {
 	copies []Finding
 	// laterAsked holds, for each candidate that asks for a name that is filled in
 	// later, that name, and laterWritten every such name that the input writes
-	// anywhere. claimStems holds what each StatefulSet names its claims by,
-	// which it makes without writing their names. Changes needs all three.
+	// anywhere or that a candidate asks for. claimStems holds what each
+	// StatefulSet names its claims by, which it makes without writing their
+	// names. Changes needs all three.
 	laterAsked   map[Finding]string
 	laterWritten map[string]bool
 	claimStems   map[string]bool

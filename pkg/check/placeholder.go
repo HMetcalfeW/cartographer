@@ -13,15 +13,18 @@ import (
 // partValue is the name of the key, port or listener that f is about, or "".
 func (f Finding) partValue() string { return cmp.Or(f.Key, f.Port, f.Section) }
 
-// noteLater records that f asks for name, when that is filled in later.
+// noteLater records that f asks for name, when that is filled in later. A name
+// that is asked for counts as written too: the string that holds it may read
+// otherwise, as a subPath does before it is cleaned.
 func (c *checker) noteLater(report *Report, f Finding, name string) {
 	if c.filledLater(name) {
 		report.laterAsked[f] = name
+		report.laterWritten[name] = true
 	}
 }
 
 // writtenLater returns each name of a node of g, and each string and map key of
-// its objects, that is filled in later.
+// its objects, that is filled in later. noteLater adds those that are asked for.
 func (c *checker) writtenLater(g *dependency.Graph) map[string]bool {
 	written := make(map[string]bool)
 	note := func(s string) {
