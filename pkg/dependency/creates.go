@@ -66,8 +66,9 @@ func namesIssuer(obj *unstructured.Unstructured) bool {
 // from the issuer that it is set up with. An issuer annotation, even an empty
 // one, takes the place of that issuer, and then namesIssuer decides.
 func asksForDefaultIssuer(obj *unstructured.Unstructured) bool {
-	return annotation(obj, "kubernetes.io/tls-acme") == "true" &&
-		!hasAnnotation(obj, issuerAnnotation) && !hasAnnotation(obj, clusterIssuerAnnotation)
+	// Read as cert-manager reads it, which takes "True" and "1" too.
+	acme, _ := strconv.ParseBool(annotation(obj, "kubernetes.io/tls-acme"))
+	return acme && !hasAnnotation(obj, issuerAnnotation) && !hasAnnotation(obj, clusterIssuerAnnotation)
 }
 
 // hasAnnotation reports whether obj has the annotation name, even an empty one.

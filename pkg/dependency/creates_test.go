@@ -162,7 +162,13 @@ func TestBuild_Creates_Ingress(t *testing.T) {
 		{"tls-acme, extensions", "extensions/v1beta1", acme, tls, []string{creates, reads}},
 		{"tls-acme beside an issuer", "networking.k8s.io/v1", acme + ", " + issuer, tls, []string{creates, reads}},
 		{"tls-acme false", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "false"`, tls, []string{reads}},
-		{"tls-acme in capitals", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "True"`, tls, []string{reads}},
+		{"tls-acme True", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "True"`, tls, []string{creates, reads}},
+		{"tls-acme TRUE", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "TRUE"`, tls, []string{creates, reads}},
+		{"tls-acme t", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "t"`, tls, []string{creates, reads}},
+		{"tls-acme 1", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "1"`, tls, []string{creates, reads}},
+		{"tls-acme 0", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "0"`, tls, []string{reads}},
+		{"tls-acme yes", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "yes"`, tls, []string{reads}},
+		{"tls-acme in mixed case", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "tRue"`, tls, []string{reads}},
 		{"tls-acme not a string", "networking.k8s.io/v1", "kubernetes.io/tls-acme: true", tls, []string{reads}},
 		{"tls-acme without hosts", "networking.k8s.io/v1", acme, "{tls: [{secretName: web-tls}]}", []string{reads}},
 		// cert-manager rejects these for what the issuer annotations say.
@@ -513,6 +519,16 @@ func TestBuild_Creates_ClaimTemplate(t *testing.T) {
 			assert.Equal(t, tt.created, createdIDs(g))
 		})
 	}
+
+	t.Run("outside the default namespace", func(t *testing.T) {
+		g := buildYAML(t, statefulSet("apps/v1", "shop")+claimant("shop", "data-pg-0"), dependency.Options{})
+
+		assert.ElementsMatch(t, []string{
+			reads("shop", "data-pg-0"),
+			"shop/StatefulSet/pg -creates-> shop/PersistentVolumeClaim/data-pg-0",
+		}, edgeList(g))
+		assert.Equal(t, []string{"shop/PersistentVolumeClaim/data-pg-0"}, createdIDs(g))
+	})
 
 	t.Run("a rule of a refs file refers to it", func(t *testing.T) {
 		rules := loadRules(t, `

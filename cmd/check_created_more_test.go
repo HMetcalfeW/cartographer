@@ -74,7 +74,23 @@ func TestCheckCommand_CreatedMore(t *testing.T) {
 			stdin: strings.Replace(claim, "{name: pg}", "{name: pg, namespace: other}", 1),
 			want:  brokenAt(claimMissing, 9),
 		},
+		{
+			name: "a claim template outside the default namespace",
+			stdin: strings.NewReplacer("{name: pg}", "{name: pg, namespace: shop}",
+				"{name: backup}", "{name: backup, namespace: shop}").Replace(claim),
+			want: createdSkip(strings.ReplaceAll(claimMissing, "default/", "shop/")),
+		},
 		{name: "tls-acme makes it", stdin: acmeIngress, want: createdSkip(acmeMissing)},
+		{
+			name:  "tls-acme that ParseBool reads as true",
+			stdin: strings.Replace(acmeIngress, `"true"`, `"True"`, 1),
+			want:  createdSkip(acmeMissing),
+		},
+		{
+			name:  "tls-acme that ParseBool rejects",
+			stdin: strings.Replace(acmeIngress, `"true"`, `"yes"`, 1),
+			want:  brokenAt(acmeMissing, 2),
+		},
 		{
 			name:  "tls-acme false",
 			stdin: strings.Replace(acmeIngress, `"true"`, `"false"`, 1),

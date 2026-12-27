@@ -76,6 +76,11 @@ func createdCases() []createdCase {
 			makerID: "Ingress/shop", readerID: "Ingress/shop", madeID: "Secret/shop-tls",
 			links: 1,
 		},
+		{
+			name: "tls-acme as 1", maker: strings.Replace(acmeIngress, `"true"`, `"1"`, 1),
+			makerID: "Ingress/shop", readerID: "Ingress/shop", madeID: "Secret/shop-tls",
+			links: 1,
+		},
 	}
 }
 
