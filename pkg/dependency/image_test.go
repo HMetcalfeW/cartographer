@@ -2,9 +2,13 @@ package dependency_test
 
 import (
 	"context"
+	"log/slog"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
+	"github.com/HMetcalfeW/cartographer/internal/logtest"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,6 +60,79 @@ func TestRenderImage_EmptyDeps(t *testing.T) {
 	data, err := dependency.RenderImage(t.Context(), &dependency.Graph{}, "png")
 	require.NoError(t, err)
 	assert.NotEmpty(t, data, "even empty graph should produce valid PNG")
+}
+
+// stubDot puts a "dot" that runs script ahead of any other on PATH.
+func stubDot(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	stub := "#!/bin/sh\ncat >/dev/null\n" + script + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "dot"), []byte(stub), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestRenderImage_EmptyOutput(t *testing.T) {
+	for name, script := range map[string]string{
+		"silent":         "exit 0",
+		"with a warning": "echo 'out of memory' >&2",
+	} {
+		for _, format := range []string{"png", "svg"} {
+			t.Run(name+" "+format, func(t *testing.T) {
+				stubDot(t, script)
+
+				data, err := dependency.RenderImage(t.Context(), &dependency.Graph{}, format)
+
+				require.ErrorContains(t, err, "dot wrote no output")
+				assert.Nil(t, data)
+				if name == "with a warning" {
+					assert.Contains(t, err.Error(), "out of memory")
+				}
+			})
+		}
+	}
+}
+
+func TestRenderImage_Warnings(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   []string
+	}{
+		{
+			name:   "a warning with a control character",
+			script: `printf 'Warning: \033[31mno font\nsecond\n' >&2; printf picture`,
+			want:   []string{`Warning: \x1b[31mno font\nsecond`},
+		},
+		{name: "no warning", script: "printf picture"},
+		{name: "a blank line only", script: "echo >&2; printf picture"},
+	}
+	for _, tt := range tests {
+		for _, format := range []string{"png", "svg"} {
+			t.Run(tt.name+" "+format, func(t *testing.T) {
+				stubDot(t, tt.script)
+				logs := logtest.Capture(t, slog.LevelWarn)
+
+				data, err := dependency.RenderImage(t.Context(), &dependency.Graph{}, format)
+
+				require.NoError(t, err)
+				assert.Equal(t, "picture", string(data))
+				var got []string
+				for _, record := range logs.Records() {
+					got = append(got, record.Attrs["stderr"].(string))
+				}
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	}
+}
+
+func TestRenderImage_Failure(t *testing.T) {
+	stubDot(t, "printf partial; echo 'syntax error' >&2; exit 1")
+
+	data, err := dependency.RenderImage(t.Context(), &dependency.Graph{}, "svg")
+
+	require.ErrorContains(t, err, "syntax error")
+	assert.Nil(t, data)
 }
 
 func TestRenderImage_CancelledContext(t *testing.T) {

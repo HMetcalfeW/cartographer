@@ -3,10 +3,13 @@ package dependency
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
 	"strings"
+
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 // RenderImage generates DOT from the graph and pipes it through
@@ -40,8 +43,16 @@ func RenderImage(ctx context.Context, g *Graph, format string) ([]byte, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	if err == nil && stdout.Len() == 0 {
+		// An error, so that a caller does not write nothing over a picture.
+		err = errors.New("dot wrote no output")
+	}
+	if err != nil {
 		return nil, fmt.Errorf("graphviz rendering failed: %w\nstderr: %s", err, stderr.String())
+	}
+	if warning := strings.TrimSpace(stderr.String()); warning != "" {
+		logger.Warn("GraphViz wrote a warning", "stderr", printable.Text(warning))
 	}
 
 	logger.Debug("GraphViz render complete", "bytes", stdout.Len())
