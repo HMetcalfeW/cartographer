@@ -186,6 +186,9 @@ type Options struct {
 	// whose selector matches no pods in the input. Without it, Baseline entries
 	// about selectors are neither used nor counted as stale.
 	Selectors bool
+	// NamespaceGiven is that of the graph's dependency.Options: an object that
+	// wrote no namespace is in the one it has.
+	NamespaceGiven bool
 	// Sources says where the objects of the graph are declared. It only adds to
 	// the outputs, and no escape or baseline depends on it.
 	Sources parser.Sources
@@ -227,7 +230,8 @@ type checker struct {
 	opts     Options
 	declared map[dependency.Ref]bool
 	// namespaces and clusterKinds say what the input has any of. An object that
-	// may be cluster-scoped says nothing of a namespace.
+	// may be cluster-scoped says nothing of a namespace, unless NamespaceGiven
+	// makes it count as namespaced.
 	namespaces   map[string]bool
 	clusterKinds map[schema.GroupKind]bool
 	ignores      map[dependency.Ref][]dependency.Pattern
@@ -393,7 +397,7 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 			c.clusterKinds[n.GroupKind] = true
 			continue
 		}
-		if !mayBeClusterScoped(g, n.Ref, withCRD) {
+		if opts.NamespaceGiven || !mayBeClusterScoped(g, n.Ref, withCRD) {
 			c.namespaces[n.Namespace] = true
 		}
 	}

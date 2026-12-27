@@ -10,8 +10,8 @@ import (
 // reference is a target as the input names it.
 type reference struct {
 	gk schema.GroupKind
-	// namespace is the one written in the reference, else the one the referring
-	// object wrote, and empty if neither was written.
+	// namespace is the one written in the reference, else that of source, which is
+	// empty if the referring object has none or did not write it.
 	namespace string
 	name      string
 	// looseGroup marks a kind read from the input next to an API group that may
@@ -28,8 +28,10 @@ type reference struct {
 // resolve returns the object that ref means: the declared one in its namespace;
 // else the only declared one whose namespace, or ref's, was not written; else
 // an undeclared object in ref's namespace. The second rule exists because
-// charts often write the namespace on only some objects. The built-in API
-// groups count as one, as they do in an ID. A loose reference may
+// charts often write the namespace on only some objects. With the namespace given,
+// which tells where the others are, it applies only to a reference that has no
+// namespace at all: one that a cluster-scoped object writes without any. The
+// built-in API groups count as one, as they do in an ID. A loose reference may
 // also match another group, but never the object that holds it, and not when
 // its own group is already ambiguous. Matches in ref's namespace come before
 // unwritten ones, and several of the former are ambiguous too.
@@ -58,7 +60,8 @@ func (b *builder) resolve(ref reference) Ref {
 			slices.ContainsFunc(candidates, func(o Ref) bool { return !b.declared[o] && sameID(o, r) })
 	}
 	unwritten := func(r Ref) bool {
-		return to.Namespace != "" && r.Namespace != "" && (ref.namespace == "" || !written(r))
+		return to.Namespace != "" && r.Namespace != "" &&
+			(ref.namespace == "" || !b.namespaceGiven && !written(r))
 	}
 	sameNamespace := func(r Ref) bool { return r.Namespace == to.Namespace }
 	// A loose reference that writes no group matches every built-in one, but what

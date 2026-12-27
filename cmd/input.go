@@ -116,6 +116,7 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	}
 	in := &input{
 		defaultNamespace: cmp.Or(o.namespace, defaultNamespace),
+		namespaceGiven:   !o.cluster && o.namespace != "",
 		exclude:          exclude,
 		files:            slices.Concat(cfg.files, o.refs),
 	}
@@ -339,8 +340,11 @@ type input struct {
 	clusterScoped []schema.GroupKind
 
 	defaultNamespace string
-	exclude          exclusions
-	rules            []dependency.Rule
+	// namespaceGiven is set when -n says where the objects of files are that
+	// name no namespace.
+	namespaceGiven bool
+	exclude        exclusions
+	rules          []dependency.Rule
 	// scopeFrom holds objects of another input whose CRDs count for this one.
 	// Set it before the graph is built.
 	scopeFrom []*unstructured.Unstructured
@@ -362,6 +366,7 @@ func (in *input) fullGraph() *dependency.Graph {
 	if in.full == nil {
 		in.full = dependency.Build(in.objs, dependency.Options{
 			DefaultNamespace: in.defaultNamespace,
+			NamespaceGiven:   in.namespaceGiven,
 			Rules:            in.rules,
 			ScopeFrom:        in.scopeFrom,
 			ClusterScoped:    in.clusterScoped,

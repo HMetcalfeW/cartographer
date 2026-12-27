@@ -163,14 +163,15 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 
 	g := in.fullGraph()
 	report := check.Run(g, check.Options{
-		Excluded:     func(r dependency.Ref) bool { return in.excluded(g, r) },
-		Read:         readKinds(in.listed, in.unlisted),
-		Complete:     opts.input.allNamespaces,
-		AssumeExists: assume,
-		Baseline:     baseline,
-		Images:       opts.images,
-		Selectors:    opts.selectors,
-		Sources:      in.sources,
+		Excluded:       func(r dependency.Ref) bool { return in.excluded(g, r) },
+		Read:           readKinds(in.listed, in.unlisted),
+		Complete:       opts.input.allNamespaces,
+		AssumeExists:   assume,
+		Baseline:       baseline,
+		Images:         opts.images,
+		Selectors:      opts.selectors,
+		NamespaceGiven: in.namespaceGiven,
+		Sources:        in.sources,
 	})
 	printNotices(cmd, global, report.Warnings)
 	if overBaseline {

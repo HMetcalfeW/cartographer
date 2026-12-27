@@ -144,10 +144,11 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 func checkInput(in *input, complete bool) check.Report {
 	g := in.fullGraph()
 	return check.Run(g, check.Options{
-		Excluded:  func(r dependency.Ref) bool { return in.excluded(g, r) },
-		ScopeFrom: in.scopeFrom,
-		Complete:  complete,
-		Sources:   in.sources,
+		Excluded:       func(r dependency.Ref) bool { return in.excluded(g, r) },
+		ScopeFrom:      in.scopeFrom,
+		Complete:       complete,
+		NamespaceGiven: in.namespaceGiven,
+		Sources:        in.sources,
 	})
 }
 

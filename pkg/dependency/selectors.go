@@ -185,9 +185,9 @@ func ownNamespace(src source) []string {
 
 // linkSelected links src to the targets that selector matches in namespaces, or
 // in any when there are none to name. services says which targets those are: the
-// Services, or else the pod sources. An omitted namespace on either side matches
-// any: rendered charts often set it on only some objects, and a lost edge is
-// worse than an uncertain one.
+// Services, or else the pod sources. Unless the namespace was given, an omitted
+// one on either side matches any: rendered charts often set it on only some
+// objects, and a lost edge is worse than an uncertain one.
 func (b *builder) linkSelected(
 	src source, namespaces []string, services bool, selector labels.Selector, reason string,
 ) {
@@ -196,7 +196,8 @@ func (b *builder) linkSelected(
 		if t.service != services {
 			continue
 		}
-		inReach := len(namespaces) == 0 || t.unwritten || slices.Contains(namespaces, t.ref.Namespace)
+		inReach := len(namespaces) == 0 || t.unwritten && !b.namespaceGiven ||
+			slices.Contains(namespaces, t.ref.Namespace)
 		if inReach && query.matches(t) {
 			b.link(src.ref, t.ref, Reason{Name: reason, Class: SelectorLink})
 		}
