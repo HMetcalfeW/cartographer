@@ -369,7 +369,11 @@ func TestRun_TargetPorts(t *testing.T) {
 		{"one of two has it and the other declares none", []string{portPod("one", none), portPod("two", listening("http"))}, nil},
 		{"first of two ports of a container", []string{portPod("one", listening("http", "web"))}, nil},
 		{"second container", []string{portPod("one", "{containers: [{name: a}, {ports: [{name: http}]}]}")}, nil},
-		{"init container", []string{portPod("one", "{containers: [{name: a}], initContainers: [{ports: [{name: http}]}]}")}, nil},
+		{"sidecar", []string{portPod("one",
+			"{containers: [{name: a}], initContainers: [{restartPolicy: Always, ports: [{name: http}]}]}")}, nil},
+		{"init container that ends", []string{portPod("one",
+			"{containers: [{name: a}], initContainers: [{ports: [{name: http}]}]}")},
+			[]check.Finding{targetFinding("one", "http")}},
 		{"second declaration of the source", []string{portPod("one", listening("web")), portPod("one", listening("http"))}, nil},
 		{"no source", nil, nil},
 
@@ -857,5 +861,98 @@ func TestRun_PortsAsIntegers(t *testing.T) {
 			}
 			assertOutcome(t, report, portFinding("shop/Ingress/web", "ingressBackend", tt.want), "")
 		})
+	}
+}
+
+// A Service reaches a named port of its own protocol only, and TCP is the
+// protocol of either where none is written. An init container that ends is not
+// running by then, so only a sidecar's ports count.
+func TestRun_TargetPortProtocolAndSidecars(t *testing.T) {
+	service := func(ports string) string {
+		return portService("{selector: {app: web}, ports: [" + ports + "]}")
+	}
+	target := func(protocol string) string {
+		return service("{port: 53, targetPort: dns" + protocol + "}")
+	}
+	container := func(ports string) string { return "{containers: [{name: c, ports: [" + ports + "]}]}" }
+	dns := func(protocol string) string { return "{containerPort: 53, name: dns" + protocol + "}" }
+	init := func(fields string) string {
+		return "{containers: [{name: c}], initContainers: [{name: i" + fields + ", ports: [" + dns("") + "]}]}"
+	}
+	const (
+		udp  = ", protocol: UDP"
+		tcp  = ", protocol: TCP"
+		sctp = ", protocol: SCTP"
+	)
+	both := dns(tcp) + ", " + dns(udp)
+
+	tests := []struct {
+		name, service, pod string
+		found              bool
+	}{
+		{"UDP asked, the protocol of the port not written", target(udp), container(dns("")), true},
+		{"UDP asked of a TCP port", target(udp), container(dns(tcp)), true},
+		{"no protocol asked of a UDP port", target(""), container(dns(udp)), true},
+		{"SCTP asked of a UDP port", target(sctp), container(dns(udp)), true},
+		{"UDP asked of a UDP port", target(udp), container(dns(udp)), false},
+		{"SCTP asked of an SCTP port", target(sctp), container(dns(sctp)), false},
+		{"TCP written on the Service only", target(tcp), container(dns("")), false},
+		{"TCP written on the container only", target(""), container(dns(tcp)), false},
+		{"an empty protocol, which is TCP", target(`, protocol: ""`), container(dns(tcp)), false},
+		{"both protocols, UDP asked", target(udp), container(both), false},
+		{"both protocols, TCP asked", target(""), container(both), false},
+		{"the protocol of the container port is not a string", target(udp), container(dns(", protocol: 7")), false},
+		{"the protocol of the Service port is not a string", target(", protocol: 7"), container(dns("")), false},
+		{"the protocol of the container port is a placeholder", target(udp), container(dns(", protocol: \"${P}\"")), false},
+		{"the protocol of the Service port is a placeholder", target(", protocol: \"${P}\""), container(dns(udp)), false},
+		{"a port of another name, the protocol not a string", target(""),
+			container("{containerPort: 53, name: other, protocol: 7}"), true},
+		{"an init container", target(""), init(""), true},
+		{"an init container that restarts on failure", target(""), init(", restartPolicy: OnFailure"), true},
+		{"a sidecar", target(""), init(", restartPolicy: Always"), false},
+		{"a sidecar of another protocol", target(udp), init(", restartPolicy: Always"), true},
+		{"an init container whose restartPolicy is a placeholder", target(""), init(", restartPolicy: \"${R}\""), false},
+		{"two Service ports of one name, one served",
+			service("{name: a, port: 53, targetPort: dns}, {name: b, port: 53, targetPort: dns" + udp + "}"),
+			container(dns(tcp)), true},
+		{"two Service ports of one name, both served",
+			service("{name: a, port: 53, targetPort: dns}, {name: b, port: 53, targetPort: dns" + udp + "}"),
+			container(both), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, tt.service, portPod("web", tt.pod)), check.Options{})
+
+			if tt.found {
+				assertFindings(t, report, targetFinding("web", "dns"))
+				return
+			}
+			assertNothing(t, report)
+		})
+	}
+}
+
+// A mirror backend asks for a port as any backend does.
+func TestRun_MirrorPorts(t *testing.T) {
+	service := portService("{ports: [{port: 80}]}")
+	mirrored := func(port string) string {
+		return "{type: RequestMirror, requestMirror: {backendRef: {name: web, port: " + port + "}}}"
+	}
+	for _, kind := range []string{"HTTPRoute", "GRPCRoute"} {
+		on := map[string]func(string) string{
+			"a rule": func(port string) string {
+				return inShop("gateway.networking.k8s.io/v1", kind, "{rules: [{filters: ["+mirrored(port)+"]}]}")
+			},
+			"a backendRef": func(port string) string {
+				return route(kind, "{name: web, port: 80, filters: ["+mirrored(port)+"]}")
+			},
+		}
+		for name, manifest := range on {
+			t.Run(kind+" on "+name, func(t *testing.T) {
+				assertFindings(t, check.Run(build(t, manifest("81"), service), check.Options{}),
+					portFinding("shop/"+kind+"/in", "backendRef", "81"))
+				assertNothing(t, check.Run(build(t, manifest("80"), service), check.Options{}))
+			})
+		}
 	}
 }

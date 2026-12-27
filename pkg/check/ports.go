@@ -19,6 +19,8 @@ const (
 	// takes the port from an annotation.
 	useAnnotation = "use-annotation"
 	webhookPort   = "443"
+	// defaultProtocol is that of a port that writes none.
+	defaultProtocol = "TCP"
 )
 
 var (
@@ -56,17 +58,24 @@ type namedLink struct {
 	reason, name string
 }
 
+// protocolPort is a port name with its protocol, which is "" where it cannot be
+// told. A targetPort that is a name finds a container port by both.
+type protocolPort struct{ name, protocol string }
+
 // servicePorts is what the declarations of a Service say about its ports.
 type servicePorts struct {
 	listens []port
 	// targets holds the targetPorts that are names.
-	targets            []string
+	targets            []protocolPort
 	external, headless bool
 }
 
 // podPorts is what the declarations of a pod source say about its ports.
 type podPorts struct {
+	// names holds the port names of every container, and ports those that a
+	// targetPort can find, each with its protocol.
 	names    []string
+	ports    []protocolPort
 	declares bool
 	// owned is set when another source of the same Service that can be blamed is
 	// its owner.
@@ -254,7 +263,7 @@ func (s *servicePorts) addPorts(v any) bool {
 			s.listens = append(s.listens, port{value: name, named: true})
 		}
 		if target, _ := p["targetPort"].(string); isPortName(target) {
-			s.targets = append(s.targets, target)
+			s.targets = append(s.targets, protocolPort{name: target, protocol: protocolOf(p)})
 		}
 	}
 	return ok
@@ -266,6 +275,23 @@ func entries(v any) (found []map[string]any, ok bool) {
 	list, isList := v.([]any)
 	found = mappings(v)
 	return found, v == nil || isList && len(found) == len(list)
+}
+
+// protocolOf returns the protocol of a port of a Service or of a container, and
+// "" where it cannot be told.
+func protocolOf(p map[string]any) string {
+	switch s := p["protocol"].(type) {
+	case nil:
+		return defaultProtocol
+	case string:
+		if s == "" {
+			return defaultProtocol
+		}
+		if !isPlaceholder(s) {
+			return s
+		}
+	}
+	return ""
 }
 
 // missingTargetPorts returns the named targetPorts of a Service that no pod it
@@ -291,9 +317,10 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if !ok {
 			continue
 		}
-		for _, name := range s.targets {
-			for _, to := range sourcesWithout(sources, pods, name) {
-				f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: name}
+		for _, want := range s.targets {
+			lacks := func(p podPorts) bool { return !p.serves(want) }
+			for _, to := range sourcesLacking(sources, pods, lacks) {
+				f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: want.name}
 				found = append(found, partCandidate{from: n.Ref, to: to, finding: f})
 			}
 		}
@@ -335,7 +362,11 @@ func (p *podPorts) add(obj *unstructured.Unstructured) bool {
 	if err != nil || !ok || !initsOK || len(containers) == 0 {
 		return false
 	}
-	for _, container := range slices.Concat(containers, inits) {
+	for i, container := range slices.Concat(containers, inits) {
+		// An init container that is not a sidecar has ended before a Service can
+		// reach the pod.
+		policy, _ := container["restartPolicy"].(string)
+		reached := i < len(containers) || policy == "Always" || isPlaceholder(policy)
 		ports, ok := entries(container["ports"])
 		if !ok {
 			return false
@@ -347,21 +378,40 @@ func (p *podPorts) add(obj *unstructured.Unstructured) bool {
 			}
 			p.declares = true
 			p.names = append(p.names, name)
+			if reached {
+				p.ports = append(p.ports, protocolPort{name: name, protocol: protocolOf(entry)})
+			}
 		}
 	}
 	return true
 }
 
-// sourcesWithout returns the sources to report when none of them has the port
-// name: those of the highest blameRank above zero. One whose owner can be blamed
-// is not among them, because its ports are changed at its owner.
+// serves reports whether a targetPort that asks for want may find a port of the
+// pod. A protocol that cannot be told may be any.
+func (p podPorts) serves(want protocolPort) bool {
+	return slices.ContainsFunc(p.ports, func(has protocolPort) bool {
+		same := has.protocol == want.protocol || has.protocol == "" || want.protocol == ""
+		return has.name == want.name && same
+	})
+}
+
+// sourcesWithout is sourcesLacking for a port that is asked for by its name
+// alone.
 func sourcesWithout(sources []dependency.Ref, pods []podPorts, name string) []dependency.Ref {
+	lacks := func(p podPorts) bool { return !slices.Contains(p.names, name) }
+	return sourcesLacking(sources, pods, lacks)
+}
+
+// sourcesLacking returns the sources to report when all of them lack a port:
+// those of the highest blameRank above zero. One whose owner can be blamed is
+// not among them, because its ports are changed at its owner.
+func sourcesLacking(sources []dependency.Ref, pods []podPorts, lacks func(podPorts) bool) []dependency.Ref {
 	var blamed []dependency.Ref
 	highest := 1
 	for i, p := range pods {
 		// The operator of a custom kind may add the port.
 		custom := !slices.Contains(workloadGroups, sources[i].Group)
-		if slices.Contains(p.names, name) || custom && !p.declares {
+		if !lacks(p) || custom && !p.declares {
 			return nil
 		}
 		if p.owned {
