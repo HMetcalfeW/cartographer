@@ -109,6 +109,10 @@ func (c *checker) imageEscape(from dependency.Ref, f Finding) string {
 	switch {
 	case c.excluded(from):
 		return whyExcluded
+	// With a tag, or a placeholder before the last "/", the fault is not in what
+	// is filled in later.
+	case c.filledLater(untaggedName(f.To)):
+		return whyPlaceholder
 	case c.baseline[f]:
 		return whyBaselined
 	}
@@ -144,8 +148,24 @@ func unpinned(image string) bool {
 	if image == "" || strings.Contains(image, "@") {
 		return false
 	}
-	name := strings.TrimSpace(image)
-	// Only in the last part, because a registry may have a port.
-	_, tag, _ := strings.Cut(name[strings.LastIndex(name, "/")+1:], ":")
+	_, tag := lastPart(image)
 	return tag == "" || tag == "latest"
+}
+
+// untaggedName returns the name in the last part of image, and "" when it has a
+// tag.
+func untaggedName(image string) string {
+	name, tag := lastPart(image)
+	if tag != "" {
+		return ""
+	}
+	return name
+}
+
+// lastPart splits what follows the last "/" of image into name and tag. Only
+// there, because a registry may have a port.
+func lastPart(image string) (name, tag string) {
+	image = strings.TrimSpace(image)
+	name, tag, _ = strings.Cut(image[strings.LastIndex(image, "/")+1:], ":")
+	return name, tag
 }

@@ -89,6 +89,9 @@ type servicePorts struct {
 	// targets holds the targetPorts that are names.
 	targets            []protocolPort
 	external, headless bool
+	// namedLater is set when a port has a name that is filled in later, which
+	// may be any name that is asked for.
+	namedLater bool
 }
 
 // podPorts is what the declarations of a pod source say about its ports.
@@ -111,7 +114,7 @@ func isCustom(gk schema.GroupKind) bool {
 
 // missingPorts returns the ports that are named and not there.
 func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
-	found := missingBackendPorts(g)
+	found := c.missingBackendPorts(g)
 	unread := !c.readsPodSources()
 	for _, x := range c.missingTargetPorts(g) {
 		x.unread = unread
@@ -122,22 +125,24 @@ func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
 
 // missingBackendPorts returns the ports that an object names and the Service it
 // names does not have.
-func missingBackendPorts(g *dependency.Graph) []partCandidate {
+func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, e := range g.Edges {
 		if e.To.GroupKind != serviceKind {
 			continue
 		}
-		s, ok := readService(g.Objects(e.To))
+		s, ok := readService(g.Objects(e.To), c.filledLater)
 		if !ok || s.external {
 			continue
 		}
 		for _, r := range e.Reasons {
 			for _, want := range askedPorts(g, e, r.Name) {
-				if !slices.Contains(s.listens, want) {
-					f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
-					found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
+				// A name that is filled in later may be the one that is asked for.
+				if slices.Contains(s.listens, want) || want.named && s.namedLater {
+					continue
 				}
+				f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
+				found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
 			}
 		}
 	}
@@ -256,7 +261,7 @@ func isPortName(s string) bool {
 
 // readService reads every declaration of a Service. ok is false when there is
 // none, or when one cannot be read and so its ports cannot be told.
-func readService(objs []*unstructured.Unstructured) (s servicePorts, ok bool) {
+func readService(objs []*unstructured.Unstructured, later func(string) bool) (s servicePorts, ok bool) {
 	declared := make([][]map[string]any, len(objs))
 	for i, obj := range objs {
 		spec, isMap := obj.Object["spec"].(map[string]any)
@@ -270,7 +275,7 @@ func readService(objs []*unstructured.Unstructured) (s servicePorts, ok bool) {
 		s.external = s.external || kind == "ExternalName"
 		s.headless = s.headless || spec["clusterIP"] == "None"
 		ports, listed := entries(spec["ports"])
-		if !listed || !s.addPorts(ports) {
+		if !listed || !s.addPorts(ports, later) {
 			return s, false
 		}
 		declared[i] = ports
@@ -281,7 +286,7 @@ func readService(objs []*unstructured.Unstructured) (s servicePorts, ok bool) {
 
 // addPorts adds the numbers and names of the "ports" of a Service, and is false
 // if they cannot be read.
-func (s *servicePorts) addPorts(ports []map[string]any) bool {
+func (s *servicePorts) addPorts(ports []map[string]any, later func(string) bool) bool {
 	ok := true
 	for _, p := range ports {
 		if p["port"] != nil {
@@ -292,6 +297,7 @@ func (s *servicePorts) addPorts(ports []map[string]any) bool {
 		if p["name"] != nil {
 			name, isString := p["name"].(string)
 			ok = ok && isString
+			s.namedLater = s.namedLater || later(name)
 			s.listens = append(s.listens, port{value: name, named: true})
 		}
 	}
@@ -377,7 +383,7 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if n.GroupKind != serviceKind {
 			continue
 		}
-		s, ok := readService(g.Objects(n.Ref))
+		s, ok := readService(g.Objects(n.Ref), c.filledLater)
 		// Kubernetes ignores the targetPort of a headless Service.
 		if !ok || s.external || s.headless || len(s.targets) == 0 {
 			continue
@@ -388,7 +394,7 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if slices.ContainsFunc(sources, func(r dependency.Ref) bool { return r.Namespace != n.Namespace }) {
 			continue
 		}
-		pods, ok := readSources(g, sources, c.owners)
+		pods, ok := readSources(g, sources, c.owners, c.filledLater)
 		if !ok {
 			continue
 		}
@@ -414,10 +420,11 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 // read, because it may be the one that has the name.
 func readSources(
 	g *dependency.Graph, sources []dependency.Ref, owners map[dependency.Ref][]dependency.Ref,
+	later func(string) bool,
 ) ([]podPorts, bool) {
 	pods := make([]podPorts, len(sources))
 	for i, ref := range sources {
-		if !pods[i].add(g.Objects(ref)) {
+		if !pods[i].add(g.Objects(ref), later) {
 			return nil, false
 		}
 	}
@@ -432,8 +439,8 @@ func readSources(
 }
 
 // add adds the ports of the containers in the declarations of a source, and is
-// false if they cannot be read.
-func (p *podPorts) add(objs []*unstructured.Unstructured) bool {
+// false if they cannot be read, or one has a name that is filled in later.
+func (p *podPorts) add(objs []*unstructured.Unstructured, later func(string) bool) bool {
 	containers, ok := sourceContainers(objs)
 	if !ok {
 		return false
@@ -453,7 +460,7 @@ func (p *podPorts) add(objs []*unstructured.Unstructured) bool {
 		reached := !c.init || mayAlwaysRestart(c.restartPolicy) || c.restartPolicy == nil && sidecars[c.name]
 		for _, entry := range c.ports {
 			name, isString := entry["name"].(string)
-			if !isString && entry["name"] != nil {
+			if !isString && entry["name"] != nil || later(name) {
 				return false
 			}
 			p.declares = true

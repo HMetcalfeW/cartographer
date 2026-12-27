@@ -1,0 +1,213 @@
+package cmd
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+const (
+	// placeholderShop holds one reference for each kind of name that is filled in
+	// later.
+	placeholderShop = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: c
+          image: ${IMAGE}
+          ports: [{name: http, containerPort: 80}]
+          readinessProbe: {httpGet: {port: "${PROBE}"}}
+          envFrom: [{configMapRef: {name: "${CONFIG}"}}]
+          env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: "${KEY}"}}}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: cfg, namespace: shop}
+data: {a: x}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop, labels: {app: web}}
+spec: {selector: {app: web}, ports: [{name: http, port: 80, targetPort: "${TARGET}"}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: in, namespace: shop}
+spec: {rules: [{http: {paths: [{backend: {service: {name: web, port: {name: "${PORT}"}}}}]}}]}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: m, namespace: shop}
+spec: {selector: {matchLabels: {app: web}}, endpoints: [{port: "${METRICS}"}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: gw, namespace: shop}
+spec: {listeners: [{name: http, port: 80, protocol: HTTP}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: r, namespace: shop}
+spec: {parentRefs: [{name: gw, sectionName: "${SECTION}"}]}
+`
+	// notPlaceholders only looks like it.
+	notPlaceholders = `apiVersion: v1
+kind: Pod
+metadata: {name: p, namespace: shop}
+spec:
+  containers:
+    - name: c
+      image: ${IMAGE}:latest
+      envFrom:
+        - configMapRef: {name: $NAME}
+        - configMapRef: {name: $(NAME)}
+        - configMapRef: {name: gone}
+    - {name: d, image: "${REGISTRY}/app"}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: read, namespace: shop}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects: [{kind: ServiceAccount, name: sa, namespace: "${NS}"}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: view}
+`
+)
+
+func TestCheckCommand_Placeholder(t *testing.T) {
+	want := []struct{ id, text string }{
+		{"shop/Deployment/api -> shop/ConfigMap/${CONFIG} (envFrom)", ""},
+		{"shop/Deployment/api -> shop/ConfigMap/cfg (env)", ""},
+		{"shop/Deployment/api -> shop/Deployment/api (readinessProbe)", ""},
+		{"shop/Service/web -> shop/Deployment/api (selector)", ""},
+		{"shop/Ingress/in -> shop/Service/web (ingressBackend)", ""},
+		{"shop/ServiceMonitor.monitoring.coreos.com/m -> shop/Service/web (selector)", ""},
+		{"shop/HTTPRoute/r -> shop/Gateway/gw (parentRef)", ""},
+		{"shop/Deployment/api -> ${IMAGE} (unpinnedImage)", ""},
+	}
+	var skipped []string
+	for _, w := range want {
+		skipped = append(skipped, w.id+" placeholder")
+	}
+	const summary = "0 broken references; 8 skipped (8 placeholder)\n"
+
+	for format, stdout := range map[string]string{formatText: summary, formatGitHub: summary, formatJSON: ""} {
+		t.Run(format, func(t *testing.T) {
+			code, got, stderr := run(t, placeholderShop, "check", "--images", "-o", format)
+
+			assert.Equal(t, exitOK, code, stderr)
+			assert.Empty(t, stderr)
+			if format == formatJSON {
+				assertJSONReport(t, []byte(got), wantReport{skipped: skipped})
+				return
+			}
+			assert.Equal(t, stdout, got)
+		})
+	}
+}
+
+func TestCheckCommand_PlaceholderNotOne(t *testing.T) {
+	const from = "shop/Pod/p -> "
+	broken := []string{
+		from + "shop/ConfigMap/$NAME (envFrom)",
+		from + "shop/ConfigMap/$(NAME) (envFrom)",
+		from + "shop/ConfigMap/gone (envFrom)",
+	}
+	warned := []string{from + "${IMAGE}:latest", from + "${REGISTRY}/app"}
+	found := slices.Concat(broken, []string{warned[0] + " (unpinnedImage)", warned[1] + " (unpinnedImage)"})
+	const summary = "3 broken references; 2 unpinned images; 1 skipped (1 external)\n"
+
+	for _, format := range []string{formatText, formatGitHub, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, notPlaceholders, "check", "--images", "-o", format)
+
+			assert.Equal(t, exitFound, code, stderr)
+			if format == formatJSON {
+				assertJSONReport(t, []byte(stdout), wantReport{
+					found:   found,
+					skipped: []string{"shop/RoleBinding/read -> ${NS}/ServiceAccount/sa (subject) external"},
+				})
+				return
+			}
+			level := map[string][2]string{
+				formatText:   {"ERROR ", "WARN "},
+				formatGitHub: {"::error title=cartographer::", "::warning title=cartographer::"},
+			}[format]
+			for _, id := range broken {
+				assert.Contains(t, stdout, level[0]+id+": not in input")
+			}
+			for _, id := range warned {
+				assert.Contains(t, stdout, level[1]+id+": image has no fixed tag or digest")
+			}
+			assert.Contains(t, stdout, summary)
+		})
+	}
+}
+
+// A cluster holds a name as it is, and nothing fills it in later.
+func TestCheckCommand_PlaceholderFromCluster(t *testing.T) {
+	const id = "default/Deployment/web -> default/ConfigMap/${CONFIG} (envFrom)"
+	isolate(t)
+	serveLists(t, map[string]string{
+		"deployments": `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"default"},` +
+			`"spec":{"template":{"spec":{"containers":[{"name":"c","envFrom":[{"configMapRef":{"name":"${CONFIG}"}}]}]}}}}`,
+	})
+
+	code, stdout, stderr := call("", "check", "--cluster", "-o", "json")
+
+	assert.Equal(t, exitFound, code, stderr)
+	assertJSONReport(t, []byte(stdout), wantReport{found: []string{id}})
+}
+
+func TestDiffCommand_Placeholder(t *testing.T) {
+	const (
+		plain = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec: {template: {metadata: {labels: {app: web}}, spec: {containers: [{name: c, image: app:1,
+  ports: [{name: http, containerPort: 80}], envFrom: [{configMapRef: {name: gone}}]}]}}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: cfg, namespace: shop}
+data: {a: x}
+`
+		line = "shop/Deployment/api -> shop/ConfigMap/gone (envFrom): not in input\n"
+	)
+	later := strings.Replace(plain, "name: gone", `name: "${CONFIG}"`, 1)
+
+	for _, tt := range []struct {
+		name          string
+		before, after string
+		want          string
+	}{
+		{"names filled in later come", plain, placeholderShop, "* fixed reference " + line},
+		{"names filled in later go", placeholderShop, plain, "! broken reference " + line},
+		{"they stay", placeholderShop, placeholderShop + "---\n" + configMapNamed("other"), ""},
+		{"one comes alone", later, later + "---\n" + configMapNamed("other"), ""},
+		{"one goes alone", later, strings.Replace(later, `envFrom: [{configMapRef: {name: "${CONFIG}"}}]`, "tty: true", 1), ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := writeTestInput(t, tt.before), writeTestInput(t, tt.after)
+
+			out := assertDiff(t, exitFound, "", before, after)
+			assert.Equal(t, tt.want, referenceLines(out))
+
+			var doc struct{ Broken, Fixed []struct{ From string } }
+			decode(t, assertDiff(t, exitFound, "", before, after, "-o", "json"), &doc)
+			assert.Len(t, append(doc.Broken, doc.Fixed...), strings.Count(tt.want, "\n"))
+
+			markdown := assertDiff(t, exitFound, "", before, after, "-o", "markdown")
+			assert.Equal(t, strings.HasPrefix(tt.want, "!"), strings.Contains(markdown, "### Broken by this change"))
+			assert.Equal(t, strings.HasPrefix(tt.want, "*"), strings.Contains(markdown, "Fixes 1 broken reference"))
+		})
+	}
+}

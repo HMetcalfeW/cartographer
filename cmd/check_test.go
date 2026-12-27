@@ -1498,7 +1498,9 @@ func TestCheckCommand_PlaceholderHelp(t *testing.T) {
 
 	require.Equal(t, exitOK, code, stderr)
 	text := strings.Join(strings.Fields(stdout), " ")
-	assert.Contains(t, text, `A name with a "${...}" that is filled in later is not checked for a probe or hook, `+
-		`a monitor or a sectionName.`)
-	assert.NotContains(t, text, `filled in later is not checked.`)
+	assert.Contains(t, text, `A reference to a name with a "${...}", which is filled in later, is skipped as `+
+		`placeholder, and so is an image without a tag that has one. An object that declares such a port, listener or `+
+		`key may have the one that is asked for, so nothing is said of it. With --cluster, every name is read as it `+
+		`is written.`)
+	assert.NotContains(t, text, `is not checked for a probe or hook`)
 }

@@ -114,7 +114,6 @@ func TestRun_MonitorPortNotReported(t *testing.T) {
 		"targetPort":                {endpoint("{targetPort: metrics}"), web},
 		"portNumber":                {endpoint("{portNumber: 9090}"), web},
 		"port is a number":          {endpoint("{port: 9090}"), web},
-		"filled in later":           {serviceMonitor(`"${METRICS}"`), web},
 		"Service name filled later": {serviceMonitor("metrics"), scraped("web", "shop", `[{name: "${NAME}", port: 80}]`)},
 		"unreadable Service":        {serviceMonitor("metrics"), web, scraped("www", "shop", "{name: metrics}")},
 		"the pod monitor's field":   {monitorOf("ServiceMonitor", "shop", "{"+webSelector+"podMetricsEndpoints: [{port: x}]}"), web},

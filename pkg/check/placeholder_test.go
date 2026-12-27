@@ -1,0 +1,325 @@
+package check_test
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/HMetcalfeW/cartographer/pkg/check"
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+)
+
+// fromCluster is the run over a cluster that was read for every kind, which
+// holds names as they are.
+var fromCluster = check.Options{Read: func(schema.GroupKind) bool { return true }, Complete: true}
+
+// reading is a Deployment shop/in whose container has the fields.
+func reading(fields string) string {
+	return deploymentWith("{name: c, image: app:1, " + fields + "}")
+}
+
+func envFromMap(name string) string {
+	return reading(fmt.Sprintf("envFrom: [{configMapRef: {name: %q}}]", name))
+}
+
+func TestRun_PlaceholderObjectNames(t *testing.T) {
+	const from = "shop/Deployment/in"
+	missing := func(name string) check.Finding {
+		return check.Finding{From: from, To: "shop/ConfigMap/" + name, Reason: "envFrom"}
+	}
+	optional := reading(`envFrom: [{configMapRef: {name: "${X}", optional: true}}]`)
+	annotated := replaceOnce(t, envFromMap("${X}"), "namespace: shop}",
+		`namespace: shop, annotations: {cartographer/ignore-missing: "ConfigMap/*: known"}}`)
+
+	tests := []struct {
+		name, manifest string
+		opts           check.Options
+		to, why        string
+	}{
+		{name: "the whole name", manifest: envFromMap("${X}"), to: "${X}", why: "placeholder"},
+		{name: "a part of the name", manifest: envFromMap("app-${ENV}-config"), to: "app-${ENV}-config", why: "placeholder"},
+		{name: "a default", manifest: envFromMap("${X:=cfg}"), to: "${X:=cfg}", why: "placeholder"},
+		{name: "a dollar name", manifest: envFromMap("$NAME"), to: "$NAME"},
+		{name: "a dollar in parentheses", manifest: envFromMap("$(NAME)"), to: "$(NAME)"},
+		{name: "a plain wrong name", manifest: envFromMap("gone"), to: "gone"},
+		{name: "a brace without a dollar", manifest: envFromMap("{NAME}"), to: "{NAME}"},
+		{name: "optional comes first", manifest: optional, to: "${X}", why: "optional"},
+		{name: "excluded comes first", manifest: envFromMap("${X}"), opts: check.Options{Excluded: only(from)},
+			to: "${X}", why: "excluded"},
+		{name: "before the annotation", manifest: annotated, to: "${X}", why: "placeholder"},
+		{name: "before assume-exists", manifest: envFromMap("${X}"),
+			opts: check.Options{AssumeExists: patterns(t, "ConfigMap/*")}, to: "${X}", why: "placeholder"},
+		{name: "before the baseline", manifest: envFromMap("${X}"),
+			opts: check.Options{Baseline: []check.Finding{missing("${X}")}}, to: "${X}", why: "placeholder"},
+		{name: "read from a cluster", manifest: envFromMap("${X}"), opts: fromCluster, to: "${X}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, tt.manifest), tt.opts)
+
+			assertOutcome(t, report, missing(tt.to), tt.why)
+			assert.Zero(t, report.Stale)
+		})
+	}
+
+	// The name alone counts: a namespace that is filled in later changes nothing.
+	subject := func(namespace, name, subjectNamespace string) string {
+		return fmt.Sprintf("apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\n"+
+			"metadata: {name: in, namespace: %q}\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, "+
+			"name: view}\nsubjects: [{kind: ServiceAccount, name: %q, namespace: %q}]", namespace, name, subjectNamespace)
+	}
+	bound := func(namespace, to string) check.Finding {
+		return check.Finding{From: namespace + "/RoleBinding/in", To: to, Reason: "subject"}
+	}
+	for _, tt := range []struct {
+		name, manifest string
+		want           check.Finding
+		why            string
+	}{
+		{"a name in another namespace", subject("shop", "${SA}", "ops"), bound("shop", "ops/ServiceAccount/${SA}"),
+			"placeholder"},
+		{"another namespace filled in later", subject("shop", "sa", "${NS}"),
+			bound("shop", "${NS}/ServiceAccount/sa"), "external"},
+		{"the own namespace filled in later", subject("${NS}", "sa", "${NS}"),
+			bound("${NS}", "${NS}/ServiceAccount/sa"), ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// The role that it binds is declared, to leave the subject alone.
+			role := "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: view}"
+
+			assertOutcome(t, check.Run(build(t, tt.manifest, role), check.Options{}), tt.want, tt.why)
+		})
+	}
+}
+
+func TestRun_PlaceholderAskedNames(t *testing.T) {
+	const (
+		workload = "shop/Deployment/in"
+		cfg      = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop}\ndata: {a: x}"
+		http     = "{ports: [{port: 80, name: http}]}"
+	)
+	gateway := listenerGateway("shop", "http")
+	part := func(from, to, reason string) check.Finding {
+		return check.Finding{From: from, To: to, Reason: reason}
+	}
+
+	// Each row asks for the name, of something that declares others.
+	rows := []struct {
+		name      string
+		manifests func(asked string) []string
+		want      func(asked string) check.Finding
+	}{
+		{"a probe", func(asked string) []string {
+			return []string{reading(fmt.Sprintf("ports: [{name: http, containerPort: 80}], "+
+				"readinessProbe: {httpGet: {port: %q}}", asked))}
+		}, func(asked string) check.Finding {
+			return probeFinding(workload, "readinessProbe", asked)
+		}},
+		{"a lifecycle hook", func(asked string) []string {
+			return []string{reading(fmt.Sprintf("ports: [{name: http, containerPort: 80}], "+
+				"lifecycle: {preStop: {httpGet: {port: %q}}}", asked))}
+		}, func(asked string) check.Finding {
+			return probeFinding(workload, "preStop", asked)
+		}},
+		{"a ServiceMonitor", func(asked string) []string {
+			return []string{serviceMonitor(fmt.Sprintf("%q", asked)), scraped("web", "shop", "[{name: http, port: 80}]")}
+		}, func(asked string) check.Finding {
+			return monitorFinding("ServiceMonitor", "shop/Service/web", asked)
+		}},
+		{"a PodMonitor", func(asked string) []string {
+			return []string{podMonitor(fmt.Sprintf("%q", asked)), app("apps/v1", "Deployment", "web", "http")}
+		}, func(asked string) check.Finding {
+			return monitorFinding("PodMonitor", "shop/Deployment/web", asked)
+		}},
+		{"a sectionName", func(asked string) []string {
+			return []string{attached("HTTPRoute", "shop", fmt.Sprintf("{name: gw, sectionName: %q}", asked)), gateway}
+		}, func(asked string) check.Finding {
+			f := part("shop/HTTPRoute/in", "shop/Gateway/gw", "parentRef")
+			f.Section = asked
+			return f
+		}},
+		{"a key of env", func(asked string) []string {
+			return []string{reading(fmt.Sprintf("env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: %q}}}]",
+				asked)), cfg}
+		}, func(asked string) check.Finding {
+			f := part(workload, "shop/ConfigMap/cfg", "env")
+			f.Key = asked
+			return f
+		}},
+		{"a key of a volume", func(asked string) []string {
+			return []string{inShop("v1", "Pod", fmt.Sprintf("{containers: [{name: c, image: app:1}], volumes: "+
+				"[{name: v, configMap: {name: cfg, items: [{key: %q, path: p}]}}]}", asked)), cfg}
+		}, func(asked string) check.Finding {
+			f := part("shop/Pod/in", "shop/ConfigMap/cfg", "volume")
+			f.Key = asked
+			return f
+		}},
+		{"an Ingress port name", func(asked string) []string {
+			return []string{ingress(fmt.Sprintf("{service: {name: web, port: {name: %q}}}", asked)), portService(http)}
+		}, func(asked string) check.Finding {
+			return portFinding("shop/Ingress/in", "ingressBackend", asked)
+		}},
+		{"a targetPort", func(asked string) []string {
+			return []string{portService(fmt.Sprintf("{selector: {app: web}, ports: [{port: 80, targetPort: %q}]}", asked)),
+				portPod("web", listening("http"))}
+		}, func(asked string) check.Finding {
+			return targetFinding("web", asked)
+		}},
+	}
+	for _, row := range rows {
+		for _, tt := range []struct {
+			name, asked string
+			opts        check.Options
+			why         string
+		}{
+			{"filled in later", "${P}", check.Options{}, "placeholder"},
+			{"a part filled in later", "a-${P}", check.Options{}, "placeholder"},
+			{"a dollar name", "$NAME", check.Options{}, ""},
+			{"a dollar in parentheses", "$(NAME)", check.Options{}, ""},
+			{"a typo", "htp", check.Options{}, ""},
+			{"read from a cluster", "${P}", fromCluster, ""},
+		} {
+			t.Run(row.name+" "+tt.name, func(t *testing.T) {
+				report := check.Run(build(t, row.manifests(tt.asked)...), tt.opts)
+
+				assertOutcome(t, report, row.want(tt.asked), tt.why)
+			})
+		}
+	}
+}
+
+// What declares a name that is filled in later may declare the one that is asked
+// for, so nothing is said.
+func TestRun_PlaceholderDeclaredNames(t *testing.T) {
+	const later = `"${N}"`
+	keyed := func(kind, field string) []string {
+		ref := map[string]string{"ConfigMap": "configMapKeyRef", "Secret": "secretKeyRef"}[kind]
+		return []string{reading("env: [{name: A, valueFrom: {" + ref + ": {name: cfg, key: a}}}]"),
+			"apiVersion: v1\nkind: " + kind + "\nmetadata: {name: cfg, namespace: shop}\n" + field + ": {" + later + ": x}"}
+	}
+	declaring := func(name string) string {
+		return "{containers: [{name: c, ports: [{containerPort: 80, name: " + name + "}]}]}"
+	}
+	target := portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]}")
+	byName := ingress("{service: {name: web, port: {name: http}}}")
+
+	tests := []struct {
+		name      string
+		manifests []string
+		// inCluster is how many findings the same objects of a cluster have.
+		inCluster int
+	}{
+		{"a container port that a probe names", []string{reading("ports: [{containerPort: 80, name: " + later + "}], " +
+			"readinessProbe: {httpGet: {port: http}}")}, 1},
+		{"a container port that a targetPort names", []string{target, portPod("web", declaring(later))}, 1},
+		{"the container port of one of two pods",
+			[]string{target, portPod("web", declaring(later)), portPod("other", declaring("grpc"))}, 2},
+		{"a container port that a PodMonitor names",
+			[]string{podMonitor("http"), app("apps/v1", "Deployment", "web", later)}, 1},
+		{"a Service port that an Ingress names",
+			[]string{byName, portService("{ports: [{port: 80, name: " + later + "}]}")}, 1},
+		{"a Service port that a ServiceMonitor names",
+			[]string{serviceMonitor("metrics"), scraped("web", "shop", "[{name: "+later+", port: 80}]")}, 1},
+		{"a listener", []string{attached("HTTPRoute", "shop", "{name: gw, sectionName: https}"),
+			listenerGateway("shop", "http", later)}, 1},
+		{"a key of data", keyed("ConfigMap", "data"), 1},
+		{"a key of binaryData", keyed("ConfigMap", "binaryData"), 1},
+		{"a key of stringData", keyed("Secret", "stringData"), 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := build(t, tt.manifests...)
+
+			assertNothing(t, check.Run(g, check.Options{}))
+
+			assert.Len(t, check.Run(g, fromCluster).Findings, tt.inCluster)
+		})
+	}
+
+	// Only a name may turn out to be the one that is filled in.
+	service := portService("{selector: {app: web}, ports: [{port: 80, name: " + later + ", targetPort: htp}]}")
+	t.Run("a number asked of a Service with such a port name", func(t *testing.T) {
+		report := check.Run(build(t, ingress("{service: {name: web, port: {number: 81}}}"), service), check.Options{})
+
+		assertFindings(t, report, portFinding("shop/Ingress/in", "ingressBackend", "81"))
+	})
+	t.Run("a targetPort of a Service with such a port name", func(t *testing.T) {
+		report := check.Run(build(t, service, portPod("web", listening("http"))), check.Options{})
+
+		assertFindings(t, report, targetFinding("web", "htp"))
+	})
+}
+
+func TestRun_PlaceholderImages(t *testing.T) {
+	const from = "shop/Deployment/in"
+	found := func(image string) check.Finding {
+		return check.Finding{From: from, To: image, Reason: "unpinnedImage"}
+	}
+	pod := func(image string) string { return deploymentWith(fmt.Sprintf("{name: c, image: %q}", image)) }
+	images := check.Options{Images: true}
+
+	tests := []struct {
+		image string
+		opts  check.Options
+		// why is "" for a finding, and "none" when nothing is said.
+		why string
+	}{
+		{image: "${IMAGE}", opts: images, why: "placeholder"},
+		{image: " ${IMAGE} ", opts: images, why: "placeholder"},
+		{image: "registry.example.com:5000/${APP}", opts: images, why: "placeholder"},
+		{image: "${REGISTRY}/${APP}", opts: images, why: "placeholder"},
+		{image: "registry/app-${ARCH}", opts: images, why: "placeholder"},
+		{image: "${IMAGE}:latest", opts: images},
+		{image: "${REGISTRY}/app", opts: images},
+		{image: "$IMAGE", opts: images},
+		{image: "$(IMAGE)", opts: images},
+		{image: "nginx", opts: images},
+		{image: "app:${TAG}", opts: images, why: "none"},
+		{image: "${IMAGE}@sha256:abc", opts: images, why: "none"},
+		{image: "${IMAGE}", why: "none"},
+		{image: "${IMAGE}", opts: check.Options{Images: true, Excluded: only(from)}, why: "excluded"},
+		{image: "${IMAGE}", opts: check.Options{Images: true, Baseline: []check.Finding{found("${IMAGE}")}},
+			why: "placeholder"},
+		{image: "${IMAGE}", opts: check.Options{Images: true, Read: fromCluster.Read, Complete: true}},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%q %s", tt.image, tt.why), func(t *testing.T) {
+			report := check.Run(build(t, pod(tt.image)), tt.opts)
+
+			if tt.why == "none" {
+				assertNothing(t, report)
+				return
+			}
+			assertOutcome(t, report, found(tt.image), tt.why)
+			assert.Zero(t, report.Stale)
+		})
+	}
+}
+
+func TestChanges_Placeholder(t *testing.T) {
+	const gone = "shop/Deployment/in -> shop/ConfigMap/gone (envFrom): not in input"
+
+	for _, tt := range []struct {
+		name          string
+		before, after string
+		broken, fixed []string
+	}{
+		{name: "a name filled in later comes", before: reading("tty: true"), after: envFromMap("${X}")},
+		{name: "a name filled in later goes", before: envFromMap("${X}"), after: reading("tty: true")},
+		{name: "it stays", before: envFromMap("${X}"), after: envFromMap("${X}")},
+		{name: "a plain name replaces it", before: envFromMap("${X}"), after: envFromMap("gone"), broken: []string{gone}},
+		{name: "it replaces a plain name", before: envFromMap("gone"), after: envFromMap("${X}"), fixed: []string{gone}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := build(t, tt.before), build(t, tt.after)
+
+			broken, fixed := check.Changes(check.Run(before, check.Options{}), check.Run(after, check.Options{}),
+				check.Run(after, check.Options{Complete: true}), dependency.Compare(before, after))
+
+			assert.Equal(t, tt.broken, references(broken))
+			assert.Equal(t, tt.fixed, references(fixed))
+		})
+	}
+}

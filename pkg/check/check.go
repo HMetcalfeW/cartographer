@@ -14,14 +14,15 @@ import (
 
 // The values of Skip.Why.
 const (
-	whyExcluded  = "excluded"
-	whyOptional  = "optional"
-	whyUnread    = "unread"
-	whyExternal  = "external"
-	whyCreated   = "created"
-	whyAssumed   = "assumed"
-	whyAnnotated = "annotated"
-	whyBaselined = "baselined"
+	whyExcluded    = "excluded"
+	whyOptional    = "optional"
+	whyPlaceholder = "placeholder"
+	whyUnread      = "unread"
+	whyExternal    = "external"
+	whyCreated     = "created"
+	whyAssumed     = "assumed"
+	whyAnnotated   = "annotated"
+	whyBaselined   = "baselined"
 )
 
 // optInRule is a rule that runs only when Options turn it on. What it finds is a
@@ -65,7 +66,10 @@ var (
 	}
 
 	// whyOrder is the order in which the escapes apply.
-	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated, whyBaselined}
+	whyOrder = []string{
+		whyExcluded, whyOptional, whyPlaceholder, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated,
+		whyBaselined,
+	}
 
 	// podKinds are the built-in kinds with pods that a cluster read asks for.
 	// ReplicationController is not one of them: it is never listed, and its
@@ -252,8 +256,8 @@ func Run(g *dependency.Graph, opts Options) Report {
 	matched := make(map[Finding]bool)
 	c.addCandidates(&report, matched, c.candidates(g))
 	c.addParts(&report, matched, c.missingKeys(g))
-	c.addParts(&report, matched, slices.Concat(c.missingPorts(g), missingProbePorts(g), c.missingMonitorPorts(g)))
-	c.addParts(&report, matched, missingSections(g))
+	c.addParts(&report, matched, slices.Concat(c.missingPorts(g), c.missingProbePorts(g), c.missingMonitorPorts(g)))
+	c.addParts(&report, matched, c.missingSections(g))
 	if opts.Images {
 		c.checkImages(g, &report, matched)
 	}
@@ -478,6 +482,8 @@ func (c *checker) escape(x candidate) string {
 	// that a StatefulSet creates later.
 	case x.reason.Optional || x.reason.Name == "claimRef" && x.from.GroupKind == persistentVolumeKind:
 		return whyOptional
+	case c.filledLater(x.to.Name):
+		return whyPlaceholder
 	case c.opts.Read != nil && !c.opts.Read(x.to.GroupKind):
 		return whyUnread
 	case c.external(x.from, x.to):
@@ -500,6 +506,8 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
+	case slices.ContainsFunc([]string{x.finding.Key, x.finding.Port, x.finding.Section}, c.filledLater):
+		return whyPlaceholder
 	case x.unread:
 		return whyUnread
 	case c.created(x.to):
@@ -519,6 +527,12 @@ func creates(r dependency.Reason) bool { return r.Creates }
 func isOwner(r dependency.Reason) bool { return r.Class == dependency.OwnerLink }
 
 func isSelector(r dependency.Reason) bool { return r.Class == dependency.SelectorLink }
+
+// filledLater reports whether name is filled in before a cluster sees it, so
+// that it cannot be judged. A cluster holds every name as it is.
+func (c *checker) filledLater(name string) bool {
+	return c.opts.Read == nil && isPlaceholder(name)
+}
 
 // created reports whether something in the input makes r. That says nothing of a
 // cluster: what it lacks is missing, whatever was meant to make it.
