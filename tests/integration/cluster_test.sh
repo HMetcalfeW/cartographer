@@ -2,8 +2,9 @@
 # Integration test: validates cartographer --cluster mode against a running kind cluster.
 # Prerequisites: run `make integration-cluster-up` first (or `make integration-test` for all-in-one).
 # Usage: ./tests/integration/cluster_test.sh
-# INTEGRATION_CONTEXT names the kubeconfig context to read. The default is the context
-# of the Makefile's kind cluster, so that the current context is never read.
+# It reads only the kubeconfig that `make integration-cluster-up` writes under the build
+# folder, never the developer's. INTEGRATION_CONTEXT names the context of that file to
+# read. The default is the context of the Makefile's kind cluster.
 
 set -euo pipefail
 
@@ -12,6 +13,7 @@ NAMESPACE="cartographer-test"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BINARY="$ROOT_DIR/build/integration-test/cartographer"
+export KUBECONFIG="$ROOT_DIR/build/integration-test/kubeconfig"
 REFS="$SCRIPT_DIR/refs.yaml"
 PASS=0
 FAIL=0
@@ -71,8 +73,8 @@ assert_file_contains() {
 bold "=== Cartographer Integration Test ==="
 echo ""
 
-if [ ! -x "$BINARY" ]; then
-    red "Binary not found at $BINARY"
+if [ ! -x "$BINARY" ] || [ ! -f "$KUBECONFIG" ]; then
+    red "Binary or kubeconfig not found in $ROOT_DIR/build/integration-test"
     red "Run 'make integration-cluster-up' first."
     exit 1
 fi
@@ -88,6 +90,8 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
+# cluster.kubeconfig of a .cartographer.yaml in the home folder would win over KUBECONFIG.
+export HOME="$TMP_DIR"
 
 # ---------- test 1: namespace-scoped JSON ----------
 
@@ -219,18 +223,19 @@ assert_contains "Widget names its Secret"      "$REFS_OUT" '"reason": "secretNam
 CHECK_RC=0
 CHECK_OUT=$("$BINARY" check --cluster --context "$CONTEXT" -A --refs "$REFS" 2>"$ERR_FILE") || CHECK_RC=$?
 CHECK_ERR=$(cat "$ERR_FILE")
+FAILED_BEFORE=$FAIL
 
 if [ "$CHECK_RC" -eq 1 ]; then
     green "  PASS: check exits 1"
     PASS=$((PASS + 1))
 else
     red "  FAIL: check exits 1 — got exit $CHECK_RC"
-    printf '%s\n' "$CHECK_ERR" >&2
     FAIL=$((FAIL + 1))
 fi
 assert_contains "check finds the missing WidgetClass" "$CHECK_OUT" \
     "$NAMESPACE/Widget.example.com/loose -> WidgetClass.example.com/missing (className): not in input"
 assert_not_contains "check does not report the existing class" "$CHECK_OUT" 'WidgetClass.example.com/standard'
+[ "$FAIL" -eq "$FAILED_BEFORE" ] || printf '%s\n' "$CHECK_ERR" >&2
 
 assert_not_contains "analyze looked the kinds up" "$REFS_ERR" 'discovery:'
 assert_not_contains "check looked the kinds up"   "$CHECK_ERR" 'discovery:'

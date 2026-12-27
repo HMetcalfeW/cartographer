@@ -1,11 +1,13 @@
 # Makefile for Cartographer
 
-BINARY_NAME=cartographer
+# What a target deletes, or names a file that it writes, is not for the command
+# line or the environment to choose, not even with `make -e`: hence `override`.
+override BINARY_NAME=cartographer
 VERSION=$(shell git describe --tags --always 2>/dev/null || echo "dev")
 COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 DATE=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-BUILD_DIR=build
-IMAGE_CONTEXT=$(BUILD_DIR)/docker
+override BUILD_DIR=build
+override IMAGE_CONTEXT=$(BUILD_DIR)/docker
 IMAGE_ARCH=$(shell go env GOHOSTARCH)
 # What `make scan-image` scans: by default the image that `make docker` builds
 IMAGE=cartographer:latest
@@ -18,17 +20,9 @@ COVERAGE_MIN=85
 # Oldest shellcheck that `make lint-ci` accepts. ci.yml installs the version that CI uses.
 SHELLCHECK_MIN=0.12.0
 
-# Integration test settings
-INTEGRATION_CLUSTER=cartographer-integration
-# Every kubectl call and the test script name this context, because the current
-# context can be another cluster.
-INTEGRATION_CONTEXT=kind-$(INTEGRATION_CLUSTER)
-INTEGRATION_NS=cartographer-test
-INTEGRATION_BINARY=$(BUILD_DIR)/integration-test/$(BINARY_NAME)
-
 # Targets
 .PHONY: all deps clean lint lint-ci test coverhtml build docker docker-test vuln scan-image \
-	integration-cluster-up integration-cluster-down integration-test
+	integration-cluster-up integration-cluster-down integration-cluster-test integration-test
 
 all: deps lint test build
 
@@ -78,36 +72,29 @@ build:
 
 # Integration test: spins up a kind cluster, deploys fixtures, validates --cluster mode.
 # Requires: kind, kubectl
-#   make integration-cluster-up    — build binary, create cluster, deploy fixtures
-#   make integration-cluster-down  — delete cluster, clean build artifacts
-#   make integration-test          — all-in-one: up → test → down
+#   make integration-cluster-up    — build binary, create or reuse cluster, deploy fixtures
+#   make integration-cluster-test  — run the test script against that cluster
+#   make integration-cluster-down  — delete the cluster if up created it, clean build artifacts
+#   make integration-test          — all-in-one: up → test → down, also after a failure
+# No variable names the cluster, its kubeconfig or a folder: see cluster.sh.
 integration-cluster-up:
 	@echo "Setting up integration environment..."
-	@mkdir -p $(dir $(INTEGRATION_BINARY))
-	@go build -o $(INTEGRATION_BINARY) .
-	@echo "  Binary: $(INTEGRATION_BINARY)"
-	@if kind get clusters 2>/dev/null | grep -q '^$(INTEGRATION_CLUSTER)$$'; then \
-		echo "  Cluster '$(INTEGRATION_CLUSTER)' already exists, reusing."; \
-	else \
-		echo "  Creating kind cluster '$(INTEGRATION_CLUSTER)'..."; \
-		kind create cluster --name $(INTEGRATION_CLUSTER) --wait 60s; \
-	fi
-	@kubectl --context $(INTEGRATION_CONTEXT) create namespace $(INTEGRATION_NS) --dry-run=client -o yaml | \
-		kubectl --context $(INTEGRATION_CONTEXT) apply -f -
-	@kubectl --context $(INTEGRATION_CONTEXT) apply -f tests/integration/crd.yaml
-	@kubectl --context $(INTEGRATION_CONTEXT) wait --for=condition=Established --timeout=60s -f tests/integration/crd.yaml
-	@kubectl --context $(INTEGRATION_CONTEXT) apply -f tests/integration/fixtures.yaml
-	@kubectl --context $(INTEGRATION_CONTEXT) -n $(INTEGRATION_NS) rollout status deployment/web --timeout=60s
+	@./tests/integration/cluster.sh up
 	@echo "Integration environment ready."
 
 integration-cluster-down:
 	@echo "Tearing down integration environment..."
-	@kind delete cluster --name $(INTEGRATION_CLUSTER) 2>/dev/null || true
-	@rm -rf $(BUILD_DIR)/integration-test
-	@echo "Integration environment destroyed."
+	@./tests/integration/cluster.sh down
+	@echo "Integration teardown complete."
 
-integration-test: integration-cluster-up
-	@INTEGRATION_CONTEXT=$(INTEGRATION_CONTEXT) ./tests/integration/cluster_test.sh; rc=$$?; $(MAKE) integration-cluster-down; exit $$rc
+integration-cluster-test:
+	@INTEGRATION_CONTEXT=kind-cartographer-integration ./tests/integration/cluster_test.sh
+
+# One sub-make each, so that teardown also follows a failed setup, and so that
+# `make -n` runs nothing.
+integration-test:
+	@rc=0; { $(MAKE) integration-cluster-up && $(MAKE) integration-cluster-test; } || rc=$$?; \
+		$(MAKE) integration-cluster-down || [ $$rc -ne 0 ] || rc=1; exit $$rc
 
 # Build Docker image for the host platform
 docker:

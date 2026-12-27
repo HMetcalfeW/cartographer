@@ -10,33 +10,52 @@ FILES=(.github/workflows/ci.yml .github/workflows/release.yml)
 FAILED=0
 
 # values FILE ACTION KEY prints a line for each step of FILE that uses ACTION: the
-# value of the step's KEY, or "(none)". A value in a block scalar counts as none,
-# because its first line says nothing about the pin. A line that names ACTION in
-# any case, and is not read as a plain `uses: ACTION@`, prints as "(unread)":
-# GitHub can run such a step, so skipping the line would hide the step's pins.
+# value of KEY, or "(none)". KEY is "uses", a key of the step, or else a key of the
+# step's "with". A value in a block scalar counts as none, because its first line
+# says nothing about the pin. A line that names ACTION in any case, and is not read
+# as a plain `uses: ACTION@` of a step, prints as "(unread)": GitHub can run such a
+# step, so skipping the line would hide the step's pins.
 values() {
     awk -v action="$2" -v key="$3" '
         function end_step() {
             if (uses) print (value == "" || value ~ /^[|>]/) ? "(none)" : value
             uses = 0
             value = ""
-            dash = -1
         }
-        BEGIN { dash = -1 }
+        # The keys from the top of the file down to the last line read, with "-" for a
+        # list item. A line is under the nearest line above it that is less indented,
+        # and a list may be at the indent of its key.
+        function path(    i, p) {
+            for (i = 1; i <= n; i++) p = p "/" name[i]
+            return p
+        }
+        BEGIN {
+            step = "^/jobs/[^/]+/steps/-"
+            wanted = step (key == "uses" ? "/" : "/with/") key "$"
+        }
         /^[[:space:]]*(#|$)/ { next }
         {
-            indent = match($0, /[^ ]/) - 1
-            if (dash >= 0 && indent <= dash) end_step()
-            if (dash < 0 && $0 ~ /^ *- /) dash = indent
-            line = $0
-            sub(/^ *(- +)?/, "", line)
-            read = dash >= 0 && index(line, "uses: " action "@") == 1
+            col = match($0, /[^ ]/) - 1
+            line = substr($0, col + 1)
+            if (match(line, /^-( +|$)/)) {
+                while (n && (at[n] > col || (at[n] == col && name[n] == "-"))) n--
+                at[++n] = col
+                name[n] = "-"
+                if (path() ~ (step "$")) end_step()
+                col += RLENGTH
+                line = substr(line, RLENGTH + 1)
+            }
+            while (n && at[n] >= col) n--
+            if (match(line, /:( |$)/)) {
+                at[++n] = col
+                name[n] = substr(line, 1, RSTART - 1)
+            }
+            read = path() ~ (step "/uses$") && index(line, "uses: " action "@") == 1
             if (read) uses = 1
             code = $0
             sub(/[[:space:]]+#.*$/, "", code)
             if (!read && index(tolower(code), tolower(action))) print "(unread) " FNR ": " line
-            if (dash < 0) next
-            if (index(line, key ": ") == 1) {
+            if (path() ~ wanted && index(line, key ": ") == 1) {
                 value = substr(line, length(key) + 3)
                 # The comment after an action names its version, which is part of the pin.
                 if (key != "uses") sub(/[[:space:]]+#.*$/, "", value)
