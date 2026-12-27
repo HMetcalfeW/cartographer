@@ -106,6 +106,10 @@ func appendObject(objs []*unstructured.Unstructured, obj map[string]any, where s
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
 
+	if err := checkStringValues(u); err != nil {
+		return nil, fmt.Errorf("%s: %w", where, err)
+	}
+
 	if isList(u) {
 		return appendListItems(objs, u, where)
 	}
@@ -176,6 +180,45 @@ func checkMetadata(u *unstructured.Unstructured) error {
 	return nil
 }
 
+// checkStringValues reports a mapping where every value is a string, as when
+// the next object is indented below: among the labels and annotations of an
+// object, and the data of a ConfigMap or a Secret.
+func checkStringValues(u *unstructured.Unstructured) error {
+	metadata, _ := u.Object["metadata"].(map[string]any)
+	for _, field := range []string{"labels", "annotations"} {
+		if holdsMapping(metadata[field]) {
+			return mappingAmongStrings(u, "metadata."+field)
+		}
+	}
+	kind := u.GetKind()
+	if u.GetAPIVersion() != "v1" || kind != "ConfigMap" && kind != "Secret" {
+		return nil
+	}
+	for _, field := range []string{"data", "stringData", "binaryData"} {
+		if holdsMapping(u.Object[field]) {
+			return mappingAmongStrings(u, field)
+		}
+	}
+	return nil
+}
+
+// holdsMapping reports whether values is a mapping with a mapping among its
+// values.
+func holdsMapping(values any) bool {
+	mapping, _ := values.(map[string]any)
+	for _, value := range mapping {
+		if _, ok := value.(map[string]any); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func mappingAmongStrings(u *unstructured.Unstructured, field string) error {
+	return fmt.Errorf("%s has a mapping under `%s`, where only strings may stand: is an object indented, or a `---` missing?",
+		shownKind(u, "the object"), field)
+}
+
 func outsideItems(list *unstructured.Unstructured) error {
 	return fmt.Errorf("%s has entries outside `items`, which would be dropped", shownKind(list, "list"))
 }
@@ -227,19 +270,39 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 }
 
 // holdsOutsideItems reports whether list holds what may be objects where they
-// are not read. ListMeta has no list fields, so a list in the metadata is an
-// `items` that was indented. A list with a name has ObjectMeta, which has such
-// fields, and checkMetadata looks for its `items`.
+// are not read. A list with a name, other than a List, may be an object of its
+// own, so no mapping or list may stand beside its `items`. ListMeta has no list
+// fields, so a list of objects in the metadata is an `items` that was indented.
+// A list with a name has ObjectMeta, which has such fields, and checkMetadata
+// looks for its `items`.
 func holdsOutsideItems(list *unstructured.Unstructured) bool {
+	lost := holdsObject
+	if isNamed(list) && list.GetKind() != listKind {
+		lost = mayHoldObjects
+	}
 	for field, value := range list.Object {
-		if !isListField(list, field) && mayHoldObjects(value) {
+		if !isListField(list, field) && lost(value) {
 			return true
 		}
 	}
 	if metadata, ok := list.Object["metadata"].(map[string]any); ok {
-		return !isNamed(list) && slices.ContainsFunc(slices.Collect(maps.Values(metadata)), isFilledList)
+		return !isNamed(list) && slices.ContainsFunc(slices.Collect(maps.Values(metadata)), isListOfObjects)
 	}
 	return isFilledList(list.Object["metadata"])
+}
+
+// holdsObject reports whether value is meant as an object, or holds one.
+func holdsObject(value any) bool {
+	mapping, ok := value.(map[string]any)
+	if !ok {
+		return isListOfObjects(value)
+	}
+	return looksLikeObject(mapping) || slices.ContainsFunc(slices.Collect(maps.Values(mapping)), holdsObject)
+}
+
+func isListOfObjects(value any) bool {
+	entries, _ := value.([]any)
+	return slices.ContainsFunc(entries, holdsObject)
 }
 
 // isListField reports whether field is one that list has beside its objects. A
@@ -265,19 +328,32 @@ func isFilledList(value any) bool {
 }
 
 // countObjects returns how many entries items has, and how many of them are
-// meant as objects. What is no list counts as one entry: a list with one object
-// and no dash before it has that object for its `items`.
+// meant as objects. A list with one object and no dash before it has that object
+// for its `items`.
 func countObjects(items any) (objects, entries int) {
-	list, ok := items.([]any)
-	if !ok {
-		list = []any{items}
-	}
+	list := entriesOf(items)
 	for _, entry := range list {
 		if fields, _ := entry.(map[string]any); looksLikeObject(fields) {
 			objects++
 		}
 	}
 	return objects, len(list)
+}
+
+// entriesOf returns the entries of items. What is no list is its own entry.
+func entriesOf(items any) []any {
+	if list, ok := items.([]any); ok {
+		return list
+	}
+	return []any{items}
+}
+
+// holdsNamedEntry reports whether an entry of items is named as an object is.
+func holdsNamedEntry(items any) bool {
+	return slices.ContainsFunc(entriesOf(items), func(entry any) bool {
+		fields, _ := entry.(map[string]any)
+		return isNamed(&unstructured.Unstructured{Object: fields})
+	})
 }
 
 // looksLikeObject reports whether fields are those of an object, or of an item
@@ -312,10 +388,11 @@ func fillFromList(item map[string]any, list *unstructured.Unstructured) {
 // isList reports whether u is a list to flatten. List metadata has no name or
 // generateName, so a *List kind with either is an ordinary custom resource
 // unless isNamedList says otherwise, as is one that has fields of its own and no
-// `items`. A plain List is always one.
+// `items`. A List of Kubernetes is always one; custom resources have the kind
+// too, and are judged as any other *List.
 func isList(u *unstructured.Unstructured) bool {
 	kind := u.GetKind()
-	if kind == listKind {
+	if kind == listKind && inKubernetesGroup(u) {
 		return true
 	}
 	if !strings.HasSuffix(kind, listKind) {
@@ -330,14 +407,33 @@ func isList(u *unstructured.Unstructured) bool {
 
 // isNamedList reports whether u, a *List with a name, holds objects to take. In
 // a group of Kubernetes one entry meant as an object is enough: an entry beside
-// it that is none is then an error, and the object is not lost. A kind of
-// another group is a custom resource unless it is nothing but a list of objects.
+// it that is none is then an error, and the object is not lost. So is one in
+// another field where `items` has no entries, which is then refused. A kind of
+// another group is a custom resource unless it is nothing but a list of objects
+// and one of them is named: entries can be shaped like objects and be none. A
+// nameless one beside a named one is then an error.
 func isNamedList(u *unstructured.Unstructured) bool {
 	objects, entries := countObjects(u.Object["items"])
 	if inKubernetesGroup(u) {
-		return objects > 0
+		return objects > 0 || !holdsEntries(u.Object["items"]) && holdsMisplacedObjects(u)
 	}
-	return objects > 0 && objects == entries && !hasContent(u)
+	return holdsNamedEntry(u.Object["items"]) && objects == entries && !hasContent(u)
+}
+
+// holdsMisplacedObjects reports whether a field that no list has holds a named
+// object, as a misspelled `items` does. Entries without a name may only be shaped
+// like objects. A `spec` and a `status`, which have metadata of their own at
+// times, are those of a custom resource.
+func holdsMisplacedObjects(u *unstructured.Unstructured) bool {
+	for field, value := range u.Object {
+		if isListField(u, field) || field == "spec" || field == "status" {
+			continue
+		}
+		if holdsNamedEntry(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // inKubernetesGroup is dependency.BuiltInGroup for the group of u: the core

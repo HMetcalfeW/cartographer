@@ -24,7 +24,7 @@ const (
 	flowA = "{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n"
 	flowB = "{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}\n"
 
-	lostMessage = "content would be dropped: missing `---` between objects, or a repeated `kind`, `metadata` or `items` key"
+	lostMessage = "content would be dropped: "
 
 	indentedTwice = "  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  apiVersion: v1\n  kind: ConfigMap\n"
 
@@ -287,7 +287,7 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 			want:  []string{"a"},
 		},
 		{name: "comment after the separator", input: cmA + "--- # Source: x\n" + cmB, want: []string{"a", "b"}},
-		{name: "merge key that brings in another kind", input: cmA + "<<: {kind: Secret}\n", want: []string{"a"}},
+		{name: "merge key with another kind, written first", input: "<<: {kind: Secret}\n" + cmA, want: []string{"a"}},
 		{name: "document end marker", input: cmA + "...\n", want: []string{"a"}},
 		{name: "document end marker with a comment", input: cmA + "... # e\n", want: []string{"a"}},
 		{
@@ -300,10 +300,9 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 			input: cmA + "data: {x: \"one\n%two\"}\n",
 			want:  []string{"a"},
 		},
-		// Too few `:` follow the one object to write another.
+		// Nothing that follows the one object can be read.
 		{name: "one object, commented marker, then stray text", input: cmA + "... # e\n@x\n", want: []string{"a"}},
 		{name: "marker, stray text, marker", input: cmA + "...\n@x\n...\n", want: []string{"a"}},
-		{name: "marker, directive, then a key", input: cmA + "...\n%YAML 1.1\nfoo: bar\n", want: []string{"a"}},
 		{name: "directive, then stray text", input: cmA + "%YAML 1.1\n@x\n", want: []string{"a"}},
 		{name: "directive at the end", input: cmA + "%YAML 1.2\n", want: []string{"a"}},
 		{name: "TAG directive at the end", input: cmA + "%TAG ! tag:x,2000:\n# c: d\n", want: []string{"a"}},
@@ -365,6 +364,50 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 	}
 }
 
+// JSON takes a tab for white space, and YAML refuses one on a line of its own.
+// What the decoder leaves unread there holds nothing to lose.
+func TestParseYAML_JSONThenBlankLines(t *testing.T) {
+	bodies := map[string]string{
+		"compact": strings.TrimSuffix(jsonA, "\n"),
+		"pretty":  "{\n  \"apiVersion\": \"v1\",\n  \"kind\": \"ConfigMap\",\n  \"metadata\": {\n    \"name\": \"a\"\n  }\n}",
+		"List":    "{\n  \"apiVersion\": \"v1\",\n  \"kind\": \"List\",\n  \"items\": [\n    " + jsonItemA + "\n  ]\n}",
+	}
+	tails := []string{"\n\t\n", "\n\t", "\n\n\t\n", "\n  \t\n", "\r\n\t\r\n"}
+
+	t.Run("read", func(t *testing.T) {
+		for name, body := range bodies {
+			for _, tail := range tails {
+				t.Run(fmt.Sprintf("%s then %q", name, tail), func(t *testing.T) {
+					assertReads(t, body+tail, "ConfigMap/a")
+				})
+			}
+		}
+		t.Run("two values", func(t *testing.T) {
+			assertReads(t, jsonA+jsonB+"\t\n", "ConfigMap/a", "ConfigMap/b")
+		})
+	})
+
+	t.Run("lost", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "a repeated kind, then a tab line", input: `{"apiVersion":"v1","kind":"A","kind":"B","metadata":{"name":"a"}}` + "\n\t\n"},
+			{
+				name:  "a List item that repeats a key, then a tab line",
+				input: `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"v1","kind":"A","metadata":{"name":"a"},"metadata":{"name":"b"}}]}` + "\n\t\n",
+			},
+			{name: "a marker, a tab line, then an object", input: cmA + "...\n\t\n" + cmB},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, lostMessage)
+			})
+		}
+	})
+}
+
 // Each `%` line of the quoted value could be where the document ends. Reading it
 // again from each of them takes minutes; reading it once, about a second.
 func TestParseYAML_ManyLinesLikeADocumentEnd(t *testing.T) {
@@ -375,7 +418,8 @@ func TestParseYAML_ManyLinesLikeADocumentEnd(t *testing.T) {
 		input string
 		lost  bool
 	}{
-		{name: "directive, then a key", input: cmA + value + "%YAML 1.2\nfoo: bar\n"},
+		{name: "directive, then stray text", input: cmA + value + "%YAML 1.2\n@x\n"},
+		{name: "directive, then a key", input: cmA + value + "%YAML 1.2\nfoo: bar\n", lost: true},
 		{name: "commented marker, then stray text", input: cmA + value + "... # e\n@x\n"},
 		{name: "repeated kind, then stray text", input: cmA + "kind: Secret\n" + value + "... # e\n@x\n", lost: true},
 	}

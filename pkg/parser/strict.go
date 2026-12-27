@@ -23,11 +23,10 @@ const (
 	jsonSpace = " \t\r\n"
 	// yamlBlank is what YAML takes for white space within a line.
 	yamlBlank = " \t"
-	// objectColons is the fewest `:` that an object can be written with: one for
-	// each of apiVersion, kind, metadata and name.
-	objectColons = 4
 
 	versionHint = ": only YAML 1.1 is read; remove the `%YAML` directive"
+
+	missingSeparator = "is a `---` missing between objects, or on a line that does not end in a newline?"
 )
 
 var (
@@ -37,6 +36,8 @@ var (
 	directive = regexp.MustCompile(`^%(YAML[ \t]+[0-9]+\.[0-9]+|TAG[ \t]+![0-9A-Za-z_-]*!?[ \t]+[0-9A-Za-z;/?:@&=+$,._~*'()\[\]%!#-]+)([ \t]+(#.*)?)?$`)
 	// version11 matches the directive for the version that the decoder reads.
 	version11 = regexp.MustCompile(`^%YAML[ \t]+1\.1([ \t]+(#.*)?)?$`)
+	// trailingComment matches a comment on a line with no quote to hold the `#`.
+	trailingComment = regexp.MustCompile(`[ \t]#.*`)
 )
 
 // commentPreludes turns into comments the `%YAML 1.1` directives of data that
@@ -82,8 +83,8 @@ func explain(err error) error {
 // yamlPart says of it.
 func checkLostObjects(data, rest []byte, starts []int) error {
 	for i, start := range starts {
-		if repeatsJSONKey(data[start:]) {
-			return lostObject(i + 1)
+		if reason := lostJSON(data[start:]); reason != "" {
+			return lostObject(i+1, reason)
 		}
 	}
 	reader := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(rest)))
@@ -92,18 +93,28 @@ func checkLostObjects(data, rest []byte, starts []int) error {
 		if err != nil {
 			break
 		}
-		if holdsLostObject(piece) {
-			return lostObject(n)
+		if reason := lostInPiece(piece); reason != "" {
+			return lostObject(n, reason)
 		}
 	}
 	if n, lost := droppedBySeparator(rest); lost {
-		return lostObject(len(starts) + n)
+		return lostObject(len(starts)+n, missingSeparator)
 	}
 	return nil
 }
 
-func lostObject(document int) error {
-	return fmt.Errorf("document %d: content would be dropped: missing `---` between objects, or a repeated `kind`, `metadata` or `items` key", document)
+func lostObject(document int, reason string) error {
+	return fmt.Errorf("document %d: content would be dropped: %s", document, reason)
+}
+
+// repeats and replaces are the reasons that name a key of a fixed set, and no
+// value.
+func repeats(key string) string {
+	return "the key `" + key + "` is repeated, as when two objects are run together"
+}
+
+func replaces(key string) string {
+	return "a `<<` replaces the value of `" + key + "`"
 }
 
 // yamlPart returns the input that the decoder reads as YAML, and the offsets of
@@ -136,19 +147,30 @@ func skipSpaceToNewline(data []byte) []byte {
 	return trimmed
 }
 
-// holdsLostObject reports whether the decoder, which reads the first document of
-// piece, leaves an object of piece unread.
-func holdsLostObject(piece []byte) bool {
+// lostInPiece returns why the decoder, which reads the first document of piece,
+// leaves something of piece unread, or "".
+func lostInPiece(piece []byte) string {
+	// A piece without text has nothing to lose, though yaml may fail on it: on a
+	// tab, which may follow a JSON value.
+	if isBlank(piece) {
+		return ""
+	}
 	// The keys are those of piece as it is, which is what the decoder reads.
 	written, _ := readFirst(piece)
 	var read map[string]any
 	// A list or a scalar does not fit a map. ParseDir reads past one: it has no
 	// keys.
 	_ = yaml.Unmarshal(piece, &read)
-	if repeatsObjectKey(written, read) || hidesDirective(written) {
-		return true
+	if key := repeatedKey(written, read); key != "" {
+		return repeats(key)
 	}
-	return !isOneDocument(piece) && !onlyStrayText(piece)
+	if key := replacedByMerge(piece, read); key != "" {
+		return replaces(key)
+	}
+	if hidesDirective(written) || !isOneDocument(piece) && !onlyStrayText(piece) {
+		return missingSeparator
+	}
+	return ""
 }
 
 // isOneDocument reports whether piece holds one document and, at most, what says
@@ -204,10 +226,10 @@ func commentTrailingDirectives(piece []byte) []byte {
 	return out
 }
 
-// onlyStrayText reports whether no object follows the first document of piece,
-// though YAML cannot read what does. That document ends before a directive, or
-// at the first `...`, which no document holds. A directive's line can also be
-// part of a quoted scalar, so of those only the last is tried.
+// onlyStrayText reports whether nothing that can be content follows the first
+// document of piece. That document ends before a directive, or at the first
+// `...`, which no document holds. A directive's line can also be part of a quoted
+// scalar, so of those only the last is tried.
 func onlyStrayText(piece []byte) bool {
 	offset, directiveStart, directiveEnd := 0, 0, 0
 	for _, line := range yamlLines(piece) {
@@ -226,16 +248,52 @@ func onlyStrayText(piece []byte) bool {
 	return directiveEnd > 0 && endsFirstDocument(piece, directiveStart, directiveEnd)
 }
 
-// endsFirstDocument reports whether piece[:end] is one document and no object
-// stands in piece[after:].
+// endsFirstDocument reports whether piece[:end] is one document and
+// piece[after:] is nothing but what may follow it.
 func endsFirstDocument(piece []byte, end, after int) bool {
-	return holdsNoObject(piece[after:]) && isOneDocument(piece[:end])
+	return isStray(piece, piece[after:]) && isOneDocument(piece[:end])
 }
 
-// holdsNoObject reports whether no object can be written in text, readable or
-// not: it has too few `:`, or only comments and the like.
-func holdsNoObject(text []byte) bool {
-	return bytes.Count(text, []byte(":")) < objectColons || !slices.ContainsFunc(yamlLines(text), holdsText)
+// isStray reports whether text, which follows the first document of piece, holds
+// no content: it is comments and the like, or stray characters. Those are text
+// without a `:`, which an object cannot be written without, that stops yaml/v3
+// while it still reads the first document. Where yaml/v3 gets past that, what
+// follows is YAML, and dropping it would lose it.
+func isStray(piece, text []byte) bool {
+	if !slices.ContainsFunc(yamlLines(text), func(line []byte) bool { return holdsText(line) && !isBareStart(line) }) {
+		return true
+	}
+	if mayHoldPair(text) {
+		return false
+	}
+	_, err := parseRoot(piece)
+	return err != nil
+}
+
+// isBareStart reports whether line only starts a document, as a `---` does that
+// the decoder does not split at: behind a byte order mark or a CR.
+func isBareStart(line []byte) bool {
+	rest, ok := bytes.CutPrefix(bytes.TrimPrefix(line, byteOrderMark), documentMarker)
+	rest = bytes.TrimRightFunc(rest, isBreak)
+	return ok && (len(rest) == 0 || bytes.ContainsRune([]byte(yamlBlank), rune(rest[0])) && !holdsContent(rest))
+}
+
+// mayHoldPair reports whether a line of text has a `:` outside its comment, as
+// each key of an object with its value does. Comment and directive lines have no
+// key.
+func mayHoldPair(text []byte) bool {
+	return slices.ContainsFunc(yamlLines(text), func(line []byte) bool {
+		if !bytes.ContainsAny(line, `"'`) {
+			line = trailingComment.ReplaceAll(line, nil)
+		}
+		return holdsText(line) && bytes.ContainsRune(line, ':')
+	})
+}
+
+// isBlank reports whether no line of text holds more than a marker, comment,
+// directive or blank.
+func isBlank(text []byte) bool {
+	return !slices.ContainsFunc(yamlLines(text), holdsText)
 }
 
 // droppedBySeparator looks for a `---` line that takes an object with it. The
@@ -249,7 +307,7 @@ func droppedBySeparator(rest []byte) (n int, lost bool) {
 			first = false
 			continue
 		}
-		if !holdsNoObject(line[len(yamlLines(line)[0]):]) {
+		if mayHoldPair(line[len(yamlLines(line)[0]):]) {
 			return n, true
 		}
 		n, first = n+1, true
