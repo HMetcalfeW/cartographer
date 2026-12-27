@@ -97,3 +97,45 @@ func TestDiffCommand_ScopeFromOldCRD(t *testing.T) {
 		assertDiffBroken(t, before+other, policy+diffScopeSubjects, nil)
 	})
 }
+
+// A rule of a refs file whose field is called as an opt-in rule of check must
+// not have its broken references taken for that rule's warnings.
+func TestDiffCommand_ClassOfRefsRules(t *testing.T) {
+	const (
+		gadget = "apiVersion: example.com/v1\nkind: Gadget\nmetadata: {name: g, namespace: shop}\n" +
+			"spec: {unpinnedImage: a, emptySelector: {name: b}, secretName: c}\n"
+		secrets = "---\napiVersion: v1\nkind: Secret\nmetadata: {name: a, namespace: shop}\n" +
+			"---\napiVersion: v1\nkind: Secret\nmetadata: {name: b, namespace: shop}\n" +
+			"---\napiVersion: v1\nkind: Secret\nmetadata: {name: c, namespace: shop}\n"
+		refs = "nameReference: [{kind: Secret, fieldSpecs: [{kind: Gadget, path: spec/unpinnedImage}, " +
+			"{kind: Gadget, path: spec/emptySelector/name}, {kind: Gadget, path: spec/secretName}]}]"
+		from = "shop/Gadget.example.com/g"
+	)
+	file := writeRefs(t, refs)
+
+	t.Run("broken", func(t *testing.T) {
+		assertDiffBroken(t, gadget+secrets, gadget, []brokenReference{
+			{from, "shop/Secret/a", "refs:unpinnedImage"},
+			{from, "shop/Secret/b", "refs:emptySelector"},
+			{from, "shop/Secret/c", "secretName"},
+		}, "--refs", file)
+	})
+
+	t.Run("fixed", func(t *testing.T) {
+		out := assertDiff(t, exitFound, "", writeTestInput(t, gadget), writeTestInput(t, gadget+secrets),
+			"--refs", file)
+
+		assert.Equal(t, "* fixed reference "+from+" -> shop/Secret/a (refs:unpinnedImage): not in input\n"+
+			"* fixed reference "+from+" -> shop/Secret/b (refs:emptySelector): not in input\n"+
+			"* fixed reference "+from+" -> shop/Secret/c (secretName): not in input\n", referenceLines(out))
+	})
+
+	t.Run("broken on both sides", func(t *testing.T) {
+		before := writeTestInput(t, gadget)
+		after := writeTestInput(t, gadget+"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: o, namespace: shop}\n")
+
+		out := assertDiff(t, exitFound, "", before, after, "--refs", file)
+
+		assert.Empty(t, referenceLines(out))
+	})
+}
