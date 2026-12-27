@@ -26,10 +26,10 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 	lost := unmadeBy(before, after, renamed)
 	maps.Copy(lost, gone)
 	now := slices.Concat(after.Findings, removedExternals(after, complete, lost))
-	// A name that before writes nowhere was never there to lose.
+	// A name that before neither writes nor makes was never there to lose.
 	now = slices.DeleteFunc(now, func(f Finding) bool {
 		name, later := after.laterAsked[f]
-		return later && !before.laterWritten[name]
+		return later && !before.writes(f, name)
 	})
 	// What before lists only once was broken in its copies too.
 	broken = newlyBroken(slices.Concat(old, copied), external, now, after, before.asked)

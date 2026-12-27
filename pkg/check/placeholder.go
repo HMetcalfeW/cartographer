@@ -2,7 +2,10 @@ package check
 
 import (
 	"cmp"
+	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
@@ -49,6 +52,34 @@ func (c *checker) writtenLater(g *dependency.Graph) map[string]bool {
 		}
 	}
 	return written
+}
+
+// claimStems returns, for each template of each StatefulSet of g, the ID that
+// the claims made from it have before their ordinals.
+func claimStems(g *dependency.Graph) map[string]bool {
+	stems := make(map[string]bool)
+	for _, n := range g.Nodes {
+		if n.GroupKind != statefulSetKind {
+			continue
+		}
+		for _, obj := range g.Objects(n.Ref) {
+			for _, template := range mappingsAt(obj.Object, []string{"spec", "volumeClaimTemplates"}) {
+				name, _, _ := unstructured.NestedString(template, "metadata", "name")
+				claim := dependency.Ref{GroupKind: claimKind, Namespace: n.Namespace, Name: name + "-" + n.Name}
+				stems[claim.ID()] = true
+			}
+		}
+	}
+	return stems
+}
+
+// writes reports whether the input of r writes name, which f asks for, or makes
+// the claim of that name.
+func (r Report) writes(f Finding, name string) bool {
+	// Kubernetes writes an ordinal without a sign or a leading zero.
+	stem, ordinal, _ := strings.CutLast(f.To, "-")
+	n, err := strconv.Atoi(ordinal)
+	return r.laterWritten[name] || r.claimStems[stem] && err == nil && strconv.Itoa(n) == ordinal
 }
 
 // placeholderSpans returns where each "${...}" of s starts and ends. Braces may

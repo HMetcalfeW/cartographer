@@ -63,8 +63,9 @@ fixed when check reports it for OLD, and for NEW neither reports nor skips it.
 The cartographer/ignore-missing annotation applies as it does in check.
 
 A name with a "${...}", which is filled in later, is read here as it is
-written, where check skips it, but is not listed as broken when OLD writes that
-exact name nowhere. Nor is a reference to such a name ever listed as fixed.
+written, where check skips it, but is not listed as broken when OLD neither
+writes nor makes that exact name. Nor is a reference to such a name ever listed
+as fixed.
 
 A missing key, port or listener is not fixed while NEW lacks the whole object.
 An object that OLD lacks and NEW has without such a part is neither broken nor

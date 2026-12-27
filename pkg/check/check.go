@@ -42,6 +42,7 @@ var (
 	}
 
 	persistentVolumeKind = schema.GroupKind{Kind: "PersistentVolume"}
+	claimKind            = schema.GroupKind{Kind: "PersistentVolumeClaim"}
 	crdKind              = schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}
 
 	// clusterScopedCustom are kinds that have no namespace and come with a CRD,
@@ -164,9 +165,11 @@ type Report struct {
 	copies []Finding
 	// laterAsked holds, for each candidate that asks for a name that is filled in
 	// later, that name, and laterWritten every such name that the input writes
-	// anywhere. Changes needs both.
+	// anywhere. claimStems holds what each StatefulSet names its claims by,
+	// which it makes without writing their names. Changes needs all three.
 	laterAsked   map[Finding]string
 	laterWritten map[string]bool
+	claimStems   map[string]bool
 	// made holds the IDs of what something in the input makes, declared or not.
 	// Changes needs it to see a maker go.
 	made map[string]bool
@@ -268,7 +271,8 @@ func Run(g *dependency.Graph, opts Options) Report {
 	c := newChecker(g, opts)
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
 		Sources: sourcesByID(g, opts.Sources), asked: c.asked, made: idsOf(c.made),
-		laterAsked: make(map[Finding]string), laterWritten: c.writtenLater(g)}
+		laterAsked: make(map[Finding]string), laterWritten: c.writtenLater(g),
+		claimStems: claimStems(g)}
 
 	matched := make(map[Finding]bool)
 	c.addCandidates(&report, matched, c.candidates(g))

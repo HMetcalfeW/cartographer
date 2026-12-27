@@ -1028,6 +1028,39 @@ func TestChanges_PlaceholderSelectorPort(t *testing.T) {
 }
 
 // A name that OLD writes nowhere was never there to lose.
+// A StatefulSet makes the claims of its templates, which it does not write.
+func TestChanges_PlaceholderClaimMade(t *testing.T) {
+	set := replaceOnce(t, inShop("apps/v1", "StatefulSet", "{volumeClaimTemplates: [{metadata: {name: data}}]}"),
+		"name: in,", `name: "in-${APP}",`)
+	reads := func(claim string) string {
+		return inShop("v1", "Pod", fmt.Sprintf("{containers: [{name: c, image: app:1}], "+
+			"volumes: [{name: v, persistentVolumeClaim: {claimName: %q}}]}", claim))
+	}
+	line := func(claim string) []string {
+		return []string{"shop/Pod/in -> shop/PersistentVolumeClaim/" + claim + " (volume): not in input"}
+	}
+
+	for _, tt := range []struct {
+		name, claim string
+		set         string
+		broken      []string
+	}{
+		{"of the first replica", "data-in-${APP}-0", set, line("data-in-${APP}-0")},
+		{"of a later replica", "data-in-${APP}-12", set, line("data-in-${APP}-12")},
+		{"of another template", "logs-in-${APP}-0", set, nil},
+		{"without an ordinal", "data-in-${APP}-x", set, nil},
+		{"of a set in another namespace", "data-in-${APP}-0",
+			replaceOnce(t, set, "namespace: shop", "namespace: other"), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := changesBetween(t, []string{tt.set}, []string{reads(tt.claim)})
+
+			assert.Equal(t, tt.broken, broken)
+			assert.Empty(t, fixed)
+		})
+	}
+}
+
 func TestChanges_PlaceholderWritten(t *testing.T) {
 	const cfg = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop}\ndata: {a: x}"
 	noted := func(note string) string {
