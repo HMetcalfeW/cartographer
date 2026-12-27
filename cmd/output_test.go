@@ -778,6 +778,57 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 			assertContent(t, victim, multiResourceYAML)
 		})
 	}
+
+	// A stream that is open for reading and writing can hold what others wrote
+	// through it. Writing in place would start at 0, over that.
+	reportInput := writeTestInput(t, brokenShop)
+	report, err := exec.Command(binary, "check", reportInput).Output()
+	var found *exec.ExitError
+	require.ErrorAs(t, err, &found)
+	require.Equal(t, exitFound, found.ExitCode())
+	streams := []struct {
+		name, out string
+		attach    func(cmd *exec.Cmd, file *os.File)
+		// before is what was written through the stream before the run.
+		before []string
+	}{
+		{name: "stdout", out: "/dev/stdout", before: []string{"", "HEADER\n"},
+			attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stdout = file }},
+		{name: "stderr", out: "/dev/stderr", before: []string{"", "HEADER\n"},
+			attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stderr = file }},
+		{name: "stdin", out: "/dev/stdin", before: []string{"HEADER\n"},
+			attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stdin = file }},
+		{name: "fd 3", out: "/dev/fd/3", before: []string{"HEADER\n"},
+			attach: func(cmd *exec.Cmd, file *os.File) { cmd.ExtraFiles = []*os.File{file} }},
+	}
+	for _, stream := range streams {
+		for _, before := range stream.before {
+			t.Run(fmt.Sprintf("read-write %s after %q", stream.name, before), func(t *testing.T) {
+				file, err := os.Create(filepath.Join(t.TempDir(), "log"))
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = file.Close() })
+				_, err = file.WriteString(before)
+				require.NoError(t, err)
+				cmd := exec.Command(binary, "check", reportInput, "--out", stream.out)
+				stream.attach(cmd, file)
+
+				require.ErrorAs(t, cmd.Run(), &found)
+				require.Equal(t, exitFound, found.ExitCode())
+				_, err = file.WriteString("TRAILER\n")
+				require.NoError(t, err)
+
+				written := string(report)
+				want := before + written + "TRAILER\n"
+				if runtime.GOOS != "darwin" {
+					// Opening the stream does not share its offset here: the
+					// report starts at 0, and the trailer lands where the
+					// stream still is.
+					want = written[:len(before)] + "TRAILER\n" + written[len(before)+len("TRAILER\n"):]
+				}
+				assertContent(t, file.Name(), want)
+			})
+		}
+	}
 }
 
 // "link/.." is the parent of what link points at, so the file that is read

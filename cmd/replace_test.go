@@ -402,3 +402,43 @@ func TestMain_FailedWriteKeepsTheFile(t *testing.T) {
 		})
 	}
 }
+
+func TestSharesOffset(t *testing.T) {
+	open := func(t *testing.T) *os.File {
+		t.Helper()
+		file, err := os.OpenFile(tempFile(t, "report-*.json", "an earlier report"), os.O_RDWR, 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = file.Close() })
+		return file
+	}
+	shares := func(t *testing.T, file *os.File) bool {
+		t.Helper()
+		info, err := file.Stat()
+		require.NoError(t, err)
+		return sharesOffset(file, info)
+	}
+
+	t.Run("a file that was just opened", func(t *testing.T) {
+		assert.False(t, shares(t, open(t)))
+	})
+
+	t.Run("a handle that is past the start", func(t *testing.T) {
+		file := open(t)
+		_, err := file.Seek(3, io.SeekStart)
+		require.NoError(t, err)
+
+		assert.True(t, shares(t, file))
+	})
+
+	for name, stream := range map[string]**os.File{"stdout": &os.Stdout, "stderr": &os.Stderr} {
+		t.Run("the file on "+name, func(t *testing.T) {
+			file := open(t)
+			was := *stream
+			t.Cleanup(func() { *stream = was })
+			*stream = file
+
+			assert.True(t, shares(t, file))
+			assert.False(t, shares(t, open(t)), "another file")
+		})
+	}
+}

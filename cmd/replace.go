@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"slices"
 )
 
 // reportFile is what overwrite needs of an open file.
@@ -20,7 +21,8 @@ type reportFile interface {
 // writeReport writes data to the file at path. A regular file is written in
 // place through one handle, so that it keeps its mode, owner, ACLs and other
 // names, and gets its content back when the write fails. A killed process can
-// leave it incomplete.
+// leave it incomplete. A handle whose offset others share is not written in
+// place.
 func writeReport(path string, data []byte) error {
 	// Without O_TRUNC, as what the file holds is read first.
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
@@ -33,6 +35,10 @@ func writeReport(path string, data []byte) error {
 			_, err = file.Write(data)
 		}
 		return cmp.Or(err, file.Close())
+	}
+	if sharesOffset(file, info) {
+		_ = file.Close()
+		return os.WriteFile(path, data, 0o644)
 	}
 	reader, err := os.Open(path)
 	if err != nil {
@@ -47,6 +53,20 @@ func writeReport(path string, data []byte) error {
 		err = overwrite(file, old, data)
 	}
 	return cmp.Or(err, file.Close())
+}
+
+// sharesOffset reports whether others may write at the offset of file, which
+// info describes, as after opening /dev/stdout or /dev/fd/N duplicated a
+// descriptor, which macOS does. Writing in place starts at 0, over what they
+// wrote.
+func sharesOffset(file *os.File, info fs.FileInfo) bool {
+	if offset, err := file.Seek(0, io.SeekCurrent); err != nil || offset != 0 {
+		return true
+	}
+	return slices.ContainsFunc([]*os.File{os.Stdout, os.Stderr}, func(stream *os.File) bool {
+		held, err := stream.Stat()
+		return err == nil && os.SameFile(info, held)
+	})
 }
 
 // readSame returns the content of reader, which must be the file that written
