@@ -1,6 +1,7 @@
 package check
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -38,6 +39,8 @@ type podSource struct {
 	// unwritten is true when the declaration gave it no namespace.
 	unwritten bool
 	labels    labels.Set
+	// later is set when a value of labels has a "${...}".
+	later bool
 }
 
 // selecting is an object together with a reason by which it links to pods.
@@ -69,7 +72,10 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 			// Build has already warned about labels that cannot be read.
 			if podLabels, ok, err := dependency.PodLabels(obj); ok {
 				podNamespaces[n.Namespace] = true
-				pods = append(pods, podSource{n.Namespace, writesNoNamespace(n.Ref, obj), podLabels})
+				pods = append(pods, podSource{
+					namespace: n.Namespace, unwritten: writesNoNamespace(n.Ref, obj), labels: podLabels,
+					later: slices.ContainsFunc(slices.Collect(maps.Values(podLabels)), isPlaceholder),
+				})
 				if err != nil {
 					unreadable[n.Namespace] = true
 					anywhere = anywhere || writesNoNamespace(n.Ref, obj)
@@ -108,7 +114,13 @@ func (c *checker) mayChoose(selector labels.Selector, namespace string, unwritte
 	if c.opts.AsWritten || !c.namesFilledLater() {
 		return false
 	}
+	// The text of a selector is what the input wrote. Where neither it nor the
+	// labels have a "${...}", the graph has matched them already.
+	later := isPlaceholder(selector.String())
 	return slices.ContainsFunc(pods, func(p podSource) bool {
+		if !later && !p.later {
+			return false
+		}
 		may, surely := dependency.MatchFilled(selector, p.labels, dependency.MayBeSame)
 		// The graph did not link one that matches however it is filled in.
 		return may && !surely && (unwritten || p.unwritten || p.namespace == namespace)

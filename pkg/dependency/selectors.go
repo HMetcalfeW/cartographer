@@ -33,12 +33,16 @@ type selectorTarget struct {
 	// them. Those two have stand-ins, which a selector is compared with.
 	written     labels.Set
 	writtenName string
+	// later is set when one of those two has a "${...}" to fill in.
+	later bool
 }
 
 // podQuery is a selector, made ready for the StatefulSets. They label each pod
 // with its name and ordinal, which no template shows.
 type podQuery struct {
 	selector labels.Selector
+	// later is set when the selector has a "${...}" to fill in.
+	later bool
 	// ordinals are those to try, and empty when selector asks about neither
 	// label. Only when there are some are the other fields set.
 	ordinals []string
@@ -134,8 +138,19 @@ func (b *builder) record(t selectorTarget) {
 		t.labels = maps.Clone(t.labels)
 		standInLabels(t.labels)
 		t.statefulSet, _ = standIn(t.statefulSet)
+		t.later = holdsPlaceholder(t.written) || len(PlaceholderSpans(t.writtenName)) > 0
 	}
 	b.targets = append(b.targets, t)
+}
+
+// holdsPlaceholder reports whether a value of set has a "${...}".
+func holdsPlaceholder(set labels.Set) bool {
+	for _, value := range set {
+		if len(PlaceholderSpans(value)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // unwritten reports whether the input gave obj, which is ref, no namespace
@@ -244,6 +259,8 @@ func (b *builder) linkSelected(
 // which stands for all others.
 func newPodQuery(selector labels.Selector) podQuery {
 	requirements, _ := selector.Requirements()
+	// Only a selector with a "${...}" is one that was built of stand-ins.
+	_, later := selector.(writtenSelector)
 	var template, numbered []labels.Requirement
 	var ordinals, owners []string
 	for _, r := range requirements {
@@ -267,7 +284,7 @@ func newPodQuery(selector labels.Selector) podQuery {
 		}
 	}
 	if len(numbered) == 0 {
-		return podQuery{selector: selector}
+		return podQuery{selector: selector, later: later}
 	}
 	other := 0
 	for slices.Contains(ordinals, strconv.Itoa(other)) {
@@ -275,6 +292,7 @@ func newPodQuery(selector labels.Selector) podQuery {
 	}
 	return podQuery{
 		selector: selector,
+		later:    later,
 		ordinals: append(ordinals, strconv.Itoa(other)),
 		template: labels.NewSelector().Add(template...),
 		numbered: labels.NewSelector().Add(numbered...),
@@ -293,7 +311,7 @@ func isOrdinal(s string) bool {
 func (q podQuery) matches(t selectorTarget) (matched, surely bool) {
 	if t.statefulSet == "" || len(q.ordinals) == 0 {
 		matched = q.selector.Matches(t.labels)
-		return matched, matched && q.surelyMatches(t.written)
+		return matched, matched && (!q.mayFill(t) || q.surelyMatches(t.written))
 	}
 	if len(q.owners) > 0 && !slices.Contains(q.owners, t.statefulSet) || !q.template.Matches(t.labels) {
 		return false, false
@@ -304,16 +322,23 @@ func (q podQuery) matches(t selectorTarget) (matched, surely bool) {
 			continue
 		}
 		matched = true
-		if q.surelyMatches(t.writtenPod(ordinal)) {
+		if !q.mayFill(t) || q.surelyMatches(t.writtenPod(ordinal)) {
 			return true, true
 		}
 	}
 	return matched, false
 }
 
+// mayFill reports whether filling in a "${...}", of the selector or of t, may
+// change whether they match. Without one, what matches as written is all.
+func (q podQuery) mayFill(t selectorTarget) bool { return q.later || t.later }
+
 // mayMatch reports whether the selector may match a pod that t can have, once
 // every "${...}" is filled in.
 func (q podQuery) mayMatch(t selectorTarget) bool {
+	if !q.mayFill(t) {
+		return false
+	}
 	may := func(pod labels.Set) bool {
 		may, _ := MatchFilled(q.selector, pod, MayBeSame)
 		return may
