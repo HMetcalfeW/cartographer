@@ -553,6 +553,9 @@ func TestParseYAML_NamedListWithoutItems(t *testing.T) {
 			{name: "one object without a dash", input: list("v1", "Items: "+pod+"\n"), wantErr: noItems},
 			{name: "metadata only", input: list("v1", "item: [{metadata: {name: a}}]\n"), wantErr: noItems},
 			{name: "an object among scalars", input: list("v1", "item: [x, "+pod+"]\n"), wantErr: noItems},
+			{name: "a named one among nameless ones", input: list("v1", "item: [{metadata: {}}, "+pod+"]\n"), wantErr: noItems},
+			{name: "a generateName in the entry", input: list("v1", "item: [{metadata: {generateName: a-}}]\n"), wantErr: noItems},
+			{name: "a name that is not a string", input: list("v1", "item: [{metadata: {name: 1}}]\n"), wantErr: noItems},
 			{name: "another group of Kubernetes", input: list("networking.k8s.io/v1", "item: ["+pod+"]\n"), wantErr: noItems},
 			{name: "empty items beside them", input: list("v1", "items: []\nitem: ["+pod+"]\n"), wantErr: outside},
 			{name: "items with no value beside them", input: list("v1", "items:\nitem: ["+pod+"]\n"), wantErr: outside},
@@ -586,6 +589,10 @@ func TestParseYAML_NamedListWithoutItems(t *testing.T) {
 			{name: "a reference", input: list("v1", "refs: [{apiVersion: v1, kind: Secret, name: a}]\n")},
 			{name: "a mapping that is no object", input: list("v1", "item: {a: b}\n")},
 			{name: "a spec and a status with metadata", input: list("v1", "spec: {metadata: {name: a}}\nstatus: {metadata: {name: a}}\n")},
+			{name: "kinds without names", input: list("policy.example.k8s.io/v1", "rules: [{apiVersion: apps/v1, kind: Deployment}]\n")},
+			{name: "metadata without a name", input: list("v1", "item: [{metadata: {labels: {a: b}}}, {metadata: {name: \"\"}}]\n")},
+			{name: "a mapping without a name", input: list("v1", "item: {apiVersion: apps/v1, kind: Deployment}\n")},
+			{name: "empty items beside kinds", input: list("v1", "items: []\nrules: [{apiVersion: apps/v1, kind: Deployment}]\n")},
 			{name: "a custom resource", input: list("example.com/v1", "item: ["+pod+"]\n")},
 		}
 

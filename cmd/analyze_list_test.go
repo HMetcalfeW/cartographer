@@ -84,12 +84,17 @@ kind: AllowList
 metadata: {name: allowed, ownerReferences: [{apiVersion: v1, kind: Secret, name: creds}]}
 items: [{apiVersion: apps/v1, kind: Deployment}]
 ---
+apiVersion: policy.example.k8s.io/v1
+kind: DenyList
+metadata: {name: denied, ownerReferences: [{apiVersion: v1, kind: Secret, name: creds}]}
+rules: [{apiVersion: apps/v1, kind: Deployment}]
+---
 apiVersion: v1
 kind: Secret
 metadata: {name: creds}
 `
-	ids := resources{present: []string{"AllowList.example.com/allowed", "Secret/creds"}}
-	drawn := resources{present: []string{"allowed", "Secret/creds"}}
+	ids := resources{present: []string{"AllowList.example.com/allowed", "DenyList/denied", "Secret/creds"}}
+	drawn := resources{present: []string{"allowed", "denied", "Secret/creds"}}
 
 	assertEveryFormat(t, manifest, ids, drawn)
 

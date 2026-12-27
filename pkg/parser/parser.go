@@ -380,15 +380,16 @@ func isNamedList(u *unstructured.Unstructured) bool {
 	return holdsNamedEntry(u.Object["items"]) && objects == entries && !hasContent(u)
 }
 
-// holdsMisplacedObjects reports whether a field that no list has holds what is
-// meant as an object, as a misspelled `items` does. A `spec` and a `status`,
-// which have metadata of their own at times, are those of a custom resource.
+// holdsMisplacedObjects reports whether a field that no list has holds a named
+// object, as a misspelled `items` does. Entries without a name may only be shaped
+// like objects. A `spec` and a `status`, which have metadata of their own at
+// times, are those of a custom resource.
 func holdsMisplacedObjects(u *unstructured.Unstructured) bool {
 	for field, value := range u.Object {
 		if isListField(u, field) || field == "spec" || field == "status" {
 			continue
 		}
-		if objects, _ := countObjects(value); objects > 0 {
+		if holdsNamedEntry(value) {
 			return true
 		}
 	}
