@@ -115,10 +115,12 @@ func runTree(root *cobra.Command, opts *globalOptions) int {
 }
 
 // asPlugin makes the command lines that root suggests those of a kubectl plugin.
-// Completion scripts still complete a command named cartographer. The streams of
-// root must be set.
+// The streams of root must be set.
 func asPlugin(root *cobra.Command) {
 	root.Annotations = map[string]string{cobra.CommandDisplayNameAnnotation: pluginName}
+	// The scripts complete a command named cartographer, which the user of a
+	// plugin does not type, so they are not offered.
+	root.CompletionOptions.HiddenDefaultCmd = true
 	// Their texts name the program too.
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()

@@ -919,6 +919,50 @@ func TestRootCmd_PlainNameInHelp(t *testing.T) {
 	}
 }
 
+// The completion scripts are for a command named cartographer, so the help of a
+// plugin does not offer them. They are still written when asked for.
+func TestRootCmd_CompletionInHelp(t *testing.T) {
+	const listed = "\n  completion  Generate the autocompletion script for the specified shell\n"
+	helps := [][]string{nil, {"--help"}, {"-h"}, {"help"}}
+
+	for _, path := range pluginPaths {
+		t.Run(path, func(t *testing.T) {
+			for _, args := range helps {
+				code, stdout, _ := runAs(t, path, args...)
+
+				assert.Equal(t, exitOK, code)
+				assert.Contains(t, stdout, "\n  check ")
+				assert.NotContains(t, stdout, "\n  completion ")
+			}
+
+			_, completions, _ := runAs(t, path, "__complete", "help", "comp")
+			assert.NotContains(t, completions, "completion\t")
+			_, _, suggestions := runAs(t, path, "complet")
+			assert.NotContains(t, suggestions, "\tcompletion\n")
+
+			code, stdout, stderr := runAs(t, path, "completion", "zsh")
+			assert.Equal(t, exitOK, code)
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, "#compdef cartographer\n")
+		})
+	}
+
+	for _, path := range plainPaths {
+		t.Run(path, func(t *testing.T) {
+			for _, args := range helps {
+				_, stdout, _ := runAs(t, path, args...)
+
+				assert.Contains(t, stdout, listed)
+			}
+
+			_, completions, _ := runAs(t, path, "__complete", "help", "comp")
+			assert.Contains(t, completions, "completion\t")
+			_, _, suggestions := runAs(t, path, "complet")
+			assert.Contains(t, suggestions, "\tcompletion\n")
+		})
+	}
+}
+
 // The version names the program, not a command line, and completion scripts
 // complete the command cartographer.
 func TestRootCmd_PluginNameLeavesOutput(t *testing.T) {
