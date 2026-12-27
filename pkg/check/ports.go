@@ -101,6 +101,9 @@ type podPorts struct {
 	names    []string
 	ports    []protocolPort
 	declares bool
+	// namedLater is set when a port that a Service can reach has a name that is
+	// filled in later, and anyNamedLater when a port of any container has one.
+	namedLater, anyNamedLater bool
 	// owned is set when another source of the same Service that can be blamed is
 	// its owner.
 	owned bool
@@ -395,7 +398,7 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 			continue
 		}
 		pods, ok := readSources(g, sources, c.owners, c.filledLater)
-		if !ok {
+		if !ok || slices.ContainsFunc(pods, func(p podPorts) bool { return p.namedLater }) {
 			continue
 		}
 		for _, want := range s.targets {
@@ -439,7 +442,7 @@ func readSources(
 }
 
 // add adds the ports of the containers in the declarations of a source, and is
-// false if they cannot be read, or one has a name that is filled in later.
+// false if they cannot be read.
 func (p *podPorts) add(objs []*unstructured.Unstructured, later func(string) bool) bool {
 	containers, ok := sourceContainers(objs)
 	if !ok {
@@ -460,12 +463,14 @@ func (p *podPorts) add(objs []*unstructured.Unstructured, later func(string) boo
 		reached := !c.init || mayAlwaysRestart(c.restartPolicy) || c.restartPolicy == nil && sidecars[c.name]
 		for _, entry := range c.ports {
 			name, isString := entry["name"].(string)
-			if !isString && entry["name"] != nil || later(name) {
+			if !isString && entry["name"] != nil {
 				return false
 			}
 			p.declares = true
 			p.names = append(p.names, name)
+			p.anyNamedLater = p.anyNamedLater || later(name)
 			if reached {
+				p.namedLater = p.namedLater || later(name)
 				protocol := written.of(c.key(entry), c.declaration, entry)
 				p.ports = append(p.ports, protocolPort{name: name, protocol: protocol})
 			}

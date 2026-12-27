@@ -252,6 +252,40 @@ func TestRun_PlaceholderDeclaredNames(t *testing.T) {
 	})
 }
 
+// A Service cannot reach an init container that is not a sidecar, so its names
+// say nothing of a targetPort. A PodMonitor reads the names of every container.
+func TestRun_PlaceholderUnreachablePorts(t *testing.T) {
+	const later = `{name: i, ports: [{name: "${N}", containerPort: 81}]`
+	pod := func(main, init string) string {
+		return portPod("web", "{containers: [{name: c, ports: [{containerPort: 80, name: "+main+"}]}], "+
+			"initContainers: ["+init+"]}")
+	}
+	target := func(name string) string {
+		return portService(fmt.Sprintf("{selector: {app: web}, ports: [{port: 80, targetPort: %q}]}", name))
+	}
+
+	t.Run("an ordinary init container", func(t *testing.T) {
+		report := check.Run(build(t, target("htp"), pod("http", later+"}")), check.Options{})
+
+		assertOutcome(t, report, targetFinding("web", "htp"), "")
+	})
+	t.Run("an ordinary init container of a filled in targetPort", func(t *testing.T) {
+		report := check.Run(build(t, target("${T}"), pod("http", later+"}")), check.Options{})
+
+		assertOutcome(t, report, targetFinding("web", "${T}"), "placeholder")
+	})
+	for name, manifests := range map[string][]string{
+		"a sidecar":                   {target("htp"), pod("http", later+", restartPolicy: Always}")},
+		"a sidecar that may be one":   {target("htp"), pod("http", later+`, restartPolicy: "${P}"}`)},
+		"a container":                 {target("htp"), pod(`"${N}"`, "")},
+		"a PodMonitor reads them all": {podMonitor("htp"), pod("http", later+"}")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertNothing(t, check.Run(build(t, manifests...), check.Options{}))
+		})
+	}
+}
+
 func TestRun_PlaceholderImages(t *testing.T) {
 	const from = "shop/Deployment/in"
 	found := func(image string) check.Finding {

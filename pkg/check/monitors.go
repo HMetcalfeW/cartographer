@@ -137,7 +137,7 @@ func (c *checker) blameServices(g *dependency.Graph, linked []dependency.Ref) fu
 // blames those that a targetPort would.
 func (c *checker) blameSources(g *dependency.Graph, linked []dependency.Ref) func(string) []dependency.Ref {
 	pods, ok := readSources(g, linked, c.owners, c.filledLater)
-	if !ok {
+	if !ok || slices.ContainsFunc(pods, func(p podPorts) bool { return p.anyNamedLater }) {
 		return blameNothing
 	}
 	return func(name string) []dependency.Ref { return sourcesWithout(linked, pods, name) }

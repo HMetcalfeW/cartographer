@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -186,6 +187,57 @@ spec:
 			assert.Contains(t, stdout, "2 unpinned images; 3 skipped (3 placeholder)\n")
 		})
 	}
+}
+
+// A templated name that a Service cannot reach hides no wrong targetPort.
+func TestCheckCommand_PlaceholderUnreachablePort(t *testing.T) {
+	manifest := func(target string) string {
+		return `apiVersion: v1
+kind: Pod
+metadata: {name: web, namespace: shop, labels: {app: web}}
+spec:
+  containers: [{name: c, image: app:1, ports: [{name: http, containerPort: 80}]}]
+  initContainers: [{name: i, image: app:1, ports: [{name: "${N}", containerPort: 81}]}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: web}, ports: [{port: 80, targetPort: ` + target + `}]}
+`
+	}
+	const (
+		id   = "shop/Service/web -> shop/Pod/web (selector)"
+		line = id + ": port htp not in input"
+	)
+
+	for format, level := range map[string]string{formatText: "ERROR ", formatGitHub: "::error ", formatJSON: ""} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, manifest("htp"), "check", "-o", format)
+
+			assert.Equal(t, exitFound, code, stderr)
+			if format == formatJSON {
+				assertJSONReport(t, []byte(stdout), wantReport{found: []string{id}})
+				return
+			}
+			assert.Contains(t, stdout, level)
+			assert.Contains(t, stdout, line)
+
+			code, stdout, stderr = run(t, manifest("http"), "check", "-o", format)
+			assert.Equal(t, exitOK, code, stderr)
+			assert.Empty(t, stdout)
+		})
+	}
+
+	t.Run("diff", func(t *testing.T) {
+		before, after := writeTestInput(t, manifest("http")), writeTestInput(t, manifest("htp"))
+
+		assert.Equal(t, "! broken reference "+line+"\n", referenceLines(assertDiff(t, exitFound, "", before, after)))
+		var doc struct{ Broken []struct{ Port string } }
+		decode(t, assertDiff(t, exitFound, "", before, after, "-o", "json"), &doc)
+		require.Len(t, doc.Broken, 1)
+		assert.Equal(t, "htp", doc.Broken[0].Port)
+		assert.Contains(t, assertDiff(t, exitFound, "", before, after, "-o", "markdown"), "### Broken by this change")
+	})
 }
 
 // A cluster holds a name as it is, and nothing fills it in later.
