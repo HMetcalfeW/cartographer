@@ -350,6 +350,62 @@ func TestParseDir_DotDotAfterALink(t *testing.T) {
 	}
 }
 
+func TestManifestFiles(t *testing.T) {
+	t.Run("those that ParseDir reads, with or without an object", func(t *testing.T) {
+		outside, dir := t.TempDir(), t.TempDir()
+		writeFiles(t, outside, map[string]string{"file.yaml": configMap("linked"), "more/b.yaml": configMap("b")})
+		writeFiles(t, dir, map[string]string{
+			"a.yaml": configMap("a"), "empty.yaml": "", "kustomization.yaml": "resources: [a.yaml]\n",
+			"sub/values.yml": valuesYAML, "report.json": "{}",
+			"notes.txt": "x", ".hidden.yaml": valuesYAML, ".git/c.yaml": valuesYAML,
+		})
+		symlink(t, filepath.Join(outside, "file.yaml"), filepath.Join(dir, "link.yaml"))
+		symlink(t, filepath.Join(outside, "more"), filepath.Join(dir, "more"))
+		mkfifo(t, filepath.Join(dir, "pipe.yaml"))
+
+		var (
+			files []string
+			err   error
+		)
+		finishes(t, func() { files, err = parser.ManifestFiles(dir) })
+
+		require.NoError(t, err)
+		var want []string
+		for _, name := range []string{"a.yaml", "empty.yaml", "kustomization.yaml", "link.yaml", "report.json", "sub/values.yml"} {
+			want = append(want, filepath.Join(dir, name))
+		}
+		assert.Equal(t, want, files)
+	})
+
+	t.Run("named as ParseDir names them", func(t *testing.T) {
+		root := t.TempDir()
+		writeFiles(t, root, map[string]string{"real/manifests/a.yaml": configMap("a")})
+		require.NoError(t, os.Mkdir(filepath.Join(root, "real", "sub"), 0o700))
+		symlink(t, "real/sub", filepath.Join(root, "link"))
+		t.Chdir(root)
+
+		files, err := parser.ManifestFiles("link/../manifests")
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"link/../manifests/a.yaml"}, files)
+	})
+
+	t.Run("a directory that ParseDir refuses", func(t *testing.T) {
+		for name, dir := range map[string]string{"absent": filepath.Join(t.TempDir(), "absent"), "a chart": t.TempDir()} {
+			t.Run(name, func(t *testing.T) {
+				if name == "a chart" {
+					writeFiles(t, dir, map[string]string{"Chart.yaml": "name: c\n"})
+				}
+
+				files, err := parser.ManifestFiles(dir)
+
+				require.Error(t, err)
+				assert.Empty(t, files)
+			})
+		}
+	})
+}
+
 // Reading a pipe or a device may never end.
 func TestParseDir_NotARegularFile(t *testing.T) {
 	skippedEntry := []parser.Skipped{{Path: "b.yaml", Reason: irregularSkip}}

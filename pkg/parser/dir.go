@@ -34,6 +34,8 @@ type dirParser struct {
 	objs    []*unstructured.Unstructured
 	sources Sources
 	skipped []Skipped
+	// read takes each manifest that walk finds.
+	read func(path, name string) error
 }
 
 // ParseDir parses every .yaml, .yml and .json file under dir, in lexical order,
@@ -47,13 +49,40 @@ type dirParser struct {
 // returned with the Skipped entries, so that the caller can say why; with any
 // other error they are nil.
 func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, error) {
+	p := dirParser{sources: Sources{}}
+	p.read = p.readManifest
+	if err := p.walk(dir); err != nil {
+		return nil, nil, nil, err
+	}
+	if len(p.objs) == 0 {
+		return nil, p.skipped, nil, fmt.Errorf("no Kubernetes objects found under %s", printable.Text(dir))
+	}
+	return p.objs, p.skipped, p.sources, nil
+}
+
+// ManifestFiles returns the files under dir that ParseDir reads, whether or not
+// they hold an object, and the kustomization files that it skips. It names them
+// as ParseDir does.
+func ManifestFiles(dir string) ([]string, error) {
+	var files []string
+	p := dirParser{read: func(_, name string) error {
+		files = append(files, name)
+		return nil
+	}}
+	if err := p.walk(dir); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// walk gives p.read each manifest under dir, in lexical order.
+func (p *dirParser) walk(dir string) error {
 	root, err := dirRoot(dir)
 	if err != nil {
-		return nil, nil, nil, err
+		return err
 	}
 
 	named := namerBelow(dir)
-	p := dirParser{sources: Sources{}}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -78,12 +107,9 @@ func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, err
 		return p.visit(path, named(rel), d)
 	})
 	if err != nil {
-		return nil, nil, nil, printable.PathError(err)
+		return printable.PathError(err)
 	}
-	if len(p.objs) == 0 {
-		return nil, p.skipped, nil, fmt.Errorf("no Kubernetes objects found under %s", printable.Text(dir))
-	}
-	return p.objs, p.skipped, p.sources, nil
+	return nil
 }
 
 // ParseFile reads one file as ParseDir reads a manifest that it finds, whatever
@@ -151,7 +177,7 @@ func (p *dirParser) visit(path, name string, d fs.DirEntry) error {
 		p.skip(name, irregularReason)
 		return nil
 	}
-	return p.readManifest(path, name)
+	return p.read(path, name)
 }
 
 // readManifest reads path and reports it as name, as visit does.

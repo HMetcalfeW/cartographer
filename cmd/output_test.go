@@ -797,3 +797,150 @@ func TestMain_OutIsANamedPathWithoutObjects(t *testing.T) {
 		}
 	}
 }
+
+// A file in a folder that held no object is read all the same, and only an
+// earlier report of the command itself may be written over.
+func TestMain_OutIsAFileInAFolderWithoutObjects(t *testing.T) {
+	const (
+		analyzeReport = `{"schemaVersion":1,"nodes":[],"edges":[]}`
+		checkReport   = `{"schemaVersion":1,"findings":[],"skipped":[]}`
+		diffReport    = `{"schemaVersion":1,"resources":{},"links":{},"broken":[],"fixed":[]}`
+	)
+	commands := []struct {
+		name   string
+		own    string
+		others []string
+		args   func(dir, other string) []string
+	}{
+		{name: "analyze", own: analyzeReport, others: []string{checkReport, diffReport},
+			args: func(dir, _ string) []string { return []string{"analyze", dir, "-o", "json"} }},
+		{name: "check", own: checkReport, others: []string{analyzeReport, diffReport},
+			args: func(dir, _ string) []string { return []string{"check", dir, "-o", "json"} }},
+		{name: "diff OLD", own: diffReport, others: []string{analyzeReport, checkReport},
+			args: func(dir, other string) []string { return []string{"diff", dir, other, "-o", "json"} }},
+		{name: "diff NEW", own: diffReport, others: []string{analyzeReport, checkReport},
+			args: func(dir, other string) []string { return []string{"diff", other, dir, "-o", "json"} }},
+	}
+	files := []struct {
+		name    string
+		file    string
+		content string
+	}{
+		{name: "a values file", file: "values.yaml", content: "replicaCount: 2\n"},
+		{name: "a file in a folder below", file: "sub/values.yml", content: "replicaCount: 2\n"},
+		{name: "an empty list", file: "list.yaml", content: "apiVersion: v1\nkind: List\nitems: []\n"},
+		{name: "a file of comments", file: "notes.yaml", content: "# kept\n"},
+		{name: "other JSON", file: "package.json", content: `{"name":"app"}`},
+		{name: "an image manifest", file: "manifest.json", content: `{"schemaVersion":2,"config":{},"layers":[]}`},
+		{name: "a report with a key too many", file: "more.json",
+			content: `{"schemaVersion":1,"findings":[],"skipped":[],"nodes":[],"edges":[],"resources":{},"links":{},"broken":[],"fixed":[],"x":1}`},
+		{name: "a report followed by more", file: "two.json", content: checkReport + checkReport},
+	}
+	folder := func(t *testing.T, file, content string) (dir, path string) {
+		t.Helper()
+		dir = writeDir(t, map[string]string{"app.yaml": multiResourceYAML})
+		path = filepath.Join(dir, file)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return dir, path
+	}
+
+	for _, command := range commands {
+		for _, f := range files {
+			t.Run(command.name+" "+f.name, func(t *testing.T) {
+				dir, path := folder(t, f.file, f.content)
+
+				assertRefused(t, path, map[string]string{path: f.content},
+					command.args(dir, writeTestInput(t, lonelyYAML))...)
+			})
+		}
+
+		for i, report := range command.others {
+			t.Run(fmt.Sprintf("%s the report of another command %d", command.name, i), func(t *testing.T) {
+				dir, path := folder(t, "report.json", report)
+
+				assertRefused(t, path, map[string]string{path: report},
+					command.args(dir, writeTestInput(t, lonelyYAML))...)
+			})
+		}
+
+		t.Run(command.name+" a link to a values file", func(t *testing.T) {
+			const content = "replicaCount: 2\n"
+			dir, _ := folder(t, "app2.yaml", multiResourceYAML)
+			outside := writeTestInput(t, content)
+			require.NoError(t, os.Symlink(outside, filepath.Join(dir, "values.yaml")))
+
+			assertRefused(t, outside, map[string]string{outside: content},
+				command.args(dir, writeTestInput(t, lonelyYAML))...)
+		})
+
+		written := []struct{ name, file, content string }{
+			{name: "its earlier report", file: "report.json", content: command.own},
+			{name: "an empty file", file: "empty.yaml", content: ""},
+			{name: "a file that is no manifest", file: "notes.md", content: "not read"},
+			{name: "a hidden file", file: ".values.yaml", content: "not: read"},
+		}
+		for _, tt := range written {
+			t.Run(command.name+" writes "+tt.name, func(t *testing.T) {
+				dir, path := folder(t, tt.file, tt.content)
+
+				code, _, stderr := run(t, "", append(command.args(dir, writeTestInput(t, lonelyYAML)), "--out", path)...)
+
+				require.NotEqual(t, exitError, code, stderr)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), `"schemaVersion"`)
+				assert.NotEqual(t, tt.content, string(data))
+			})
+		}
+	}
+}
+
+// A report has no place over a kustomization file, read or not.
+func TestMain_OutIsAKustomizationFile(t *testing.T) {
+	const content = "resources: [app.yaml]\n"
+	refused := func(t *testing.T, out, kept string, args ...string) {
+		t.Helper()
+		code, stdout, stderr := run(t, "", append(args, "--out", out)...)
+
+		assert.Equal(t, exitError, code)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, fmt.Sprintf("Error: --out %q is a kustomization file\n", out))
+		assertContent(t, kept, content)
+	}
+	app := writeTestInput(t, multiResourceYAML)
+
+	for _, name := range []string{"kustomization.yaml", "kustomization.yml", "Kustomization"} {
+		t.Run(name+" outside the input", func(t *testing.T) {
+			file := filepath.Join(writeDir(t, map[string]string{name: content}), name)
+
+			refused(t, file, file, "analyze", app, "-o", "json")
+		})
+
+		t.Run(name+" through a link", func(t *testing.T) {
+			dir := writeDir(t, map[string]string{name: content})
+			link := filepath.Join(dir, "report.json")
+			require.NoError(t, os.Symlink(name, link))
+
+			refused(t, link, filepath.Join(dir, name), "check", app)
+		})
+	}
+
+	for _, args := range [][]string{{"analyze"}, {"check"}, {"diff", app}} {
+		t.Run(args[0]+" one of the input folder", func(t *testing.T) {
+			dir := writeDir(t, map[string]string{"app.yaml": multiResourceYAML, "kustomization.yaml": content})
+			file := filepath.Join(dir, "kustomization.yaml")
+
+			refused(t, file, file, append(slices.Clone(args), dir, "-o", "json")...)
+		})
+	}
+
+	t.Run("a new file of that name", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "kustomization.yaml")
+
+		code, _, stderr := run(t, "", "analyze", app, "-o", "json", "--out", out)
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.FileExists(t, out)
+	})
+}

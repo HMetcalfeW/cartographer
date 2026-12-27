@@ -38,6 +38,7 @@ type checkOptions struct {
 func newCheckCmd(global *globalOptions) *cobra.Command {
 	opts := &checkOptions{output: outputOptions{
 		formats: reportFormats, extensions: reportExtensions,
+		reportKeys: []string{"schemaVersion", "findings", "skipped"},
 	}}
 	cmd := &cobra.Command{
 		Use:   "check [PATH... | -]",
