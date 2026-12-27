@@ -215,3 +215,33 @@ func TestReadBaseline_Keys(t *testing.T) {
 		assert.Equal(t, 1, lacking.Stale)
 	})
 }
+
+func TestReport_Lost(t *testing.T) {
+	entry := func(to, reason string) check.Finding {
+		return check.Finding{From: "shop/Deployment/api", To: to, Reason: reason}
+	}
+	found, baselined, excluded := entry("found", "envFrom"), entry("baselined", "envFrom"), entry("excluded", "envFrom")
+	report := check.Report{
+		Findings: []check.Finding{found},
+		Skipped:  []check.Skip{{Finding: baselined, Why: "baselined"}, {Finding: excluded, Why: "excluded"}},
+	}
+
+	tests := []struct {
+		name     string
+		baseline []check.Finding
+		want     int
+	}{
+		{name: "no entries"},
+		{name: "a finding and a baselined skip", baseline: []check.Finding{found, baselined, baselined}},
+		{name: "a skip that no baseline took", baseline: []check.Finding{excluded}, want: 1},
+		{name: "an entry that the report lacks", baseline: []check.Finding{entry("gone", "envFrom"), found}, want: 1},
+		{name: "another reason", baseline: []check.Finding{entry("found", "volume")}, want: 1},
+		{name: "another key", baseline: []check.Finding{{From: found.From, To: found.To, Reason: found.Reason, Key: "k"}},
+			want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, report.Lost(tt.baseline))
+		})
+	}
+}

@@ -53,3 +53,25 @@ func ReadBaseline(r io.Reader) ([]Finding, error) {
 	}
 	return known, nil
 }
+
+// Lost counts the entries of baseline that ReadBaseline would not read from r:
+// those that r holds neither as a finding nor as a skip that a baseline took.
+func (r Report) Lost(baseline []Finding) int {
+	kept := make(map[Finding]bool, len(r.Findings))
+	for _, f := range r.Findings {
+		kept[f] = true
+	}
+	for _, s := range r.Skipped {
+		if s.Why == whyBaselined {
+			kept[s.Finding] = true
+		}
+	}
+
+	lost := 0
+	for _, f := range baseline {
+		if !kept[f] {
+			lost++
+		}
+	}
+	return lost
+}

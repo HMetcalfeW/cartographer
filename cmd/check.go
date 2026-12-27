@@ -167,6 +167,13 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 		Sources:      in.sources,
 	})
 	printNotices(cmd, global, report.Warnings)
+	if overBaseline {
+		if lost := report.Lost(baseline); lost > 0 {
+			return usagef("--out %q is the baseline, and this run would drop %d of its %d entries: "+
+				"it did not find them or did not check them. To drop them, run again without --baseline. "+
+				"To keep them, write to another file", opts.output.out, lost, len(baseline))
+		}
+	}
 
 	var data string
 	switch opts.output.format {

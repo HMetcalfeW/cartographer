@@ -1292,6 +1292,117 @@ func TestCheckCommand_OutIsInput(t *testing.T) {
 		assertContent(t, file, content)
 	})
 
+	const (
+		lossRefused = "Error: --out %q is the baseline, and this run would drop %d of its %d entries: " +
+			"it did not find them or did not check them. To drop them, run again without --baseline. " +
+			"To keep them, write to another file\n"
+		moreBroken = `---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: more, namespace: shop}
+spec: {defaultBackend: {service: {name: more-svc, port: {number: 80}}}}
+`
+	)
+	excluded := []string{"--exclude", "Secret"}
+	assumed := []string{"--assume-exists", "Secret/*"}
+	images := []string{"--images"}
+	optional := strings.Replace(brokenShop, "{name: api-creds}", "{name: api-creds, optional: true}", 1)
+
+	lossy := []struct {
+		name          string
+		before, after string
+		beforeFlags   []string
+		afterFlags    []string
+		lost, entries int
+	}{
+		{name: "no --images after a baseline with it", before: floating, beforeFlags: images, after: floating,
+			lost: 2, entries: 3},
+		{name: "--exclude", before: brokenShop, after: brokenShop, afterFlags: excluded, lost: 1, entries: 2},
+		{name: "--assume-exists", before: brokenShop, after: brokenShop, afterFlags: assumed, lost: 1, entries: 2},
+		{name: "another input", before: brokenShop, after: lonelyYAML, lost: 2, entries: 2},
+		{name: "an object that is now created", before: createdReader, after: createdYAML, lost: 1, entries: 1},
+		{name: "a reference that is now optional", before: brokenShop, after: optional, lost: 1, entries: 2},
+		{name: "a new finding and a lost one", before: brokenShop, after: brokenShop + moreBroken,
+			afterFlags: excluded, lost: 1, entries: 2},
+	}
+	for _, tt := range lossy {
+		t.Run(tt.name+" is refused", func(t *testing.T) {
+			file := writeBaseline(t, tt.before, tt.beforeFlags...)
+			content, err := os.ReadFile(file)
+			require.NoError(t, err)
+
+			args := append([]string{writeTestInput(t, tt.after), "--baseline", file, "--out", file}, tt.afterFlags...)
+			assertCheckError(t, "", fmt.Sprintf(lossRefused, file, tt.lost, tt.entries), args...)
+			assertContent(t, file, string(content))
+		})
+	}
+
+	for name, link := range alias {
+		t.Run("a loss through "+name+" is refused", func(t *testing.T) {
+			file, content := baselineNamed(t, "baseline.json")
+			other := filepath.Join(filepath.Dir(file), "other.json")
+			require.NoError(t, link(file, other))
+
+			assertCheckError(t, brokenShop, fmt.Sprintf(lossRefused, other, 1, 2),
+				"--baseline", file, "--out", other, "--exclude", "Secret")
+			assertContent(t, file, content)
+		})
+	}
+
+	// A refresh that only adds entries loses nothing.
+	for name, flags := range map[string][]string{
+		"no flags": nil, "--images": images, "--exclude": excluded, "--assume-exists": assumed,
+	} {
+		t.Run("a new finding with "+name+" is added", func(t *testing.T) {
+			file := writeBaseline(t, brokenShop, flags...)
+			args := append([]string{"check", "--baseline", file, "--out", file}, flags...)
+
+			code, _, stderr := run(t, brokenShop+moreBroken, args...)
+
+			require.Equal(t, exitFound, code, stderr)
+			code, _, stderr = run(t, brokenShop+moreBroken, args...)
+			assert.Equal(t, exitOK, code, stderr)
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "more-svc")
+		})
+	}
+
+	t.Run("a baseline refreshed in place goes on suppressing", func(t *testing.T) {
+		file := writeBaseline(t, brokenShop)
+
+		for range 2 {
+			code, _, stderr := run(t, brokenShop, "check", "--baseline", file, "--out", file)
+			require.Equal(t, exitOK, code, stderr)
+		}
+
+		assertCheck(t, brokenShop, wantReport{
+			skipped: []string{optionalFlags, missingCreds + " baselined", missingService + " baselined"},
+			summary: "0 broken references; 3 skipped (1 optional, 2 baselined)",
+		}, "--baseline", file)
+	})
+
+	for name, flags := range map[string][]string{
+		"json":   {"-o", "json"},
+		"text":   {"-o", "text"},
+		"github": {"-o", "github"},
+	} {
+		t.Run("a loss written to another file in "+name, func(t *testing.T) {
+			file, content := baselineNamed(t, "baseline.json")
+			out := filepath.Join(t.TempDir(), "other")
+			writeFile(t, out, "left from an earlier run")
+			args := append([]string{"check", "--baseline", file, "--out", out, "--exclude", "Secret"}, flags...)
+
+			code, _, stderr := run(t, brokenShop, args...)
+
+			require.Equal(t, exitOK, code, stderr)
+			data, err := os.ReadFile(out)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "earlier run")
+			assertContent(t, file, content)
+		})
+	}
+
 	t.Run("a manifest without findings", func(t *testing.T) {
 		input := writeTestInput(t, lonelyYAML)
 
