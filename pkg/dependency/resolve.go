@@ -68,11 +68,17 @@ func (b *builder) resolve(ref reference) Ref {
 	sameGroup := func(r Ref) bool {
 		return r.Group == to.Group || !nearby && oneGroup(r.Group, to.Group)
 	}
-	exact := onePerObject(matching(candidates, func(r Ref) bool { return sameGroup(r) && unwritten(r) }))
-	if len(exact) == 1 {
-		return exact[0]
+	// A reference without a namespace matches every object of its name, so stop at
+	// the second one.
+	exact := func(r Ref) bool { return sameGroup(r) && unwritten(r) }
+	if i := slices.IndexFunc(candidates, exact); i >= 0 {
+		first := candidates[i]
+		if slices.ContainsFunc(candidates[i+1:], func(r Ref) bool { return exact(r) && !sameID(r, first) }) {
+			return to
+		}
+		return first
 	}
-	if len(exact) > 1 || !ref.looseGroup {
+	if !ref.looseGroup {
 		return to
 	}
 
@@ -113,12 +119,6 @@ func oneGroup(a, b string) bool { return a == b || BuiltInGroup(a) && BuiltInGro
 // sameID reports whether a and b, which have one kind and name, have one ID. It
 // compares the fields, so that resolving does not build an ID per candidate.
 func sameID(a, b Ref) bool { return a.Namespace == b.Namespace && oneGroup(a.Group, b.Group) }
-
-// onePerObject leaves one of the Refs that share an ID. It reorders refs.
-func onePerObject(refs []Ref) []Ref {
-	slices.SortFunc(refs, compareRefs)
-	return slices.CompactFunc(refs, func(a, b Ref) bool { return a.ID() == b.ID() })
-}
 
 // matching returns the Refs that fit.
 func matching(refs []Ref, fits func(Ref) bool) []Ref {
