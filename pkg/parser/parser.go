@@ -106,6 +106,10 @@ func appendObject(objs []*unstructured.Unstructured, obj map[string]any, where s
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
 
+	if err := checkStringValues(u); err != nil {
+		return nil, fmt.Errorf("%s: %w", where, err)
+	}
+
 	if isList(u) {
 		return appendListItems(objs, u, where)
 	}
@@ -172,6 +176,25 @@ func checkMetadata(u *unstructured.Unstructured) error {
 	}
 	if strings.HasSuffix(u.GetKind(), listKind) && mayHoldObjects(metadata["items"]) {
 		return outsideItems(u)
+	}
+	return nil
+}
+
+// checkStringValues reports a mapping among the values of a ConfigMap or a
+// Secret, which are all strings, as when the next object is indented below them.
+func checkStringValues(u *unstructured.Unstructured) error {
+	kind := u.GetKind()
+	if u.GetAPIVersion() != "v1" || kind != "ConfigMap" && kind != "Secret" {
+		return nil
+	}
+	for _, field := range []string{"data", "stringData", "binaryData"} {
+		values, _ := u.Object[field].(map[string]any)
+		for _, value := range values {
+			if _, ok := value.(map[string]any); ok {
+				return fmt.Errorf("%s has a mapping under `%s`, where only strings may stand: is an object indented, or a `---` missing?",
+					kind, field)
+			}
+		}
 	}
 	return nil
 }

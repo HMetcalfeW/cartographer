@@ -131,6 +131,11 @@ func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
 			input: "apiVersion: v1\nkind: PodList\nmetadata: {name: all}\nitem:\n- metadata: {name: a}\n",
 			want:  "PodList has no `items`",
 		},
+		{
+			name:  "indented under the data of a ConfigMap",
+			input: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\ndata:\n  apiVersion: v1\n  kind: Secret\n  metadata:\n    name: b\n",
+			want:  "ConfigMap has a mapping under `data`",
+		},
 	}
 
 	for _, tt := range tests {

@@ -538,6 +538,77 @@ func TestParseYAML_NamedListWithoutItems(t *testing.T) {
 	})
 }
 
+// The values of the data of a ConfigMap or Secret are strings, so a mapping
+// there is most likely the next object, indented.
+func TestParseYAML_MappingAmongStrings(t *testing.T) {
+	const (
+		configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"
+		secret    = "apiVersion: v1\nkind: Secret\nmetadata: {name: a}\n"
+		indented  = "  k: v\n  apiVersion: v1\n  kind: Secret\n  metadata:\n    name: b\n"
+	)
+	refusal := func(kind, field string) string {
+		return kind + " has a mapping under `" + field + "`, where only strings may stand"
+	}
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "data of a ConfigMap", input: configMap + "data:\n" + indented, wantErr: refusal("ConfigMap", "data")},
+			{name: "binaryData of a ConfigMap", input: configMap + "binaryData:\n" + indented, wantErr: refusal("ConfigMap", "binaryData")},
+			{name: "data of a Secret", input: secret + "data:\n" + indented, wantErr: refusal("Secret", "data")},
+			{name: "stringData of a Secret", input: secret + "stringData:\n" + indented, wantErr: refusal("Secret", "stringData")},
+			{name: "below a key", input: configMap + "data:\n  k:\n    apiVersion: v1\n    kind: Secret\n", wantErr: refusal("ConfigMap", "data")},
+			{name: "an empty mapping", input: configMap + "data: {k: {}}\n", wantErr: refusal("ConfigMap", "data")},
+			{
+				name:    "JSON",
+				input:   `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"a"},"stringData":{"metadata":{"name":"b"}}}`,
+				wantErr: refusal("Secret", "stringData"),
+			},
+			{
+				name:    "a List item",
+				input:   "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, data: {metadata: {name: b}}}\n",
+				wantErr: "List item 1: " + refusal("ConfigMap", "data"),
+			},
+			{name: "a later document", input: cmB + "---\n" + secret + "data:\n" + indented, wantErr: "document 2: " + refusal("Secret", "data")},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  string
+		}{
+			{
+				name:  "YAML in a block scalar",
+				input: configMap + "data:\n  k: |\n    apiVersion: v1\n    kind: Secret\n    metadata:\n      name: b\n",
+				want:  "ConfigMap/a",
+			},
+			{name: "keys named as those of an object", input: configMap + "data: {apiVersion: v1, kind: Secret, metadata: x}\n", want: "ConfigMap/a"},
+			{name: "values that are no mapping", input: configMap + "data: {a: null, b: 1, c: [x], d: \"{}\"}\n", want: "ConfigMap/a"},
+			{name: "data that is empty", input: secret + "data: {}\nstringData:\n", want: "Secret/a"},
+			{name: "another field", input: configMap + "spec: {data: {k: {}}}\nother: {k: {}}\n", want: "ConfigMap/a"},
+			{name: "another kind", input: "apiVersion: v1\nkind: Pod\nmetadata: {name: a}\ndata: {k: {}}\n", want: "Pod/a"},
+			{name: "a custom resource", input: "apiVersion: example.com/v1\nkind: Secret\nmetadata: {name: a}\ndata: {k: {}}\n", want: "Secret/a"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, tt.want)
+			})
+		}
+	})
+}
+
 func TestParseYAML_UnnamedListWithoutItems(t *testing.T) {
 	const want = "document 1: PodList is missing metadata.name and has no `items`"
 
