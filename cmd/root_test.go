@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,16 +10,19 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -808,6 +812,315 @@ func TestRootCmd_HelpFlagBeforeUnknownName(t *testing.T) {
 			assert.Equal(t, exitError, code)
 			assert.Empty(t, stdout)
 			assert.Equal(t, tt.want, stderr)
+		})
+	}
+}
+
+// runAs is run by a process that was started as path.
+func runAs(t *testing.T, path string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	processArgs := os.Args
+	t.Cleanup(func() { os.Args = processArgs })
+	os.Args = []string{path}
+	return run(t, "", args...)
+}
+
+var (
+	pluginPaths = []string{
+		"kubectl-cartographer",
+		"/home/someone/.krew/bin/kubectl-cartographer",
+		"kubectl-cartographer.exe",
+	}
+	plainPaths = []string{
+		"cartographer",
+		"/usr/local/bin/cartographer",
+		"cartographer.exe",
+		"mykubectl-cartographer",
+		"/opt/kubectl-plugins/cartographer",
+	}
+	// commandHelps are the commands whose help suggests command lines.
+	commandHelps = [][]string{
+		nil, {"analyze"}, {"check"}, {"why"}, {"diff"}, {"version"}, {"help"},
+		{"completion"}, {"completion", "bash"}, {"completion", "zsh"},
+		{"completion", "fish"}, {"completion", "powershell"},
+	}
+	// bareName is the name as a command, not as part of a path or a file name.
+	bareName = regexp.MustCompile(`(?m)(^|[\s("'])cartographer($|[\s"'])`)
+)
+
+func TestRootCmd_PluginNameInHelp(t *testing.T) {
+	for _, path := range pluginPaths {
+		for _, command := range commandHelps {
+			args := append(slices.Clone(command), "--help")
+			t.Run(path+" "+strings.Join(args, " "), func(t *testing.T) {
+				code, stdout, stderr := runAs(t, path, args...)
+
+				assert.Equal(t, exitOK, code)
+				assert.Empty(t, stderr)
+				usage := strings.Join(append([]string{"Usage:\n  kubectl cartographer"}, command...), " ")
+				assert.Contains(t, stdout, usage)
+				assert.NotRegexp(t, bareName, strings.ReplaceAll(stdout, "kubectl cartographer", ""))
+			})
+		}
+	}
+
+	tests := []struct {
+		args []string
+		want []string
+	}{
+		{args: nil, want: []string{
+			"  kubectl cartographer [flags]\n  kubectl cartographer [command]\n",
+			"  kubectl cartographer analyze manifests.yaml\n",
+			"| kubectl cartographer check -\n",
+			"help for kubectl cartographer\n",
+			`Use "kubectl cartographer [command] --help"`,
+		}},
+		{args: []string{"-h", "analyze"}, want: []string{"| kubectl cartographer analyze - -o mermaid\n"}},
+		{args: []string{"why", "--help"}, want: []string{"| kubectl cartographer why Secret/db-creds\n"}},
+		{args: []string{"version", "--help"}, want: []string{"  kubectl cartographer version\n"}},
+		{args: []string{"help", "help"}, want: []string{"Simply type kubectl cartographer help [path to command]"}},
+		{args: []string{"completion", "bash", "--help"}, want: []string{
+			"source <(kubectl cartographer completion bash)\n",
+			"kubectl cartographer completion bash > /etc/bash_completion.d/cartographer\n",
+		}},
+		{args: []string{"completion", "zsh", "--help"}, want: []string{
+			`kubectl cartographer completion zsh > "${fpath[1]}/_cartographer"`,
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run("says "+strings.Join(tt.args, " "), func(t *testing.T) {
+			_, stdout, _ := runAs(t, "kubectl-cartographer", tt.args...)
+
+			for _, want := range tt.want {
+				assert.Contains(t, stdout, want)
+			}
+		})
+	}
+}
+
+func TestRootCmd_PlainNameInHelp(t *testing.T) {
+	for _, command := range commandHelps {
+		args := append(slices.Clone(command), "--help")
+		_, want, _ := runAs(t, "cartographer", args...)
+
+		for _, path := range plainPaths {
+			t.Run(path+" "+strings.Join(args, " "), func(t *testing.T) {
+				code, stdout, stderr := runAs(t, path, args...)
+
+				assert.Equal(t, exitOK, code)
+				assert.Empty(t, stderr)
+				usage := strings.Join(append([]string{"Usage:\n  cartographer"}, command...), " ")
+				assert.Contains(t, stdout, usage)
+				assert.NotContains(t, stdout, "kubectl cartographer")
+				assert.Equal(t, want, stdout)
+			})
+		}
+	}
+}
+
+// The version names the program, not a command line, and completion scripts
+// complete the command cartographer.
+func TestRootCmd_PluginNameLeavesOutput(t *testing.T) {
+	for _, args := range [][]string{{"version"}, {"completion", "bash"}, {"completion", "zsh"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			_, want, _ := runAs(t, "cartographer", args...)
+
+			code, stdout, stderr := runAs(t, "kubectl-cartographer", args...)
+
+			assert.Equal(t, exitOK, code)
+			assert.Empty(t, stderr)
+			assert.Equal(t, want, stdout)
+		})
+	}
+}
+
+func TestRootCmd_NameInErrors(t *testing.T) {
+	chart := writeDir(t, map[string]string{"Chart.yaml": "name: c\n"})
+	unrendered := writeDir(t, map[string]string{"app.yaml": "kind: {{ .Kind }\n"})
+	// What the user wrote is not rewritten.
+	absent := filepath.Join(t.TempDir(), "my cartographer notes.yaml")
+
+	tests := []struct {
+		name string
+		args []string
+		want []string // %[1]s is how the program is run
+	}{
+		{name: "unknown flag", args: []string{"analyze", "--bogus"},
+			want: []string{"Run '%[1]s analyze --help' for usage.\n"}},
+		{name: "unknown command", args: []string{"nosuch"},
+			want: []string{`unknown command "nosuch" for "%[1]s"`, "Run '%[1]s --help' for usage.\n"}},
+		{name: "unknown help topic", args: []string{"help", "nosuch"},
+			want: []string{`unknown command "nosuch" for "%[1]s"`, "Run '%[1]s help --help' for usage.\n"}},
+		{name: "unknown shell", args: []string{"completion", "zhs"},
+			want: []string{`unknown command "zhs" for "%[1]s completion"`, "Run '%[1]s completion --help' for usage.\n"}},
+		{name: "unknown name after -h", args: []string{"-h", "nosuch"},
+			want: []string{`unknown command "nosuch" for "%[1]s"`}},
+		{name: "a Helm chart", args: []string{"analyze", chart},
+			want: []string{"render it first: helm template " + chart + " | %[1]s analyze -\n"}},
+		{name: "a Helm template", args: []string{"check", unrendered},
+			want: []string{"render the chart first: helm template <chart> | %[1]s analyze -\n"}},
+		{name: "a path with the name in it", args: []string{"analyze", absent},
+			want: []string{"my cartographer notes.yaml"}},
+	}
+
+	names := map[string]string{"cartographer": "cartographer", "kubectl-cartographer": "kubectl cartographer"}
+	for path, name := range names {
+		for _, tt := range tests {
+			t.Run(path+"/"+tt.name, func(t *testing.T) {
+				code, stdout, stderr := runAs(t, path, tt.args...)
+
+				assert.Equal(t, exitError, code)
+				assert.Empty(t, stdout)
+				for _, want := range tt.want {
+					assert.Contains(t, stderr, strings.ReplaceAll(want, "%[1]s", name))
+				}
+				if path == "cartographer" {
+					assert.NotContains(t, stderr, "kubectl cartographer")
+				}
+			})
+		}
+	}
+}
+
+type goreleaserConfig struct {
+	Builds []struct {
+		Binary       string
+		Goos, Goarch []string
+	}
+	Archives []struct {
+		Formats         []string
+		FormatOverrides []struct {
+			Goos    string
+			Formats []string
+		} `yaml:"format_overrides"`
+		NameTemplate string `yaml:"name_template"`
+		Files        []string
+	}
+}
+
+type krewPlugin struct {
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string
+	Metadata   struct{ Name string }
+	Spec       struct {
+		Version          string
+		Homepage         string
+		ShortDescription string `yaml:"shortDescription"`
+		Description      string
+		Platforms        []struct {
+			Selector struct {
+				MatchLabels struct{ OS, Arch string } `yaml:"matchLabels"`
+			}
+			URI    string
+			Sha256 string
+			Bin    string
+			Files  []struct{ From, To string }
+		}
+	}
+}
+
+type krewAsset struct{ uri, bin string }
+
+// renderKrew renders .krew.yaml as krew-release-bot does for tag, but hashes
+// nothing.
+func renderKrew(t *testing.T, tag string) krewPlugin {
+	t.Helper()
+	funcs := template.FuncMap{
+		// The bot renders the URL as a template of its own.
+		"addURIAndSha": func(url, tag string) (string, error) {
+			inner, err := template.New("url").Parse(url)
+			if err != nil {
+				return "", err
+			}
+			var uri strings.Builder
+			err = inner.Execute(&uri, struct{ TagName string }{tag})
+			return "uri: " + uri.String() + "\nsha256: " + strings.Repeat("0", 64), err
+		},
+		// The first line is indented by the column of the action.
+		"indent": func(spaces int, s string) string {
+			return strings.ReplaceAll(s, "\n", "\n"+strings.Repeat(" ", spaces))
+		},
+	}
+	source, err := os.ReadFile("../.krew.yaml")
+	require.NoError(t, err)
+	manifest, err := template.New("krew").Funcs(funcs).Parse(string(source))
+	require.NoError(t, err)
+	var rendered bytes.Buffer
+	require.NoError(t, manifest.Execute(&rendered, struct{ TagName string }{tag}))
+
+	var plugin krewPlugin
+	decoder := yaml.NewDecoder(bytes.NewReader(rendered.Bytes()))
+	decoder.KnownFields(true)
+	require.NoError(t, decoder.Decode(&plugin), "%s", rendered.String())
+	return plugin
+}
+
+// releaseAssets returns what .goreleaser.yaml publishes for tag, by os/arch.
+func releaseAssets(t *testing.T, tag string) map[string]krewAsset {
+	t.Helper()
+	source, err := os.ReadFile("../.goreleaser.yaml")
+	require.NoError(t, err)
+	var config goreleaserConfig
+	require.NoError(t, yaml.Unmarshal(source, &config))
+	require.Len(t, config.Builds, 1)
+	require.Len(t, config.Archives, 1)
+	build, archive := config.Builds[0], config.Archives[0]
+	// krew refuses a plugin whose licence it cannot install.
+	require.Subset(t, archive.Files, []string{"LICENSE", "NOTICE"})
+	name, err := template.New("name").Parse(archive.NameTemplate)
+	require.NoError(t, err)
+
+	assets := map[string]krewAsset{}
+	for _, goos := range build.Goos {
+		format, bin := archive.Formats[0], build.Binary
+		for _, override := range archive.FormatOverrides {
+			if override.Goos == goos {
+				format = override.Formats[0]
+			}
+		}
+		if goos == "windows" {
+			bin += ".exe"
+		}
+		for _, arch := range build.Goarch {
+			var file strings.Builder
+			// With no project_name, ProjectName is that of the repository.
+			require.NoError(t, name.Execute(&file, map[string]string{
+				"ProjectName": "cartographer", "Version": strings.TrimPrefix(tag, "v"), "Os": goos, "Arch": arch,
+			}))
+			assets[goos+"/"+arch] = krewAsset{
+				uri: "https://github.com/HMetcalfeW/cartographer/releases/download/" + tag + "/" + file.String() + "." + format,
+				bin: bin,
+			}
+		}
+	}
+	return assets
+}
+
+func TestKrewManifest(t *testing.T) {
+	for _, tag := range []string{"v1.2.3", "v2.0.0-rc.1"} {
+		t.Run(tag, func(t *testing.T) {
+			plugin := renderKrew(t, tag)
+
+			assert.Equal(t, "krew.googlecontainertools.github.com/v1alpha2", plugin.APIVersion)
+			assert.Equal(t, "Plugin", plugin.Kind)
+			assert.Equal(t, "cartographer", plugin.Metadata.Name)
+			assert.Equal(t, tag, plugin.Spec.Version)
+			assert.NotEmpty(t, plugin.Spec.ShortDescription)
+			assert.LessOrEqual(t, len(plugin.Spec.ShortDescription), 50)
+			assert.NotEmpty(t, plugin.Spec.Description)
+			assert.NotContains(t, plugin.Spec.Description, "--")
+
+			got := map[string]krewAsset{}
+			for _, p := range plugin.Spec.Platforms {
+				platform := p.Selector.MatchLabels.OS + "/" + p.Selector.MatchLabels.Arch
+				assert.NotContains(t, got, platform, "listed twice")
+				got[platform] = krewAsset{uri: p.URI, bin: p.Bin}
+				assert.NotEmpty(t, p.Sha256, platform)
+				// Without files, krew installs the whole archive, licence included.
+				assert.Empty(t, p.Files, platform)
+			}
+			assert.Equal(t, releaseAssets(t, tag), got)
 		})
 	}
 }

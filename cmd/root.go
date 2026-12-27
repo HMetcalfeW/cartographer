@@ -8,6 +8,9 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -24,11 +27,20 @@ const (
 	exitError
 )
 
+const (
+	// pluginName is how a binary named as a kubectl plugin is run.
+	pluginName = "kubectl cartographer"
+)
+
 var (
 	// errFound is what a command returns for exitFound. Nothing is printed for it.
 	errFound = errors.New("found")
 	// needValue are the flags, of any command, that may not be given empty.
 	needValue = []string{"out", "config", "context", "namespace"}
+	// bareCommand is cartographer run by name in a help text, and not as part of
+	// a file name or an annotation. It takes in a kubectl before it, which cobra
+	// writes itself where it uses the display name.
+	bareCommand = regexp.MustCompile(`(^|[\s(])(?:kubectl )?cartographer `)
 )
 
 // usageError marks a mistake in the command line that only a command can see.
@@ -68,6 +80,11 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // runTree runs root and turns its result into an exit code.
 func runTree(root *cobra.Command, opts *globalOptions) int {
+	// kubectl runs a plugin from a file that is named after it.
+	plugin := strings.HasPrefix(filepath.Base(os.Args[0]), "kubectl-")
+	if plugin {
+		asPlugin(root)
+	}
 	// cobra looks for the command before it defines --help, and until then
 	// takes the analyze of "-h analyze" for the value of -h.
 	root.InitDefaultHelpFlag()
@@ -84,12 +101,37 @@ func runTree(root *cobra.Command, opts *globalOptions) int {
 	}
 
 	stderr := root.ErrOrStderr()
-	_, _ = fmt.Fprintf(stderr, "Error: %s\n", errorText(err))
+	message := errorText(err)
+	if plugin {
+		// The hints of pkg/parser pipe into cartographer.
+		message = strings.ReplaceAll(message, "| cartographer ", "| "+pluginName+" ")
+	}
+	_, _ = fmt.Fprintf(stderr, "Error: %s\n", message)
 	var usage usageError
 	if !opts.parsed || errors.As(err, &usage) {
 		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", ran.CommandPath())
 	}
 	return exitError
+}
+
+// asPlugin makes the command lines that root suggests those of a kubectl plugin.
+// Completion scripts still complete a command named cartographer. The streams of
+// root must be set.
+func asPlugin(root *cobra.Command) {
+	root.Annotations = map[string]string{cobra.CommandDisplayNameAnnotation: pluginName}
+	// Their texts name the program too.
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+	renameCommandLines(root)
+}
+
+func renameCommandLines(cmd *cobra.Command) {
+	renamed := "${1}" + pluginName + " "
+	cmd.Long = bareCommand.ReplaceAllString(cmd.Long, renamed)
+	cmd.Example = bareCommand.ReplaceAllString(cmd.Example, renamed)
+	for _, sub := range cmd.Commands() {
+		renameCommandLines(sub)
+	}
 }
 
 // rejectUnknownNames makes help and completion fail on a name that is not a

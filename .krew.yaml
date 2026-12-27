@@ -1,0 +1,51 @@
+# The krew-index manifest, as a krew-release-bot template.
+apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: cartographer
+spec:
+  version: {{ .TagName }}
+  homepage: https://github.com/HMetcalfeW/cartographer
+  shortDescription: Map dependencies between resources
+  description: |
+    Reads Kubernetes manifests, or a live cluster, and maps which resources
+    depend on which. It draws the dependency graph, reports references to
+    resources that are missing, shows what uses a resource and compares the
+    dependencies of two sets of manifests.
+  platforms:
+  - selector:
+      matchLabels:
+        os: linux
+        arch: amd64
+    {{addURIAndSha "https://github.com/HMetcalfeW/cartographer/releases/download/{{ .TagName }}/cartographer_{{ slice .TagName 1 }}_linux_amd64.tar.gz" .TagName | indent 4 }}
+    bin: cartographer
+  - selector:
+      matchLabels:
+        os: linux
+        arch: arm64
+    {{addURIAndSha "https://github.com/HMetcalfeW/cartographer/releases/download/{{ .TagName }}/cartographer_{{ slice .TagName 1 }}_linux_arm64.tar.gz" .TagName | indent 4 }}
+    bin: cartographer
+  - selector:
+      matchLabels:
+        os: darwin
+        arch: amd64
+    {{addURIAndSha "https://github.com/HMetcalfeW/cartographer/releases/download/{{ .TagName }}/cartographer_{{ slice .TagName 1 }}_darwin_amd64.tar.gz" .TagName | indent 4 }}
+    bin: cartographer
+  - selector:
+      matchLabels:
+        os: darwin
+        arch: arm64
+    {{addURIAndSha "https://github.com/HMetcalfeW/cartographer/releases/download/{{ .TagName }}/cartographer_{{ slice .TagName 1 }}_darwin_arm64.tar.gz" .TagName | indent 4 }}
+    bin: cartographer
+  - selector:
+      matchLabels:
+        os: windows
+        arch: amd64
+    {{addURIAndSha "https://github.com/HMetcalfeW/cartographer/releases/download/{{ .TagName }}/cartographer_{{ slice .TagName 1 }}_windows_amd64.zip" .TagName | indent 4 }}
+    bin: cartographer.exe
+  - selector:
+      matchLabels:
+        os: windows
+        arch: arm64
+    {{addURIAndSha "https://github.com/HMetcalfeW/cartographer/releases/download/{{ .TagName }}/cartographer_{{ slice .TagName 1 }}_windows_arm64.zip" .TagName | indent 4 }}
+    bin: cartographer.exe
