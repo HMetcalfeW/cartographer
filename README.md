@@ -258,10 +258,13 @@ The `at` line gives the file and line where the first object of the finding star
 - a ServiceMonitor or PodMonitor that names a port nothing it selects has;
 - a route with a `sectionName` that is no listener of its Gateway or ListenerSet, when that object is in the input.
 
-These three checks do not report:
+`check` does not report:
 
-- a probe in a container that no file gives an `image`, as in a patch without its base. If a patch does set an `image`, read it together with its base;
-- a container of a custom kind that declares no ports, because the operator may add them.
+- a probe or lifecycle hook in a container that no file gives an `image`, as in a patch without its base. If a patch does set an `image`, read it together with its base;
+- a probe or lifecycle hook in a container of a custom kind that declares no ports;
+- a named `targetPort` or a PodMonitor port, when one of the selected objects is of a custom kind and declares no ports.
+
+In the last two cases, the operator of the custom kind may add the ports.
 
 **Namespaces.** `check` looks for keys, ports and listeners only in the namespace that the reference writes. If it writes none, `check` uses the namespace of the referring object. If your manifests write the namespace on only some objects, pass it with `-n`.
 
@@ -294,7 +297,7 @@ An image without a tag whose last part has `${`, such as `registry/${IMAGE}`, is
 | `excluded` | the object or the referring object is excluded |
 | `optional` | the reference is optional, or it is the `claimRef` of a PersistentVolume |
 | `placeholder` | the name or the image is filled in later (see Placeholders above). Never with `--cluster` |
-| `unread` | `--cluster` did not read that kind, or it read the kind in only some of its API groups and the reference names no group. For a named `targetPort` or a selector: a kind that has pods could not be listed |
+| `unread` | `--cluster` did not read that kind, or it read the kind in only some of its API groups and the reference names no group. For a ServiceMonitor or PodMonitor: it looks in a namespace that the run did not read. For a named `targetPort`, a selector or a PodMonitor: a kind that has pods could not be listed |
 | `external` | the object is cluster-scoped and the input has no object of that kind, or the input has nothing in the object's namespace. A typo in a namespace is skipped too. Never with `--cluster -A`, which lists each kind that it reads in full |
 | `created` | cert-manager, External Secrets or Sealed Secrets makes the Secret for an object in the input, or a StatefulSet makes the claim (see [Supported kinds](#supported-kinds)). The tree prints `(created)`. The keys of such a Secret are not checked, even when a file declares it too. Never with `--cluster` |
 | `assumed` | `--assume-exists` names the object, or a cluster or Flux normally has it. Examples: the `default` ServiceAccount, the Service `default/kubernetes`, the `cluster-admin` ClusterRole, the ServiceAccount `kube-system/horizontal-pod-autoscaler` and the GitRepository `flux-system/flux-system` |
@@ -315,8 +318,8 @@ metadata:
 ```
 
 - Each entry is `PATTERN: reason`. The reason is required.
-- The pattern names the object after `->`, or for a probe the object itself.
-- Separate entries with `;`.
+- The pattern names the object after `->`, or for a probe or lifecycle hook the object itself.
+- Separate entries with `;` or a new line.
 - The annotation does not cover what `--images` or `--selectors` report.
 
 **Objects made by something else.** An operator or a script may create an object that no manifest declares. Name it with `--assume-exists` and a pattern. This does not cover keys, ports or listeners.
