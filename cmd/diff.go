@@ -32,6 +32,7 @@ type diffOptions struct {
 func newDiffCmd(global *globalOptions) *cobra.Command {
 	opts := &diffOptions{output: outputOptions{
 		formats: diffFormats, extensions: diffExtensions,
+		reportKeys: []string{"schemaVersion", "resources", "links", "broken", "fixed"},
 	}}
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",

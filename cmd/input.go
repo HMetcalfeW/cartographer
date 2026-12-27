@@ -114,7 +114,11 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	if err != nil {
 		return nil, err
 	}
-	in := &input{defaultNamespace: cmp.Or(o.namespace, defaultNamespace), exclude: exclude}
+	in := &input{
+		defaultNamespace: cmp.Or(o.namespace, defaultNamespace),
+		exclude:          exclude,
+		files:            slices.Concat(cfg.files, o.refs),
+	}
 
 	switch {
 	case o.cluster:
@@ -122,8 +126,10 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	case path == "" && isTerminal(stdin):
 		err = usagef(noInput)
 	case path == "" || path == stdinPath:
+		in.files = append(in.files, "")
 		err = in.readStdin(stdin)
 	default:
+		in.files = append(in.files, path)
 		err = in.readPath(path, o.asFound)
 	}
 	return in, err
@@ -180,6 +186,7 @@ func merge(inputs []*input) (*input, error) {
 	for _, next := range inputs[1:] {
 		in.objs = append(in.objs, next.objs...)
 		maps.Copy(in.sources, next.sources)
+		in.files = append(in.files, next.files...)
 		in.notices = append(in.notices, next.notices...)
 	}
 	if len(in.objs) == 0 {
@@ -252,6 +259,8 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 	if err != nil {
 		return fmt.Errorf("failed to create cluster client: %w", err)
 	}
+	// Not by loading the kubeconfig again: a pipe gives its content once.
+	in.files = append(in.files, conn.Files...)
 
 	opts := cluster.Options{AllNamespaces: o.allNamespaces, Kinds: o.kinds}
 	source := "the cluster"
@@ -314,6 +323,10 @@ type input struct {
 	objs []*unstructured.Unstructured // not filtered
 	// sources says where each of objs is declared. A cluster read has none.
 	sources parser.Sources
+	// files are what the run read for this input besides the files of sources:
+	// the config, the --refs files and the PATH, "" for stdin, or the kubeconfig
+	// files and those that they name. Some of them may have held no object.
+	files []string
 	// title is the file or directory base name, "stdin", or the context name,
 	// and counts the other paths when there are several.
 	title   string
@@ -483,10 +496,40 @@ func (in *input) parse(data []byte, source string) error {
 
 // baseName is the last element of path, also when that is written "." or "..".
 func baseName(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	name := filepath.Base(path)
+	if name != "." && name != ".." {
+		return name
 	}
-	return filepath.Base(path)
+	if dir, err := absolute(path); err == nil {
+		return filepath.Base(dir)
+	}
+	return name
+}
+
+// absolute is filepath.Abs, except where that would name another directory than
+// the system reads: it drops "link/.." as text.
+func absolute(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	given, givenErr := os.Stat(path)
+	cleaned, cleanedErr := os.Stat(abs)
+	if givenErr == nil && cleanedErr == nil && os.SameFile(given, cleaned) {
+		return abs, nil
+	}
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err == nil {
+			wd, err = filepath.EvalSymlinks(wd)
+		}
+		if err != nil {
+			return "", err
+		}
+		// Not Join, which cleans.
+		path = wd + string(filepath.Separator) + path
+	}
+	return filepath.EvalSymlinks(path)
 }
 
 // isTerminal reports whether r is a terminal. The null device is a character

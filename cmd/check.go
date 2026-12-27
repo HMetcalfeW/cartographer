@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -38,6 +39,7 @@ type checkOptions struct {
 func newCheckCmd(global *globalOptions) *cobra.Command {
 	opts := &checkOptions{output: outputOptions{
 		formats: reportFormats, extensions: reportExtensions,
+		reportKeys: []string{"schemaVersion", "findings", "skipped"},
 	}}
 	cmd := &cobra.Command{
 		Use:   "check [PATH... | -]",
@@ -133,10 +135,22 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 	}
 	// Before the input, so that a bad file does not wait for a cluster. An empty
 	// name, as from an unset variable, is an error rather than no baseline.
-	var baseline []check.Finding
+	var (
+		baseline     []check.Finding
+		overBaseline bool
+	)
 	if cmd.Flags().Changed("baseline") {
 		if baseline, err = readBaseline(opts.baseline); err != nil {
 			return err
+		}
+		overBaseline = opts.output.writes(opts.baseline)
+		// Before the input, whose warnings could go into the baseline.
+		if overBaseline && writesThrough(opts.output.out) {
+			return opts.refuseAppend(cmd)
+		}
+		// Any other format leaves a file that no later run can read.
+		if overBaseline && opts.output.format != formatJSON {
+			return usagef("--out %q is the baseline, which only a JSON report may replace: use -o json", opts.output.out)
 		}
 	}
 	in, err := opts.input.readAll(cmd, global, paths)
@@ -159,6 +173,13 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 		Sources:      in.sources,
 	})
 	printNotices(cmd, global, report.Warnings)
+	if overBaseline {
+		if lost := report.Lost(baseline); lost > 0 {
+			return usagef("--out %q is the baseline, and this run would drop %d of its %d entries: "+
+				"it did not find them or did not check them. To drop them, run again without --baseline. "+
+				"To keep them, write to another file", opts.output.out, lost, len(baseline))
+		}
+	}
 
 	var data string
 	switch opts.output.format {
@@ -176,6 +197,21 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 		return errFound
 	}
 	return nil
+}
+
+// refuseAppend rejects an --out that is the baseline and is written through an
+// open descriptor, which would leave two reports in one file.
+func (o *checkOptions) refuseAppend(cmd *cobra.Command) error {
+	// The message must not go into the baseline either.
+	if isFileOf(os.Stderr, o.baseline) {
+		other := io.Discard
+		if !isFileOf(os.Stdout, o.baseline) {
+			other = cmd.OutOrStdout()
+		}
+		cmd.Root().SetErr(other)
+	}
+	return usagef("--out %q is the baseline, and writing to it through an open descriptor, such as stdout "+
+		"or stderr, would not replace it: give the file's own name and redirect no output to it", o.output.out)
 }
 
 // validate rejects wrong flags and returns the patterns of --assume-exists.

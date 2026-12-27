@@ -34,6 +34,8 @@ type dirParser struct {
 	objs    []*unstructured.Unstructured
 	sources Sources
 	skipped []Skipped
+	// read takes each manifest that walk finds.
+	read func(path, name string) error
 }
 
 // ParseDir parses every .yaml, .yml and .json file under dir, in lexical order,
@@ -41,17 +43,46 @@ type dirParser struct {
 // returned as Skipped instead of failing. Entries whose names start with a dot
 // are not read, kustomization files are Skipped, and symlinked directories are
 // not entered. A manifest name that is not a regular file, after a symlink, is
-// Skipped too. The Sources name each file as dir joined with its path below dir.
+// Skipped too. The Sources name each file as dir joined with its path below dir,
+// cleaned as filepath.Join does unless that would name another directory.
 // A Helm chart and a directory without any object are errors. The latter is
 // returned with the Skipped entries, so that the caller can say why; with any
 // other error they are nil.
 func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, error) {
-	root, err := dirRoot(dir)
-	if err != nil {
+	p := dirParser{sources: Sources{}}
+	p.read = p.readManifest
+	if err := p.walk(dir); err != nil {
 		return nil, nil, nil, err
 	}
+	if len(p.objs) == 0 {
+		return nil, p.skipped, nil, fmt.Errorf("no Kubernetes objects found under %s", printable.Text(dir))
+	}
+	return p.objs, p.skipped, p.sources, nil
+}
 
-	p := dirParser{sources: Sources{}}
+// ManifestFiles returns the files under dir that ParseDir reads, whether or not
+// they hold an object, and the kustomization files that it skips. It names them
+// as ParseDir does.
+func ManifestFiles(dir string) ([]string, error) {
+	var files []string
+	p := dirParser{read: func(_, name string) error {
+		files = append(files, name)
+		return nil
+	}}
+	if err := p.walk(dir); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// walk gives p.read each manifest under dir, in lexical order.
+func (p *dirParser) walk(dir string) error {
+	root, err := dirRoot(dir)
+	if err != nil {
+		return err
+	}
+
+	named := namerBelow(dir)
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -73,15 +104,12 @@ func ParseDir(dir string) ([]*unstructured.Unstructured, []Skipped, Sources, err
 		if err != nil {
 			return err
 		}
-		return p.visit(path, filepath.Join(dir, rel), d)
+		return p.visit(path, named(rel), d)
 	})
 	if err != nil {
-		return nil, nil, nil, printable.PathError(err)
+		return printable.PathError(err)
 	}
-	if len(p.objs) == 0 {
-		return nil, p.skipped, nil, fmt.Errorf("no Kubernetes objects found under %s", printable.Text(dir))
-	}
-	return p.objs, p.skipped, p.sources, nil
+	return nil
 }
 
 // ParseFile reads one file as ParseDir reads a manifest that it finds, whatever
@@ -106,6 +134,31 @@ func dirRoot(dir string) (string, error) {
 		return "", fmt.Errorf("%s is a Helm chart; render it first: "+helmRender, printable.Text(dir), printable.Text(dir))
 	}
 	return filepath.EvalSymlinks(dir)
+}
+
+// CleanPath is filepath.Clean of path, unless that would name another file than
+// the system reads: it drops "link/.." as text. Such a path stays as written.
+func CleanPath(path string) string {
+	clean := filepath.Clean(path)
+	given, err := os.Stat(path)
+	if err != nil {
+		return clean
+	}
+	if cleaned, err := os.Stat(clean); err != nil || !os.SameFile(given, cleaned) {
+		return path
+	}
+	return clean
+}
+
+// namerBelow returns how the file at rel below dir is named: cleaned as
+// CleanPath cleans dir.
+func namerBelow(dir string) func(rel string) string {
+	if clean := CleanPath(dir); clean == filepath.Clean(dir) {
+		return func(rel string) string { return filepath.Join(clean, rel) }
+	}
+	separator := string(filepath.Separator)
+	prefix := strings.TrimRight(dir, separator) + separator
+	return func(rel string) string { return prefix + rel }
 }
 
 // visit handles one entry that is not a directory. path is what to read and name
@@ -134,7 +187,7 @@ func (p *dirParser) visit(path, name string, d fs.DirEntry) error {
 		p.skip(name, irregularReason)
 		return nil
 	}
-	return p.readManifest(path, name)
+	return p.read(path, name)
 }
 
 // readManifest reads path and reports it as name, as visit does.

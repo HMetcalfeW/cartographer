@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -332,6 +334,65 @@ func TestPaths_Title(t *testing.T) {
 			if len(tt.args) == 1 {
 				assert.NotContains(t, stdout, " more")
 			}
+		})
+	}
+}
+
+// "link/.." is the parent of what link points at, which dropping the two as
+// text would not name.
+func TestPaths_NamesAfterALink(t *testing.T) {
+	// setup makes "link" lead to real/sub, beside real/manifests, with a
+	// manifests folder of another content next to it.
+	setup := func(t *testing.T) string {
+		t.Helper()
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows drops \"link/..\" itself")
+		}
+		root := t.TempDir()
+		for _, dir := range []string{"real/sub", "real/manifests", "manifests"} {
+			require.NoError(t, os.MkdirAll(filepath.Join(root, dir), 0o700))
+		}
+		writeFile(t, filepath.Join(root, "real/manifests/app.yaml"), brokenShop)
+		writeFile(t, filepath.Join(root, "manifests/app.yaml"), lonelyYAML)
+		require.NoError(t, os.Symlink("real/sub", filepath.Join(root, "link")))
+		require.NoError(t, os.Symlink("real", filepath.Join(root, "alias")))
+		t.Chdir(root)
+		return root
+	}
+
+	marks := []struct{ name, path, mark string }{
+		{name: "a folder", path: "link/../manifests", mark: "link/../manifests/app.yaml"},
+		{name: "a file", path: "link/../manifests/app.yaml", mark: "link/../manifests/app.yaml"},
+		{name: "a file without a link", path: "./real//sub/../manifests/app.yaml", mark: "real/manifests/app.yaml"},
+	}
+	for _, tt := range marks {
+		t.Run("the annotation of "+tt.name, func(t *testing.T) {
+			setup(t)
+
+			code, stdout, stderr := run(t, "", "check", tt.path, "-o", "github")
+
+			require.Equal(t, exitFound, code, stderr)
+			assert.Contains(t, stdout, "::error file="+tt.mark+",line=")
+		})
+	}
+
+	titles := []struct{ name, cwd, path, title string }{
+		{name: "the parent of a link", path: "link/..", title: "real"},
+		{name: "a folder below it", path: "link/../manifests/.", title: "manifests"},
+		{name: "the parent of a folder", path: "real/sub/..", title: "real"},
+		{name: "the parent from a linked folder", cwd: "link", path: "..", title: "real"},
+		{name: "a linked folder itself", cwd: "alias", path: ".", title: "alias"},
+		{name: "a linked folder by name", path: "alias", title: "alias"},
+	}
+	for _, tt := range titles {
+		t.Run("the title of "+tt.name, func(t *testing.T) {
+			root := setup(t)
+			t.Chdir(filepath.Join(root, tt.cwd))
+
+			code, stdout, stderr := run(t, "", "analyze", tt.path)
+
+			require.Equal(t, exitOK, code, stderr)
+			assert.True(t, strings.HasPrefix(stdout, tt.title+" "), stdout)
 		})
 	}
 }

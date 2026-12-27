@@ -22,6 +22,8 @@ const (
 type config struct {
 	Cluster clusterConfig `json:"cluster"`
 	Exclude excludeConfig `json:"exclude"`
+	// files are those that the settings were read from.
+	files []string
 }
 
 type clusterConfig struct {
@@ -62,6 +64,7 @@ func loadConfig(explicit string) (config, error) {
 		if cfg, err = read(file); err != nil {
 			return config{}, err
 		}
+		cfg.files = []string{file}
 		slog.Debug("Using config file", "path", file)
 	}
 
@@ -158,6 +161,7 @@ func restrictClusterConfig(cfg *config, file string) error {
 	}
 	ignored := cfg.Cluster != clusterConfig{}
 	cfg.Cluster = home.Cluster
+	cfg.files = append(cfg.files, home.files...)
 	if ignored {
 		slog.Warn(fmt.Sprintf(
 			"Ignoring cluster settings in %q: cluster.kubeconfig and cluster.context are read only from "+
@@ -181,7 +185,9 @@ func homeConfig() (config, error) {
 	if !exists(file) {
 		return config{}, nil
 	}
-	return readImplicitConfig(file)
+	cfg, err := readImplicitConfig(file)
+	cfg.files = []string{file}
+	return cfg, err
 }
 
 // inHomeDir reports whether file sits directly in the home directory. A symlinked

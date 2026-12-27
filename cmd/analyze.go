@@ -100,6 +100,7 @@ func newAnalyzeCmd(global *globalOptions) *cobra.Command {
 	opts := &inputOptions{}
 	draw := &drawOptions{output: outputOptions{
 		formats: graphFormats, extensions: extensionFormats,
+		reportKeys: []string{"schemaVersion", "nodes", "edges"},
 	}}
 	cmd := &cobra.Command{
 		Use:   "analyze [PATH... | -]",
