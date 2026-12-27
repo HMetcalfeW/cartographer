@@ -185,6 +185,10 @@ func openedInfo(path string) (fs.FileInfo, error) {
 	}
 	file, err := os.Open(path)
 	if err != nil {
+		// It may be writable only, and opening it so leaves its content alone.
+		file, err = os.OpenFile(path, os.O_WRONLY, 0)
+	}
+	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()

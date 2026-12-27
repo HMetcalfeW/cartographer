@@ -249,6 +249,53 @@ func openFile(t *testing.T, path string) *os.File {
 	return file
 }
 
+// A file on stdin that can no longer be opened for reading is still read, so it
+// must not be written over.
+func TestMain_OutIsAWriteOnlyFileOnStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no write-only files")
+	}
+	skipAsRoot(t)
+	good := writeTestInput(t, lonelyYAML)
+	// writeOnly returns a file that is open for reading, and lets nobody open it
+	// for reading again.
+	writeOnly := func(t *testing.T, path string) *os.File {
+		t.Helper()
+		file := openFile(t, path)
+		require.NoError(t, os.Chmod(path, 0o200))
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		return file
+	}
+
+	for _, args := range [][]string{{"analyze", "-", "-o", "tree"}, {"check", "-"}, {"diff", "-", good}} {
+		t.Run(args[0], func(t *testing.T) {
+			victim := writeTestInput(t, multiResourceYAML)
+
+			code, stdout, stderr := runWith(t, writeOnly(t, victim), append(slices.Clone(args), "--out", victim)...)
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, refusedOut(victim))
+			require.NoError(t, os.Chmod(victim, 0o600))
+			assertContent(t, victim, multiResourceYAML)
+		})
+	}
+
+	t.Run("a write-only file that is not read", func(t *testing.T) {
+		out := writeTestInput(t, "left from an earlier run")
+		require.NoError(t, os.Chmod(out, 0o200))
+		t.Cleanup(func() { _ = os.Chmod(out, 0o600) })
+
+		code, _, stderr := run(t, "", "check", good, "--out", out)
+
+		require.Equal(t, exitOK, code, stderr)
+		require.NoError(t, os.Chmod(out, 0o600))
+		data, err := os.ReadFile(out)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "earlier run")
+	})
+}
+
 // refusedOut is the message for an --out that would replace what the run reads.
 func refusedOut(path string) string {
 	return fmt.Sprintf("Error: --out %q is a file that this run reads\n", path)
@@ -541,6 +588,62 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 
 	// /dev/stdin is the stdin of the process, so only a child can be given one.
 	good := writeTestInput(t, lonelyYAML)
+	// A stream that can only be written to still leads to a file.
+	for _, stream := range []string{"/dev/stdin", "/dev/stdout"} {
+		writeOnly := func(t *testing.T, victim string) (*exec.Cmd, *bytes.Buffer) {
+			t.Helper()
+			file, err := os.OpenFile(victim, os.O_WRONLY|os.O_APPEND, 0)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = file.Close() })
+			cmd := exec.Command(binary, "check", writeTestInput(t, brokenShop), "--out", stream)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			if stream == "/dev/stdin" {
+				cmd.Stdin = file
+			} else {
+				cmd.Stdout = file
+			}
+			return cmd, &stderr
+		}
+
+		t.Run("write-only "+stream+" that is not read", func(t *testing.T) {
+			other := writeTestInput(t, "kept\n")
+			cmd, stderr := writeOnly(t, other)
+
+			err := cmd.Run()
+
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, stderr.String())
+			assert.Equal(t, exitFound, exit.ExitCode(), stderr.String())
+			data, err := os.ReadFile(other)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "broken reference")
+		})
+	}
+	for _, stream := range []string{"/dev/stdin", "/dev/stdout"} {
+		t.Run("write-only "+stream+" that is the PATH", func(t *testing.T) {
+			victim := writeTestInput(t, brokenShop)
+			file, err := os.OpenFile(victim, os.O_WRONLY|os.O_APPEND, 0)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = file.Close() })
+			cmd := exec.Command(binary, "check", victim, "--out", stream)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			if stream == "/dev/stdin" {
+				cmd.Stdin = file
+			} else {
+				cmd.Stdout = file
+			}
+
+			err = cmd.Run()
+
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, stderr.String())
+			assert.Equal(t, exitError, exit.ExitCode())
+			assert.Contains(t, stderr.String(), refusedOut(stream))
+			assertContent(t, victim, brokenShop)
+		})
+	}
 	for _, args := range [][]string{
 		{"analyze", "/dev/stdin", "-o", "tree"},
 		{"check", "/dev/stdin"},
