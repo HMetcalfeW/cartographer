@@ -174,6 +174,110 @@ func TestDiffCommand_PortProtocolStillBroken(t *testing.T) {
 	})
 }
 
+// bothProtocols asks for the port name dns under TCP and under UDP. containers
+// are those of the pods that the Service selects.
+func bothProtocols(containers string) string {
+	return `
+apiVersion: v1
+kind: Service
+metadata: {name: dns, namespace: shop}
+spec:
+  selector: {app: dns}
+  ports:
+    - {name: tcp, port: 53, targetPort: dns}
+    - {name: udp, port: 53, protocol: UDP, targetPort: dns}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dns, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: dns}}
+    spec:
+      containers:
+        - name: dns
+          ports: [` + containers + `]
+`
+}
+
+// A port that was broken under one protocol only does not hide that it now is
+// under the other.
+func TestDiffCommand_PortProtocolsOfOneName(t *testing.T) {
+	const (
+		reference = "shop/Service/dns -> shop/Deployment/dns (selector)"
+		whole     = "port dns not in input"
+		tcp       = "TCP port dns not in input"
+		udp       = "UDP port dns not in input"
+	)
+	var (
+		tcpOnly = writeTestInput(t, bothProtocols("{name: dns, containerPort: 53}"))
+		udpOnly = writeTestInput(t, bothProtocols("{name: dns, containerPort: 53, protocol: UDP}"))
+		neither = writeTestInput(t, bothProtocols("{name: dns, containerPort: 53, protocol: SCTP}"))
+		renamed = writeTestInput(t, bothProtocols("{name: other, containerPort: 53}"))
+	)
+
+	tests := []struct {
+		name, before, after string
+		broken, fixed       []string
+	}{
+		{"UDP broken, then the name goes", tcpOnly, renamed, []string{whole}, nil},
+		{"the name comes back for TCP", renamed, tcpOnly, nil, []string{whole}},
+		{"TCP broken, then the name goes", udpOnly, renamed, []string{whole}, nil},
+		{"the name comes back for UDP", renamed, udpOnly, nil, []string{whole}},
+		{"TCP to UDP", tcpOnly, udpOnly, []string{tcp}, []string{udp}},
+		{"UDP to TCP", udpOnly, tcpOnly, []string{udp}, []string{tcp}},
+		{"both broken, then the name goes", neither, renamed, nil, nil},
+		{"the name comes back for neither", renamed, neither, nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Run("text", func(t *testing.T) {
+				out := assertDiff(t, exitFound, "", tt.before, tt.after)
+
+				assert.Equal(t, len(tt.broken), strings.Count(out, "! broken reference "))
+				assert.Equal(t, len(tt.fixed), strings.Count(out, "* fixed reference "))
+				for _, problem := range tt.broken {
+					assert.Contains(t, out, "! broken reference "+reference+": "+problem+"\n")
+				}
+				for _, problem := range tt.fixed {
+					assert.Contains(t, out, "* fixed reference "+reference+": "+problem+"\n")
+				}
+			})
+
+			t.Run("json", func(t *testing.T) {
+				var doc struct {
+					Broken, Fixed []struct{ Port, Protocol string }
+				}
+				decode(t, assertDiff(t, exitFound, "", tt.before, tt.after, "-o", "json"), &doc)
+				problems := func(entries []struct{ Port, Protocol string }) []string {
+					var out []string
+					for _, e := range entries {
+						out = append(out, strings.TrimPrefix(e.Protocol+" port "+e.Port+" not in input", " "))
+					}
+					return out
+				}
+
+				assert.Equal(t, tt.broken, problems(doc.Broken))
+				assert.Equal(t, tt.fixed, problems(doc.Fixed))
+			})
+
+			t.Run("markdown", func(t *testing.T) {
+				out := assertDiff(t, exitFound, "", tt.before, tt.after, "-o", "markdown")
+
+				assert.Equal(t, len(tt.broken), strings.Count(out, "| `"+reference+"` |"))
+				for _, problem := range tt.broken {
+					assert.Contains(t, out, "| `"+reference+"` | `"+problem+"` |\n")
+				}
+				if len(tt.fixed) == 0 {
+					assert.NotContains(t, out, "Fixes ")
+					return
+				}
+				assert.Contains(t, out, "Fixes 1 broken reference\n")
+			})
+		})
+	}
+}
+
 // A ListenerSet has listeners of its own, and the help says so.
 func TestCheckCommand_SectionNameHelp(t *testing.T) {
 	code, stdout, stderr := run(t, "", "check", "--help")

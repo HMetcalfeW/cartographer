@@ -123,7 +123,13 @@ type Report struct {
 	// Sources says, by ID, where objects are first declared. The outputs give a
 	// finding and a skip the location of its From.
 	Sources map[string]parser.Source
+	// asked holds the protocols that each Service asks for a targetPort name
+	// under, which Changes needs for a finding that names none.
+	asked map[targetPortName][]string
 }
+
+// targetPortName is a targetPort name of the Service with an ID.
+type targetPortName struct{ service, name string }
 
 // Options adjusts Run.
 type Options struct {
@@ -187,6 +193,8 @@ type checker struct {
 	clusterKinds map[schema.GroupKind]bool
 	ignores      map[dependency.Ref][]dependency.Pattern
 	baseline     map[Finding]bool
+	// asked becomes Report.asked.
+	asked map[targetPortName][]string
 	// made holds the objects that something in the input makes, declared or not.
 	made map[dependency.Ref]bool
 	// The links of the graph, as the rules about parts of objects look them up:
@@ -200,7 +208,7 @@ type checker struct {
 func Run(g *dependency.Graph, opts Options) Report {
 	c := newChecker(g, opts)
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
-		Sources: sourcesByID(g, opts.Sources)}
+		Sources: sourcesByID(g, opts.Sources), asked: c.asked}
 
 	matched := make(map[Finding]bool)
 	for _, x := range c.candidates(g) {
@@ -283,6 +291,7 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 		clusterKinds: make(map[schema.GroupKind]bool),
 		ignores:      make(map[dependency.Ref][]dependency.Pattern),
 		baseline:     make(map[Finding]bool, len(opts.Baseline)),
+		asked:        make(map[targetPortName][]string),
 		made:         make(map[dependency.Ref]bool),
 		targets:      make(map[targetLink][]dependency.Ref),
 		selected:     make(map[dependency.Ref][]dependency.Ref),

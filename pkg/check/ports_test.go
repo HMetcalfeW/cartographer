@@ -955,6 +955,7 @@ func TestRun_TargetPortsOfAPatchedObject(t *testing.T) {
 	const (
 		asked  = "{port: 53, targetPort: dns}"
 		asUDP  = "{port: 53, protocol: UDP, targetPort: dns}"
+		asTCP  = "{port: 53, protocol: TCP, targetPort: dns}"
 		onUDP  = "{containerPort: 53, name: dns, protocol: UDP}"
 		onTCP  = "{containerPort: 53, name: dns}"
 		ported = ", ports: [" + onTCP + "]"
@@ -984,6 +985,11 @@ func TestRun_TargetPortsOfAPatchedObject(t *testing.T) {
 			[]string{service(asked), service("{port: 54, protocol: UDP}"), container("c", onUDP)}, lacking("TCP")},
 		{"a patch that writes TCP",
 			[]string{service(asked), service("{port: 53, protocol: TCP}"), container("c", onUDP)}, lacking("TCP")},
+		// Kustomize merges Service ports by port and protocol, so both stay.
+		{"a patch of another protocol keeps the TCP port of the base",
+			[]string{service(asTCP), service(asUDP), container("c", onUDP)}, lacking("TCP")},
+		{"a patch of another protocol asks for its own too",
+			[]string{service(asTCP), service(asUDP), container("c", onTCP)}, lacking("UDP")},
 		{"a container patch that names the port",
 			[]string{service(asUDP), container("c", "{containerPort: 53, protocol: UDP}"), container("c", onTCP)}, nil},
 		{"a container patch that writes only the protocol",

@@ -62,8 +62,9 @@ type namedLink struct {
 // told. A targetPort that is a name finds a container port by both.
 type protocolPort struct{ name, protocol string }
 
-// entryKey is what Kubernetes merges the declarations of a port by: one of a
-// Service by its number, and one of a container by the name of that too.
+// entryKey is what tells which declarations are of one port: for a Service its
+// number, and for a container port the name of the container too. It has no
+// protocol, so that one left out can be told from those written elsewhere.
 type entryKey struct{ container, number string }
 
 // writtenProtocols holds, by merge key, the declarations of an object that write
@@ -345,7 +346,10 @@ func (w writtenProtocols) note(key entryKey, declaration int, p map[string]any) 
 
 // of is protocolOf for a port of one of the declarations. A patch leaves out
 // what it does not change, so a protocol that is not written cannot be told when
-// another declaration writes one other than TCP for the same port.
+// another declaration writes one other than TCP for the same port. One that is
+// written stands: TCP in one declaration and UDP in another keep both ports, as
+// Kustomize merges those of a Service by port and protocol. kubectl's strategic
+// merge goes by the port alone and would keep one.
 func (w writtenProtocols) of(key entryKey, declaration int, p map[string]any) string {
 	unwritten := p["protocol"] == nil || p["protocol"] == ""
 	if unwritten && slices.ContainsFunc(w[key], func(i int) bool { return i != declaration }) {
@@ -378,6 +382,8 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 			continue
 		}
 		for _, want := range s.targets {
+			key := targetPortName{service: n.ID(), name: want.name}
+			c.asked[key] = append(c.asked[key], want.protocol)
 			lacks := func(p podPorts) bool { return !p.serves(want) }
 			// When a pod has the name, only the protocol can be what is missing.
 			protocol := ""
