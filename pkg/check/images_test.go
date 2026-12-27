@@ -510,12 +510,48 @@ func TestRun_ImagesOfOwners(t *testing.T) {
 		assertFindings(t, check.Run(build(t, rollout, made), images), unpinnedImage("shop/Pod/made", "app"))
 	})
 
-	t.Run("a baseline entry for a copy is out of date", func(t *testing.T) {
-		report := check.Run(build(t, cronJob, job), check.Options{Images: true, Baseline: []check.Finding{fromJob}})
+	t.Run("a copy that the baseline lists stays baselined", func(t *testing.T) {
+		known := []check.Finding{fromJob}
+
+		report := check.Run(build(t, cronJob, job), check.Options{Images: true, Baseline: known})
+
+		assertFindings(t, report, fromCronJob)
+		assertSkips(t, report, check.Skip{Finding: fromJob, Why: "baselined"})
+		assert.Zero(t, report.Stale)
+		assert.Zero(t, report.Lost(known))
+	})
+
+	t.Run("a baseline entry for an image that a copy lacks is out of date", func(t *testing.T) {
+		known := []check.Finding{unpinnedImage("shop/Job/backup-1", "gone")}
+
+		report := check.Run(build(t, cronJob, job), check.Options{Images: true, Baseline: known})
 
 		assertFindings(t, report, fromCronJob)
 		assertSkips(t, report)
 		assert.Equal(t, 1, report.Stale)
+		assert.Equal(t, 1, report.Lost(known))
+	})
+
+	t.Run("an excluded copy that the baseline lists is skipped as excluded", func(t *testing.T) {
+		report := check.Run(build(t, cronJob, job), check.Options{
+			Images: true, Baseline: []check.Finding{fromJob}, Excluded: only("shop/Job/backup-1")})
+
+		assertFindings(t, report, fromCronJob)
+		assertSkips(t, report, check.Skip{Finding: fromJob, Why: "excluded"})
+		assert.Zero(t, report.Stale)
+	})
+
+	t.Run("a baseline written without the controller is kept when it is back", func(t *testing.T) {
+		g := build(t, cronJob, job)
+		without := check.Run(g, check.Options{Images: true, Excluded: only("shop/CronJob/backup")})
+		known, err := check.ReadBaseline(strings.NewReader(without.JSON()))
+		require.NoError(t, err)
+
+		report := check.Run(g, check.Options{Images: true, Baseline: known})
+
+		assertFindings(t, report, fromCronJob)
+		assertSkips(t, report, check.Skip{Finding: fromJob, Why: "baselined"})
+		assert.Zero(t, report.Lost(known))
 	})
 
 	t.Run("an owner that is not in the input", func(t *testing.T) {
