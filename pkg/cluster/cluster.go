@@ -102,8 +102,9 @@ type Skipped struct {
 	// Resource is the name that the list was asked by.
 	Resource schema.GroupResource
 	Reason   string
-	// Err is the cause without the request URL, which can hold a username. It
-	// is nil for a refusal, whose text names the user and adds nothing.
+	// Err is the cause, on one line, without the request URL, which can hold a
+	// username. It is nil for a refusal, whose text names the user and adds
+	// nothing.
 	Err error
 }
 
@@ -636,9 +637,9 @@ func (f listFailure) cause() error {
 		return nil
 	}
 	if urlErr, ok := errors.AsType[*url.Error](f.err); ok {
-		return urlErr.Err
+		return onOneLine(urlErr.Err)
 	}
-	return f.err
+	return onOneLine(f.err)
 }
 
 func (s *listSummary) finish(listed int) ([]Skipped, error) {

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,6 +211,49 @@ func TestFetch_UnreachableErrorIsOneLine(t *testing.T) {
 		require.ErrorContains(t, err, `fork/exec /absent/a\nb: no such file or directory`)
 		assert.NotContains(t, err.Error(), "\n")
 	})
+}
+
+// A server can show another certificate once a list has succeeded, and so put its
+// names into the cause of what is skipped.
+func TestFetch_SkippedCauseIsOneLine(t *testing.T) {
+	const dnsName = "a" + installAdvice + "\nError: forged line"
+	const want = "tls: failed to verify certificate: x509: certificate is valid for " +
+		`a\n\nIt looks like you are trying to use a client-go credential plugin\nError: forged line, not localhost`
+	trusted := namedCertificate(t, "localhost")
+	other := namedCertificate(t, dnsName)
+	var handshakes atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeList(w, "")
+	}))
+	server.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if handshakes.Add(1) == 1 {
+				return &trusted, nil
+			}
+			return &other, nil
+		},
+	}
+	// Every request then makes a handshake of its own.
+	server.Config.SetKeepAlivesEnabled(false)
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: trusted.Certificate[0]})
+	conn := connectTo(t, server.URL,
+		"certificate-authority-data: "+base64.StdEncoding.EncodeToString(ca), "tls-server-name: localhost")
+
+	result, err := Fetch(context.Background(), conn, Options{
+		Namespace: "default", Kinds: []schema.GroupKind{kind(certManager, "Certificate")},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, result.Discovery)
+	require.EqualError(t, result.Discovery.Err, want)
+	require.Len(t, result.Skipped, len(namespaceLists)-1)
+	for _, s := range result.Skipped {
+		require.EqualError(t, s.Err, want)
+	}
 }
 
 // The names of resources that the table does not have are the server's.
