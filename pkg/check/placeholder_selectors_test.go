@@ -2,6 +2,7 @@ package check_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -299,4 +300,115 @@ func TestRun_SelectorOfTwoDeclarations(t *testing.T) {
 	assertFindings(t, report,
 		emptySelector("default/Service/api", "app=other"), emptySelector("default/Service/api", "app=web"))
 	assertSkips(t, report)
+}
+
+// labelledScraped is the Service shop/name, labelled app, with the one port name.
+func labelledScraped(name, app, port string) string {
+	return fmt.Sprintf("apiVersion: v1\nkind: Service\nmetadata: {name: %s, namespace: shop, labels: {app: %q}}\n"+
+		"spec: {ports: [{name: %q, port: 80}]}", name, app, port)
+}
+
+// labelledApp is the Deployment shop/name, labelled app, with the one port name.
+func labelledApp(name, app, port string) string {
+	return fmt.Sprintf("apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: %s, namespace: shop}\n"+
+		"spec: {template: {metadata: {labels: {app: %q}}, spec: %s}}", name, app, listening(port))
+}
+
+// selectingApps are what selects app=${APP} and asks for the port "metrics", each
+// with the kind that it selects.
+var selectingApps = []struct {
+	name, asks, from, kind string
+	target                 func(name, app, port string) string
+}{
+	{"ServiceMonitor", monitorOf("ServiceMonitor", "shop",
+		`{selector: {matchLabels: {app: "${APP}"}}, endpoints: [{port: metrics}]}`),
+		"shop/ServiceMonitor.monitoring.coreos.com/m", "Service", labelledScraped},
+	{"PodMonitor", monitorOf("PodMonitor", "shop",
+		`{selector: {matchLabels: {app: "${APP}"}}, podMetricsEndpoints: [{port: metrics}]}`),
+		"shop/PodMonitor.monitoring.coreos.com/m", "Deployment", labelledApp},
+	{"Service", portService(`{selector: {app: "${APP}"}, ports: [{port: 80, targetPort: metrics}]}`),
+		"shop/Service/web", "Deployment", labelledApp},
+}
+
+// One object with the port is enough, and another may be selected once the
+// "${...}" is filled in.
+func TestRun_PlaceholderMaybeSelected(t *testing.T) {
+	for _, s := range selectingApps {
+		lacking := s.target("b", "${APP}", "other")
+		f := check.Finding{From: s.from, To: "shop/" + s.kind + "/b", Reason: "selector", Port: "metrics"}
+		for _, tt := range []struct {
+			name  string
+			other string
+			opts  check.Options
+			why   string
+		}{
+			{name: "one that may be selected has it", other: s.target("c", "web", "metrics"), why: "placeholder"},
+			{name: "one that may be selected lacks it", other: s.target("c", "web", "other")},
+			{name: "one that cannot be selected has it",
+				other: strings.Replace(s.target("c", "web", "metrics"), "app: ", "tier: ", 1)},
+			{name: "one in another namespace has it",
+				other: strings.Replace(s.target("c", "web", "metrics"), "namespace: shop", "namespace: ops", 1)},
+			{name: "as written", other: s.target("c", "web", "metrics"), opts: asWritten},
+			{name: "in a complete input", other: s.target("c", "web", "metrics"), opts: check.Options{Complete: true}},
+		} {
+			t.Run(s.name+" "+tt.name, func(t *testing.T) {
+				report := check.Run(build(t, s.asks, lacking, tt.other), tt.opts)
+
+				assertOutcome(t, report, f, tt.why)
+			})
+		}
+	}
+}
+
+// What check skips as unsure was never reported, so it is not fixed.
+func TestChanges_PlaceholderUnsure(t *testing.T) {
+	for _, s := range selectingApps {
+		lacking := s.target("b", "${APP}", "other")
+		line := []string{s.from + " -> shop/" + s.kind + "/b (selector): port metrics not in input"}
+
+		t.Run(s.name+" one that may be selected has the port", func(t *testing.T) {
+			has := s.target("c", "web", "metrics")
+
+			broken, fixed := changesOf(t, []string{s.asks, lacking, has},
+				[]string{s.asks, s.target("b", "${APP}", "metrics"), has})
+
+			assert.Empty(t, broken)
+			assert.Empty(t, fixed)
+		})
+		t.Run(s.name+" none may be selected besides", func(t *testing.T) {
+			broken, fixed := changesOf(t, []string{s.asks, lacking},
+				[]string{s.asks, s.target("b", "${APP}", "metrics")})
+
+			assert.Empty(t, broken)
+			assert.Equal(t, line, references(fixed))
+		})
+	}
+
+	for _, kind := range []struct {
+		name, field, kind string
+		target            func(name, app, port string) string
+	}{
+		{"ServiceMonitor", "endpoints", "Service", labelledScraped},
+		{"PodMonitor", "podMetricsEndpoints", "Deployment", labelledApp},
+	} {
+		monitor := monitorOf(kind.name, "shop", "{selector: {matchExpressions: [{key: app, operator: NotIn, "+
+			"values: [web]}]}, "+kind.field+": [{port: metrics}]}")
+		for _, tt := range []struct {
+			name, app string
+			fixed     []string
+		}{
+			{name: "of one that may be left out", app: "${APP}"},
+			{name: "of one that is surely selected", app: "db",
+				fixed: []string{"shop/" + kind.name + ".monitoring.coreos.com/m -> shop/" + kind.kind +
+					"/b (selector): port metrics not in input"}},
+		} {
+			t.Run(kind.name+" NotIn "+tt.name, func(t *testing.T) {
+				broken, fixed := changesOf(t, []string{monitor, kind.target("b", tt.app, "other")},
+					[]string{monitor, kind.target("b", tt.app, "metrics")})
+
+				assert.Empty(t, broken)
+				assert.ElementsMatch(t, tt.fixed, references(fixed))
+			})
+		}
+	}
 }

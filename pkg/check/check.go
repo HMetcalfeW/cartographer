@@ -171,6 +171,12 @@ type Report struct {
 	laterAsked   map[Finding]string
 	laterWritten map[string]bool
 	claimStems   map[string]bool
+	// numbers holds every "${...}" that is written where only a number fits,
+	// orNumber the candidates whose name may be a port number as well, and unsure
+	// those whose object may not be at fault once a "${...}" is filled in. Changes
+	// needs these three too.
+	numbers          map[string]bool
+	orNumber, unsure map[Finding]bool
 	// made holds the IDs of what something in the input makes, declared or not.
 	// Changes needs it to see a maker go.
 	made map[string]bool
@@ -233,14 +239,15 @@ func (c candidate) finding() Finding {
 
 // partCandidate is something that from reads of to, which is declared without
 // it. assumed says that something else fills it in, unread that it may be in
-// what the run did not read, and unsure that to may not be selected once a
-// "${...}" is filled in.
+// what the run did not read, unsure that to may not be at fault once a "${...}"
+// is filled in, and orNumber that a port number may be written for the name.
 type partCandidate struct {
 	from, to dependency.Ref
 	finding  Finding
 	assumed  bool
 	unread   bool
 	unsure   bool
+	orNumber bool
 }
 
 // targetLink is a namedLink to objects of one kind.
@@ -275,7 +282,8 @@ func Run(g *dependency.Graph, opts Options) Report {
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
 		Sources: sourcesByID(g, opts.Sources), asked: c.asked, made: idsOf(c.made),
 		laterAsked: make(map[Finding]string), laterWritten: c.writtenLater(g),
-		claimStems: claimStems(g)}
+		claimStems: claimStems(g), numbers: c.writtenNumbers(g),
+		orNumber: make(map[Finding]bool), unsure: make(map[Finding]bool)}
 
 	matched := make(map[Finding]bool)
 	c.addCandidates(&report, matched, c.candidates(g))
@@ -373,6 +381,8 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 	for _, x := range found {
 		matched[x.finding] = true
 		c.noteLater(report, x.finding, x.finding.partValue())
+		report.orNumber[x.finding] = x.orNumber
+		report.unsure[x.finding] = x.unsure
 		c.file(report, needed, x.from, x.finding, c.partEscape(x))
 	}
 }

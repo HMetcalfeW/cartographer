@@ -86,6 +86,9 @@ type sourceContainer struct {
 // servicePorts is what the declarations of a Service say about its ports.
 type servicePorts struct {
 	listens []port
+	// numberLater is set when a port number is filled in later, so that the
+	// Service may have any number.
+	numberLater bool
 	// targets holds the targetPorts that are names.
 	targets            []protocolPort
 	external, headless bool
@@ -128,7 +131,7 @@ func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 		if e.To.GroupKind != serviceKind {
 			continue
 		}
-		s, ok := readService(g.Objects(e.To))
+		s, ok := c.serviceOf(g.Objects(e.To))
 		if !ok || s.external {
 			continue
 		}
@@ -136,7 +139,7 @@ func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 			for _, want := range askedPorts(g, e, r.Name) {
 				// A number has no "${...}", so only a name matches another one.
 				has := func(p port) bool { return p.named == want.named && c.matches(p.value, want.value) }
-				if !slices.ContainsFunc(s.listens, has) {
+				if !slices.ContainsFunc(s.listens, has) && (want.named || !s.numberLater) {
 					f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
 					found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
 				}
@@ -256,6 +259,14 @@ func isPortName(s string) bool {
 	return s != "" && err != nil
 }
 
+// serviceOf is readService for a run. Where a port number is filled in later,
+// only diff reads the Service, which would otherwise take what was broken all
+// along for new once the number is written.
+func (c *checker) serviceOf(objs []*unstructured.Unstructured) (servicePorts, bool) {
+	s, ok := readService(objs)
+	return s, ok && (!s.numberLater || c.opts.AsWritten)
+}
+
 // readService reads every declaration of a Service. ok is false when there is
 // none, or when one cannot be read and so its ports cannot be told.
 func readService(objs []*unstructured.Unstructured) (s servicePorts, ok bool) {
@@ -286,7 +297,9 @@ func readService(objs []*unstructured.Unstructured) (s servicePorts, ok bool) {
 func (s *servicePorts) addPorts(ports []map[string]any) bool {
 	ok := true
 	for _, p := range ports {
-		if p["port"] != nil {
+		if text, _ := p["port"].(string); isPlaceholder(text) {
+			s.numberLater = true
+		} else if p["port"] != nil {
 			number, isNumber := portNumber(p["port"])
 			ok = ok && isNumber
 			s.listens = append(s.listens, port{value: number})
@@ -379,7 +392,7 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if n.GroupKind != serviceKind {
 			continue
 		}
-		s, ok := readService(g.Objects(n.Ref))
+		s, ok := c.serviceOf(g.Objects(n.Ref))
 		// Kubernetes ignores the targetPort of a headless Service.
 		if !ok || s.external || s.headless || len(s.targets) == 0 {
 			continue
@@ -394,6 +407,8 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if !ok {
 			continue
 		}
+		every := slices.Concat(sources, c.maybeSelected(g, n.Ref))
+		others, readable := readSources(g, every, c.owners)
 		for _, want := range s.targets {
 			key := targetPortName{service: n.ID(), name: want.name}
 			c.asked[key] = append(c.asked[key], want.protocol)
@@ -403,9 +418,12 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 			if slices.ContainsFunc(pods, func(p podPorts) bool { return p.reaches(want.name, c.matches) }) {
 				protocol = want.protocol
 			}
+			// What may be selected as well may have the name.
+			unsure := !readable || len(sourcesLacking(every, others, lacks)) == 0
 			for _, to := range sourcesLacking(sources, pods, lacks) {
 				f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: want.name, Protocol: protocol}
-				found = append(found, partCandidate{from: n.Ref, to: to, finding: f})
+				x := partCandidate{from: n.Ref, to: to, finding: f, unsure: unsure, orNumber: true}
+				found = append(found, x)
 			}
 		}
 	}

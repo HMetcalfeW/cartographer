@@ -674,3 +674,82 @@ metadata: {name: "${APP}-tls", namespace: shop}
 		})
 	}
 }
+
+// A "${...}" in a number field is a number, which a probe or Service may ask for
+// without any declaration.
+func TestDiffCommand_PlaceholderNumberPort(t *testing.T) {
+	const (
+		deployment = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: c
+          image: app:1
+          ports: [{containerPort: "${PORT}", name: "${NAME}"}]
+`
+		asks = `          livenessProbe: {httpGet: {port: "${PORT}"}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: web}, ports: [{port: 80, targetPort: "${PORT}"}]}
+`
+		named = `          readinessProbe: {httpGet: {port: "${NAME}"}}
+`
+		line = `shop/Deployment/api (readinessProbe): port "${NAME}" not in its container`
+	)
+	// What each format writes when nothing is broken, and when the name is.
+	none := map[string]string{formatText: "! broken", formatJSON: `"port": "${PORT}"`, formatMarkdown: "Broken by"}
+	broken := map[string]string{
+		formatText: "! broken reference " + line, formatJSON: `"port": "${NAME}"`, formatMarkdown: "Broken by",
+	}
+	before := writeTestInput(t, deployment)
+
+	for _, format := range diffFormats {
+		t.Run(format, func(t *testing.T) {
+			_, stdout, stderr := run(t, deployment+asks, "diff", "-o", format, before, "-")
+			assert.Empty(t, stderr)
+			assert.NotContains(t, stdout, none[format])
+
+			renamed := strings.Replace(deployment, `, name: "${NAME}"`, "", 1)
+			code, stdout, stderr := run(t, renamed+named, "diff", "-o", format,
+				writeTestInput(t, deployment+named), "-")
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Contains(t, stdout, broken[format])
+		})
+	}
+}
+
+func TestCheckCommand_PlaceholderMaybeSelected(t *testing.T) {
+	const manifests = `apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: m, namespace: shop}
+spec: {selector: {matchLabels: {app: "${APP}"}}, endpoints: [{port: metrics}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: b, namespace: shop, labels: {app: "${APP}"}}
+spec: {ports: [{name: other, port: 80}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: c, namespace: shop, labels: {app: web}}
+spec: {ports: [{name: metrics, port: 80}]}
+`
+	code, stdout, stderr := run(t, manifests, "check")
+	assert.Equal(t, exitOK, code, stderr)
+	assert.Contains(t, stdout, "1 skipped (1 placeholder)")
+
+	code, stdout, stderr = run(t, strings.Replace(manifests, "name: metrics, port", "name: http, port", 1), "check")
+	assert.Equal(t, exitFound, code, stderr)
+	assert.Contains(t, stdout, "port metrics not in input")
+
+	fixed := strings.Replace(manifests, "name: other, port", "name: metrics, port", 1)
+	_, stdout, stderr = run(t, fixed, "diff", writeTestInput(t, manifests), "-")
+	assert.Empty(t, stderr)
+	assert.NotContains(t, stdout, "fixed reference")
+}
