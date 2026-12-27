@@ -241,58 +241,72 @@ WARN shop/CronJob/backup -> postgres:latest: image has no fixed tag or digest
 3 broken references; 1 unpinned image
 ```
 
-The exit code here is 1. When there is nothing to report, `check` prints nothing.
+The exit code here is 1. `check` exits 0 when it finds nothing, 1 when it finds something, and 2 on an error. When there is nothing to report, it prints nothing.
 
-The `at` line says where the first object of the finding starts (`stdin` for a pipe), and names the Helm template when the manifest does. What `--cluster` reads has no such line.
+The `at` line gives the file and line where the first object of the finding starts. For a pipe, the file is `stdin`. The line also names the Helm template when the manifest does. What `--cluster` reads has no `at` line.
 
-A key is reported when a pod reads it from a ConfigMap or Secret (in `env`, in the `items` of a volume, or as a `subPath`) that is in the input and has no such key. Optional ones are ignored. `check` reads only the names of keys and never prints a value.
+**Keys.** `check` reports a key when a pod reads it from a ConfigMap or Secret that is in the input and has no such key. It looks at keys read in `env`, in the `items` of a volume, or as a `subPath`, and ignores optional ones. It reads only the names of keys and never prints a value.
 
-A port is reported when an Ingress, a Gateway API route (also in a `requestMirror` filter), a webhook, an APIService or a CRD conversion webhook names one that its Service does not have, or when no pod that a Service selects has its named `targetPort`. For a named `targetPort`, the container port also needs the protocol of the Service port (TCP when none is written), and an init container counts only when it is a sidecar (`restartPolicy: Always`). `check` also reports three mistakes that the API server accepts:
+**Ports.** `check` reports a port in two cases:
+
+- An Ingress, a Gateway API route (also in a `requestMirror` filter), a webhook, an APIService or a CRD conversion webhook names a port that its Service does not have.
+- No pod that a Service selects has its named `targetPort`. The container port also needs the protocol of the Service port (TCP when none is written). An init container counts only when it is a sidecar (`restartPolicy: Always`).
+
+`check` also reports three mistakes that the API server accepts:
 
 - a probe or lifecycle hook that names a port its own container does not have;
 - a ServiceMonitor or PodMonitor that names a port nothing it selects has;
 - a route with a `sectionName` that is no listener of its Gateway or ListenerSet, when that object is in the input.
 
-These three leave alone:
+These three checks do not report:
 
-- a probe in a container that no file gives an `image`, as in a patch without its base. For a patch that does set one, read it together with its base;
-- a container of a custom kind that declares no ports: the operator may add them.
+- a probe in a container that no file gives an `image`, as in a patch without its base. If a patch does set an `image`, read it together with its base;
+- a container of a custom kind that declares no ports, because the operator may add them.
 
-Keys, ports and listeners are checked only in the namespace that the reference writes, or else in that of the referring object. If your manifests write the namespace on only some objects, pass it with `-n`.
+**Namespaces.** `check` looks for keys, ports and listeners only in the namespace that the reference writes. If it writes none, `check` uses the namespace of the referring object. If your manifests write the namespace on only some objects, pass it with `-n`.
 
 **Placeholders.** A name that contains `${` is filled in later, for example by Flux, Kustomize or envsubst. `$NAME` and `$(NAME)` are names like any other. When `check` reads files:
 
-- a reference that asks for such a name (an object, a key, a port or a listener) is a `placeholder` skip;
-- a missing key, port or listener is not reported when a declared `${...}` name may be the one, as `${PREFIX}-key` may be `my-key`. A declared object name does not stand for another one: `shop-web` is reported as missing beside a declared `${PREFIX}-web`.
+- A reference that asks for a `${...}` name (an object, a key, a port or a listener) is a `placeholder` skip.
+- A missing key, port or listener is not reported when a declared `${...}` name may be the one. For example, `${PREFIX}-key` may be `my-key`.
+- A declared object name does not stand for another one. `shop-web` is reported as missing even when `${PREFIX}-web` is declared.
 
-`diff` reads the names as they are written, so it still reports a break that the change causes. It never reports as broken a `${...}` name that the old input does not write anywhere, and never lists one as fixed. With `--cluster`, every name is read as it is written.
+`diff` reads these names as they are written, so it still reports a break that the change causes. It reports a `${...}` name as broken only when the old input writes that name somewhere, and never lists one as fixed. With `--cluster`, every name is read as it is written.
 
-`--images` also reports images that have no digest and either no tag or the tag `latest`. It reads containers and init containers of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. It also reads other objects with a pod template, such as an Argo Rollout (see [Supported kinds](#supported-kinds)). An image without a tag whose last part has `${`, such as `registry/${IMAGE}`, is a `placeholder` skip, as the text may bring a tag. `${IMAGE}:latest` is reported.
+**Images.** `--images` also reports images that have no digest and either no tag or the tag `latest`. It reads containers and init containers of Pods, Deployments, DaemonSets, StatefulSets, ReplicaSets, Jobs and CronJobs. It also reads other objects with a pod template, such as an Argo Rollout (see [Supported kinds](#supported-kinds)).
 
-By default, Pods and ReplicaSets that belong to another object are left out. A finding that only repeats one about the controller of an object is not shown either: a ConfigMap that a DeploymentConfig and its ReplicationController both lack, or an image that a CronJob gave to its Jobs, is reported once, for the controller.
+An image without a tag whose last part has `${`, such as `registry/${IMAGE}`, is a `placeholder` skip, because the text may bring a tag. `${IMAGE}:latest` is reported.
 
-`--selectors` also reports a Service, PodDisruptionBudget or NetworkPolicy whose selector matches no pods in the input. It is off by default because operators often start the pods later. A selector with a label that Kubernetes sets on running pods, such as `statefulset.kubernetes.io/pod-name`, is not checked. Labels that an application sets on its own pods, such as `vault-active`, are reported: leave the object out with `--exclude`, or accept the finding with a baseline (below).
+**Repeated findings.** By default, Pods and ReplicaSets that belong to another object are left out. `check` also leaves out a finding that only repeats one about the controller of an object. For example, each of these is reported once, for the controller:
 
-`check` skips a finding, and counts it in the summary, when:
+- a ConfigMap that a DeploymentConfig and its ReplicationController both lack;
+- an image that a CronJob gave to its Jobs.
+
+**Selectors.** `--selectors` also reports a Service, PodDisruptionBudget or NetworkPolicy whose selector matches no pods in the input. It is off by default because operators often start the pods later.
+
+- A selector with a label that Kubernetes sets on running pods, such as `statefulset.kubernetes.io/pod-name`, is not checked.
+- A selector with a label that an application sets on its own pods, such as `vault-active`, is reported. Leave the object out with `--exclude`, or accept the finding with a baseline (below).
+
+**Skips.** `check` skips a finding, and counts it in the summary, when:
 
 | Skip name | When |
 |---|---|
-| `excluded` | the object, or the one that refers to it, is excluded |
+| `excluded` | the object or the referring object is excluded |
 | `optional` | the reference is optional, or it is the `claimRef` of a PersistentVolume |
 | `placeholder` | the name or the image is filled in later (see Placeholders above). Never with `--cluster` |
-| `unread` | `--cluster` did not read that kind, or read it in only some of its API groups and the reference names no group. For a named `targetPort` or a selector: a kind that has pods could not be listed |
-| `external` | it is cluster-scoped and the input has no object of that kind, or the input has nothing in its namespace. A typo in a namespace is skipped too. Never with `--cluster -A`, which lists each kind that it reads in full |
+| `unread` | `--cluster` did not read that kind, or it read the kind in only some of its API groups and the reference names no group. For a named `targetPort` or a selector: a kind that has pods could not be listed |
+| `external` | the object is cluster-scoped and the input has no object of that kind, or the input has nothing in the object's namespace. A typo in a namespace is skipped too. Never with `--cluster -A`, which lists each kind that it reads in full |
 | `created` | cert-manager, External Secrets or Sealed Secrets makes the Secret for an object in the input, or a StatefulSet makes the claim (see [Supported kinds](#supported-kinds)). The tree prints `(created)`. The keys of such a Secret are not checked, even when a file declares it too. Never with `--cluster` |
-| `assumed` | a cluster or Flux normally has it (such as the `default` ServiceAccount, the Service `default/kubernetes`, the `cluster-admin` ClusterRole, the ServiceAccount `kube-system/horizontal-pod-autoscaler` or the GitRepository `flux-system/flux-system`), or `--assume-exists` names it |
-| `annotated` | the referring object has the annotation below. It also covers a missing key, port or listener of the object that it names |
+| `assumed` | `--assume-exists` names the object, or a cluster or Flux normally has it. Examples: the `default` ServiceAccount, the Service `default/kubernetes`, the `cluster-admin` ClusterRole, the ServiceAccount `kube-system/horizontal-pod-autoscaler` and the GitRepository `flux-system/flux-system` |
+| `annotated` | the referring object has the annotation below. It also covers a missing key, port or listener of the object that the annotation names |
 | `baselined` | the `--baseline` report lists it |
 
-- A StorageClass is also `optional` for a PersistentVolume, for a claim with a `volumeName`, and when a PersistentVolume in the input has that `storageClassName`: such a volume needs no class.
-- The input has something in a namespace when an object of the input is in it. An object of a custom kind does not count when it writes no namespace and no CustomResourceDefinition in the input gives its scope, unless `-n` is given. The namespace of the referring object is never `external`.
-- For a selector, `external` means that the input has no pods or pod templates in the namespace of its object.
-- For a key, `assumed` means that the ConfigMap or Secret has no keys at all, so something fills it later, or that it is a service account token Secret, where the cluster fills in `token`, `ca.crt` and `namespace`.
+- A StorageClass is also `optional` for a PersistentVolume, for a claim with a `volumeName`, and when a PersistentVolume in the input has that `storageClassName`. Such a volume needs no class.
+- The input has something in a namespace when an object of the input is in it. An object of a custom kind does not count when it writes no namespace and no CustomResourceDefinition in the input gives its scope. With `-n`, it counts. The namespace of the referring object is never `external`.
+- For a selector, `external` means that the input has no pods or pod templates in the namespace of the object that has the selector.
+- For a key, `assumed` means that the ConfigMap or Secret has no keys at all, so something fills it later. It also covers `token`, `ca.crt` and `namespace` in a service account token Secret, because the cluster fills them in.
 
-**Annotation.** Put it on the object that has the reference (for a Deployment, on the Deployment, not on its pod template). Each entry is `PATTERN: reason`. The pattern names the object after `->`, or for a probe the object itself. Separate entries with `;`. The reason is required. The annotation does not cover what `--images` or `--selectors` report.
+**Annotation.** Put `cartographer/ignore-missing` on the object that has the reference. For a Deployment, put it on the Deployment, not on its pod template.
 
 ```yaml
 metadata:
@@ -300,7 +314,12 @@ metadata:
     cartographer/ignore-missing: "Secret/db-password: added by the deploy job"
 ```
 
-**Objects made by something else.** An operator or a script may create an object that no manifest declares. Name it with a pattern (this does not cover keys, ports or listeners):
+- Each entry is `PATTERN: reason`. The reason is required.
+- The pattern names the object after `->`, or for a probe the object itself.
+- Separate entries with `;`.
+- The annotation does not cover what `--images` or `--selectors` report.
+
+**Objects made by something else.** An operator or a script may create an object that no manifest declares. Name it with `--assume-exists` and a pattern. This does not cover keys, ports or listeners.
 
 ```bash
 cartographer check examples/shop.yaml --assume-exists 'shop/ConfigMap/backup-*'
@@ -329,7 +348,7 @@ To add what is new since then, write the report over the baseline:
 cartographer check examples/shop.yaml --baseline baseline.json --out baseline.json
 ```
 
-A refresh in place only adds entries, and is refused when it would drop one. To drop the entries that no longer apply, write the report again without `--baseline`.
+Writing over the baseline only adds entries. If it would drop one, `check` refuses to write. To drop the entries that no longer apply, write the report again without `--baseline`.
 
 ### why: what depends on an object
 
@@ -363,19 +382,24 @@ cartographer diff examples/shop.yaml examples/shop-next.yaml
 1 resource and 2 links changed; 1 reference broken
 ```
 
-`diff` shows objects and references that were added or removed. It also shows objects whose content changed, and what needs them. An object has changed when its annotations differ, or anything outside `metadata` and `status`, so a new label alone does not count. It does not show which field changed. A ConfigMap or Secret that Kustomize renamed by its hash, because its content changed, is one change: `~ resource NEW-ID (was OLD-NAME)`. It stays two when the new input still refers to the old name, or when it is not clear which name replaced which.
+`diff` reads two inputs, the old one first. Each is a file or a folder, and one of them may be `-` for stdin.
 
-It always lists the references that the change breaks and fixes, by the rules of `check` without `--images`, `--selectors` or a baseline. The annotation counts, and a CustomResourceDefinition in either input counts for both.
+It prints the objects and references that were added or removed, and calls them `resource` and `link`. It also prints the objects whose content changed, and what needs them. An object has changed when its annotations differ, or when anything outside `metadata` and `status` differs. A new label alone does not count. `diff` does not show which field changed.
 
-- `! broken reference`: `check` reports it for the new input, and for the old one neither reports it nor skips it as `external`. A reference to an object that the change removes is listed too when that was the last one of its namespace or cluster-scoped kind, which `check` alone skips.
-- `* fixed reference`: `check` reports it for the old input, and for the new one neither reports nor skips it.
-- When it is not certain, neither is listed. A missing key is not fixed, for example, when the whole Secret is gone. A missing key, port or listener can still be listed as fixed when `check` can no longer tell, as when the new input declares a `${...}` name that may be the one.
+A ConfigMap or Secret that Kustomize renamed by its hash, because its content changed, is one change: `~ resource NEW-ID (was OLD-NAME)`. It stays two changes when the new input still refers to the old name, or when it is not clear which name replaced which.
 
-In Markdown the broken ones come first, in a table of at most 20 rows, and the fixed ones are only counted.
+**Broken and fixed references.** `diff` always lists the references that the change breaks and fixes. It uses the rules of `check` without `--images`, `--selectors` or a baseline. The annotation counts, and a CustomResourceDefinition in either input counts for both.
 
-Compare rendered manifests on both sides: objects read from a cluster have fields that the server added. To compare a release with a chart, use `helm get manifest` on one side and `helm template --no-hooks`, with the values of the release, on the other. A Secret that a chart generates on every render is changed on every render; leave it out with `--exclude`.
+- `! broken reference`: `check` reports it for the new input. For the old input, `check` neither reports it nor skips it as `external`. A reference to an object that the change removes is also listed when that object was the last one of its namespace or cluster-scoped kind. `check` alone skips this reference.
+- `* fixed reference`: `check` reports it for the old input. For the new input, `check` neither reports nor skips it.
 
-Each input is a file or a folder, and one of them may be `-`. `-o markdown` writes a pull request comment. The exit code is 0 when there is nothing to list, 1 when there is, and 2 on an error.
+When it is not certain, `diff` lists neither. For example, a missing key is not fixed when the whole Secret is gone. A missing key, port or listener can still be listed as fixed when `check` can no longer tell, as when the new input declares a `${...}` name that may be the one.
+
+`-o markdown` writes a pull request comment. The broken references come first, in a table of at most 20 rows. The fixed ones are only counted.
+
+Compare rendered manifests on both sides, because objects read from a cluster have fields that the server added. To compare a release with a chart, use `helm get manifest` on one side. On the other, use `helm template --no-hooks` with the values of the release. A Secret that a chart generates on every render shows as changed every time. Leave it out with `--exclude`.
+
+The exit code is 0 when there is nothing to list, 1 when there is, and 2 on an error.
 
 ### version and completion
 
@@ -506,7 +530,14 @@ exclude:
 
 ### Custom resources
 
-The main references of cert-manager, External Secrets, Flux and prometheus-operator objects need no file. Nor does the pod template of a custom resource, such as an Argo Rollout (see [Supported kinds](#supported-kinds)). Cartographer does not know the other references inside custom resources. `--refs` reads them from a file with a `nameReference` list, the format of Kustomize's configuration. It may be repeated. [`examples/refs/keda.yaml`](examples/refs/keda.yaml) says where KEDA's ScaledObject names its workload and its TriggerAuthentication:
+These references in custom resources need no file:
+
+- the main references of cert-manager, External Secrets, Flux and prometheus-operator objects;
+- the pod template of a custom resource, such as an Argo Rollout (see [Supported kinds](#supported-kinds)).
+
+Cartographer does not know the other references inside custom resources. `--refs` reads them from a file with a `nameReference` list, the format of Kustomize's configuration. You can repeat `--refs`.
+
+[`examples/refs/keda.yaml`](examples/refs/keda.yaml) says where KEDA's ScaledObject names its workload and its TriggerAuthentication:
 
 ```bash
 cartographer analyze - --refs examples/refs/keda.yaml <<'EOF'
@@ -532,13 +563,22 @@ ScaledObject.keda.sh/api
 └─ TriggerAuthentication.keda.sh/kafka  authenticationRef
 ```
 
-- The reason is the last part of the field path, or the part before it when the last part is `name`.
-- A file can correct a built-in reference of cert-manager, External Secrets, Flux and prometheus-operator objects. Its rules are tried first, so a rule for the same path and another target kind decides what a reference without a `kind` means.
-- A missing object of a custom cluster-scoped kind, such as KEDA's `ClusterTriggerAuthentication`, is shown with a namespace unless the `nameReference` entry gives the `group` and the scope is known. The scope is known from the CustomResourceDefinition in the input, or from the cluster that `--cluster` reads. For `ClusterIssuer` and `ClusterSecretStore` it is always known.
-- A `--refs` file does not change what selectors match.
+The reason in the output is the last part of the field path. When the last part is `name`, it is the part before it.
+
+**Rules.**
+
+- A file can correct a built-in reference of cert-manager, External Secrets, Flux and prometheus-operator objects. The rules of the file are tried first. So a rule for the same path and another target kind decides what a reference without a `kind` means.
 - A rule adds nothing when a built-in reference of the same object already names the same target. There is one exception. When the built-in reference is optional and the field of the rule is not, the rule adds its reason, so `check` reports a missing target.
+- A missing object of a custom cluster-scoped kind, such as KEDA's `ClusterTriggerAuthentication`, is shown with a namespace. It is shown without one when the `nameReference` entry gives the `group` and the scope is known.
+- The scope is known from the CustomResourceDefinition in the input, or from the cluster that `--cluster` reads. For `ClusterIssuer` and `ClusterSecretStore` it is always known.
+- A `--refs` file does not change what selectors match.
 - The file that [Argo Rollouts publishes](https://raw.githubusercontent.com/argoproj/argo-rollouts/master/docs/features/kustomize/rollout-transform-kustomize-v5.yaml) works unchanged.
-- With `--cluster`, each kind that a `--refs` file names, on either side of a reference, is looked up on the server and read like a built-in kind. It is left out when the server does not have it. It is skipped with a warning when you may not list it, and any other failed read stops the run, as for a built-in kind. A cluster-scoped kind is read only with `-A`. This needs Kubernetes 1.27 or newer; on an older server the run stops with an error.
+
+**With `--cluster`.**
+
+- Each kind that a `--refs` file names, on either side of a reference, is looked up on the server and read like a built-in kind. A cluster-scoped kind is read only with `-A`.
+- A kind that the server does not have is left out. A kind that you may not list is skipped with a warning. Any other failed read stops the run, as for a built-in kind.
+- This lookup needs Kubernetes 1.27 or newer. On an older server the run stops with an error.
 - A rule that names a built-in kind without a group does not read a custom kind of that name from a cluster. Write the group.
 - A custom kind that no `--refs` file names is not read from a cluster, even one that needs no file. To read it, or a custom workload such as an OpenKruise CloneSet, one rule that is true of it is enough:
 
