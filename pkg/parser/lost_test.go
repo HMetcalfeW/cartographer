@@ -169,11 +169,39 @@ func TestParseYAML_NamedListOfObjects(t *testing.T) {
 			{name: "empty items", extra: "items: []\n"},
 			{name: "items that are a mapping", extra: "items: {a: b}\n"},
 			{name: "other fields", extra: "spec: {ranges: [a]}\n"},
+			{name: "references", extra: "items: [{apiVersion: v1, kind: Secret, name: a}]\n"},
+			{name: "metadata that is no mapping", extra: "items: [{metadata: a}, {metadata: null}]\n"},
+			{name: "an object among references", extra: "items:\n" + itemA + "- {apiVersion: v1, kind: Secret, name: a}\n"},
+			{name: "an object among scalars", extra: "items:\n" + itemA + "- x\n"},
+			{name: "an object before a null", extra: "items:\n" + itemA + "-\n"},
+			{name: "objects beside a mapping", extra: "items:\n" + itemA + "spec: {a: b}\n"},
+			{name: "objects beside a list", extra: "items:\n" + itemA + "rules: [a]\n"},
+			{name: "objects beside a scalar", extra: "items:\n" + itemA + "strict: false\n"},
+			{name: "two items keys beside other fields", extra: "items:\n" + itemA + "items: [x]\nspec: {a: b}\n"},
+			{name: "two items keys, first with a reference", extra: "items: [{apiVersion: v1, kind: Secret, name: a}]\nitems: [x]\n"},
 		}
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				assertReads(t, own+tt.extra, "AllowList/all")
+			})
+		}
+	})
+
+	t.Run("flattened beside empty fields", func(t *testing.T) {
+		assertReads(t, own+"items:\n"+itemA+"spec: {}\nrules: []\nstatus: null\nnote: \"\"\n", "ConfigMap/a")
+	})
+
+	t.Run("references in a Kubernetes group", func(t *testing.T) {
+		assertReads(t, "apiVersion: v1\nkind: SecretList\nmetadata: {name: all}\nitems: [{apiVersion: v1, kind: Secret, name: a}]\n", "SecretList/all")
+	})
+
+	t.Run("refused beside other fields in a Kubernetes group", func(t *testing.T) {
+		for _, apiVersion := range []string{"v1", "apps/v1", "networking.k8s.io/v1"} {
+			t.Run(apiVersion, func(t *testing.T) {
+				input := "apiVersion: " + apiVersion + "\nkind: AllowList\nmetadata: {name: all}\nitems:\n" + itemA + "spec: {a: b}\n"
+
+				assertRefuses(t, input, "AllowList has entries outside `items`")
 			})
 		}
 	})

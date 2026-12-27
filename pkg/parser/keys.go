@@ -3,8 +3,7 @@ package parser
 import (
 	"bytes"
 	"encoding/json"
-	"slices"
-	"strings"
+	"maps"
 
 	yamlv2 "go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -20,9 +19,7 @@ func repeatsObjectKey(written, read any) bool {
 		return false
 	}
 	object, _ := read.(map[string]any)
-	u := &unstructured.Unstructured{Object: object}
-	list := isList(u)
-	listSuffix := strings.HasSuffix(u.GetKind(), listKind)
+	list := isList(&unstructured.Unstructured{Object: object})
 
 	seen := map[string]bool{}
 	var items any
@@ -31,8 +28,9 @@ func repeatsObjectKey(written, read any) bool {
 		if key != "kind" && key != "metadata" && key != "items" {
 			continue
 		}
-		// read has the last `items`, which may hold no object where an earlier one does.
-		if seen[key] && (key != "items" || holdsEntries(items) && (list || listSuffix && writtenObjects(items))) {
+		// read has the last `items`, with which it may be no list where it was one
+		// with an earlier one.
+		if seen[key] && (key != "items" || holdsEntries(items) && (list || isListWith(object, items))) {
 			return true
 		}
 		seen[key] = true
@@ -54,19 +52,35 @@ func itemRepeatsObjectKey(written, read any) bool {
 	return false
 }
 
-// writtenObjects is holdsObjects for `items` as written.
-func writtenObjects(items any) bool {
-	entries, _ := items.([]any)
-	return slices.ContainsFunc(entries, func(entry any) bool {
-		pairs, _ := entry.(yamlv2.MapSlice)
-		fields := map[string]any{}
-		for _, pair := range pairs {
+// isListWith reports whether object is a list to flatten with items, as written,
+// in place of its own.
+func isListWith(object map[string]any, items any) bool {
+	other := map[string]any{}
+	maps.Copy(other, object)
+	other["items"] = asRead(items)
+	return isList(&unstructured.Unstructured{Object: other})
+}
+
+// asRead gives the mappings of value, as written, the type that the decoder
+// reads them as.
+func asRead(value any) any {
+	switch v := value.(type) {
+	case []any:
+		entries := make([]any, len(v))
+		for i, entry := range v {
+			entries[i] = asRead(entry)
+		}
+		return entries
+	case yamlv2.MapSlice:
+		fields := make(map[string]any, len(v))
+		for _, pair := range v {
 			if key, ok := pair.Key.(string); ok {
-				fields[key] = pair.Value
+				fields[key] = asRead(pair.Value)
 			}
 		}
-		return looksLikeObject(fields)
-	})
+		return fields
+	}
+	return value
 }
 
 // holdsEntries reports whether a value of `items` can hold an object.

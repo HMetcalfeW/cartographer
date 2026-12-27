@@ -264,24 +264,30 @@ func isFilledList(value any) bool {
 	return ok && len(entries) > 0
 }
 
-// holdsObjects reports whether items has an entry that is meant as an object.
-// One is enough: an entry beside it that is none is then an error, and the
-// object is not lost.
-func holdsObjects(items any) bool {
-	entries, _ := items.([]any)
-	return slices.ContainsFunc(entries, func(entry any) bool {
-		fields, _ := entry.(map[string]any)
-		return looksLikeObject(fields)
-	})
+// countObjects returns how many entries items has, and how many of them are
+// meant as objects.
+func countObjects(items any) (objects, entries int) {
+	list, _ := items.([]any)
+	for _, entry := range list {
+		if fields, _ := entry.(map[string]any); looksLikeObject(fields) {
+			objects++
+		}
+	}
+	return objects, len(list)
 }
 
 // looksLikeObject reports whether fields are those of an object, or of an item
-// of a typed list, which may have metadata alone.
+// of a typed list, which may have metadata alone. A reference to an object can
+// have apiVersion and kind too, but beside a name, which an object has in its
+// metadata.
 func looksLikeObject(fields map[string]any) bool {
-	_, metadata := fields["metadata"]
+	if _, ok := fields["metadata"].(map[string]any); ok {
+		return true
+	}
 	_, kind := fields["kind"]
 	_, apiVersion := fields["apiVersion"]
-	return metadata || kind && apiVersion
+	_, name := fields["name"]
+	return kind && apiVersion && !name
 }
 
 // fillFromList gives an item of a typed list, such as DeploymentList, the kind
@@ -301,7 +307,7 @@ func fillFromList(item map[string]any, list *unstructured.Unstructured) {
 
 // isList reports whether u is a list to flatten. List metadata has no name or
 // generateName, so a *List kind with either is an ordinary custom resource
-// unless its `items` hold objects, as is one that has fields of its own and no
+// unless isNamedList says otherwise, as is one that has fields of its own and no
 // `items`. A plain List is always one.
 func isList(u *unstructured.Unstructured) bool {
 	kind := u.GetKind()
@@ -312,10 +318,53 @@ func isList(u *unstructured.Unstructured) bool {
 		return false
 	}
 	if isNamed(u) {
-		return holdsObjects(u.Object["items"])
+		return isNamedList(u)
 	}
 	_, items := u.Object["items"]
 	return items || !hasOwnFields(u)
+}
+
+// isNamedList reports whether u, a *List with a name, holds objects to take. In
+// a group of Kubernetes one entry meant as an object is enough: an entry beside
+// it that is none is then an error, and the object is not lost. A kind of
+// another group is a custom resource unless it is nothing but a list of objects.
+func isNamedList(u *unstructured.Unstructured) bool {
+	objects, entries := countObjects(u.Object["items"])
+	if inKubernetesGroup(u) {
+		return objects > 0
+	}
+	return objects > 0 && objects == entries && !hasContent(u)
+}
+
+// inKubernetesGroup is dependency.BuiltInGroup for the group of u: the core
+// group, one without a dot, or one under k8s.io.
+func inKubernetesGroup(u *unstructured.Unstructured) bool {
+	group := u.GroupVersionKind().Group
+	return !strings.Contains(group, ".") || strings.HasSuffix(group, ".k8s.io")
+}
+
+// hasContent reports whether a field that no list has is set to something.
+func hasContent(u *unstructured.Unstructured) bool {
+	for field, value := range u.Object {
+		if !isListField(u, field) && !isEmpty(value) {
+			return true
+		}
+	}
+	return false
+}
+
+func isEmpty(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return true
+	case string:
+		return v == ""
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
+	}
+	return false
 }
 
 // isNamed reports whether u sets a name or a generateName, be it no string.
