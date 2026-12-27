@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ var (
 
 // assertDiffBroken asserts which references each format of "diff" lists as
 // broken, where want holds each as its finding and line in NEW.
-func assertDiffBroken(t *testing.T, before, after string, want []brokenReference, args ...string) {
+func assertDiffBroken(t *testing.T, before, after string, want []diffReference, args ...string) {
 	t.Helper()
 	oldFile, newFile := writeTestInput(t, before), writeTestInput(t, after)
 	diff := func(t *testing.T, format string) string {
@@ -33,12 +34,12 @@ func assertDiffBroken(t *testing.T, before, after string, want []brokenReference
 	})
 
 	t.Run("json", func(t *testing.T) {
-		var doc struct{ Broken []brokenEntry }
+		var doc struct{ Broken []diffEntry }
 		decode(t, diff(t, formatJSON), &doc)
 
-		var got []brokenReference
+		var got []diffReference
 		for _, e := range doc.Broken {
-			got = append(got, brokenReference{e.From, e.To, e.Reason})
+			got = append(got, diffReference{e.From, e.To, e.Reason})
 		}
 		assert.Equal(t, want, got)
 	})
@@ -54,11 +55,11 @@ func assertDiffBroken(t *testing.T, before, after string, want []brokenReference
 	})
 }
 
-type brokenReference struct{ from, to, reason string }
+type diffReference struct{ from, to, reason string }
 
-type brokenEntry struct{ From, To, Reason string }
+type diffEntry struct{ From, To, Reason string }
 
-var brokenSubject = brokenReference{"prod/RoleBinding/read", "default/ServiceAccount/x", "subject"}
+var diffSubject = diffReference{"prod/RoleBinding/read", "default/ServiceAccount/x", "subject"}
 
 // A new reference into "default" is broken only if the input holds that
 // namespace, which a cluster-scoped object does not show.
@@ -71,7 +72,7 @@ func TestDiffCommand_ScopeClusterScopedCustomKind(t *testing.T) {
 
 	t.Run("a namespaced one", func(t *testing.T) {
 		assertDiffBroken(t, namespaced+diffScopeBinding, namespaced+diffScopeSubjects,
-			[]brokenReference{brokenSubject})
+			[]diffReference{diffSubject})
 	})
 }
 
@@ -80,11 +81,11 @@ func TestDiffCommand_ScopeFromOldCRD(t *testing.T) {
 	before := policy + diffScopeBinding
 
 	t.Run("only OLD has the CRD", func(t *testing.T) {
-		assertDiffBroken(t, before+scopePolicyCRD, policy+diffScopeSubjects, []brokenReference{brokenSubject})
+		assertDiffBroken(t, before+scopePolicyCRD, policy+diffScopeSubjects, []diffReference{diffSubject})
 	})
 
 	t.Run("only NEW has the CRD", func(t *testing.T) {
-		assertDiffBroken(t, before, policy+diffScopeSubjects+scopePolicyCRD, []brokenReference{brokenSubject})
+		assertDiffBroken(t, before, policy+diffScopeSubjects+scopePolicyCRD, []diffReference{diffSubject})
 	})
 
 	t.Run("neither has the CRD", func(t *testing.T) {
@@ -95,6 +96,72 @@ func TestDiffCommand_ScopeFromOldCRD(t *testing.T) {
 		other := strings.Replace(scopePolicyCRD, "kind: ClusterPolicy}", "kind: Policy}", 1)
 
 		assertDiffBroken(t, before+other, policy+diffScopeSubjects, nil)
+	})
+}
+
+// assertDiffFixed asserts which references each format of "diff" lists as
+// fixed, and that none lists one as broken. Markdown only counts the fixed ones.
+func assertDiffFixed(t *testing.T, before, after string, want []diffReference) {
+	t.Helper()
+	oldFile, newFile := writeTestInput(t, before), writeTestInput(t, after)
+	diff := func(t *testing.T, format string) string {
+		t.Helper()
+		return assertDiff(t, exitFound, "", oldFile, newFile, "-o", format)
+	}
+
+	t.Run("text", func(t *testing.T) {
+		var lines strings.Builder
+		for _, w := range want {
+			lines.WriteString("* fixed reference " + w.from + " -> " + w.to + " (" + w.reason + "): not in input\n")
+		}
+		assert.Equal(t, lines.String(), referenceLines(diff(t, formatText)))
+	})
+
+	t.Run("json", func(t *testing.T) {
+		var doc struct{ Broken, Fixed []diffEntry }
+		decode(t, diff(t, formatJSON), &doc)
+
+		var got []diffReference
+		for _, e := range doc.Fixed {
+			got = append(got, diffReference{e.From, e.To, e.Reason})
+		}
+		assert.Equal(t, want, got)
+		assert.Empty(t, doc.Broken)
+	})
+
+	t.Run("markdown", func(t *testing.T) {
+		out := diff(t, formatMarkdown)
+
+		assert.NotContains(t, out, "### Broken by this change")
+		if len(want) == 0 {
+			assert.NotContains(t, out, "broken reference")
+			return
+		}
+		assert.Contains(t, out, fmt.Sprintf("Fixes %d broken reference\n", len(want)))
+	})
+}
+
+// OLD skips a reference into "default" as external on its own, and reports it
+// with the CRD that only NEW has.
+func TestDiffCommand_ScopeFromNewCRD(t *testing.T) {
+	const account = "---\napiVersion: v1\nkind: ServiceAccount\nmetadata: {name: x, namespace: default}\n"
+	policy := scopeProd[:strings.Index(scopeProd, "---")]
+	before := policy + diffScopeSubjects
+
+	t.Run("NEW removes the subject", func(t *testing.T) {
+		assertDiffFixed(t, before, policy+diffScopeBinding+scopePolicyCRD, []diffReference{diffSubject})
+	})
+
+	t.Run("NEW declares the account", func(t *testing.T) {
+		assertDiffFixed(t, before, before+account+scopePolicyCRD, []diffReference{diffSubject})
+	})
+
+	t.Run("NEW still lacks the account", func(t *testing.T) {
+		assertDiffFixed(t, before, before+scopePolicyCRD, nil)
+	})
+
+	t.Run("neither has the CRD", func(t *testing.T) {
+		assertDiffFixed(t, before, policy+diffScopeBinding, nil)
 	})
 }
 
@@ -114,7 +181,7 @@ func TestDiffCommand_ClassOfRefsRules(t *testing.T) {
 	file := writeRefs(t, refs)
 
 	t.Run("broken", func(t *testing.T) {
-		assertDiffBroken(t, gadget+secrets, gadget, []brokenReference{
+		assertDiffBroken(t, gadget+secrets, gadget, []diffReference{
 			{from, "shop/Secret/a", "refs:unpinnedImage"},
 			{from, "shop/Secret/b", "refs:emptySelector"},
 			{from, "shop/Secret/c", "secretName"},
