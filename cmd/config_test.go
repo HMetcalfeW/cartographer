@@ -137,7 +137,10 @@ func TestLoadConfig_ClusterSettings(t *testing.T) {
 		{name: "local context alone", local: "cluster:\n  context: local-ctx\n", wantWarning: true},
 		{name: "local kubeconfig alone", local: "cluster:\n  kubeconfig: /local/kubeconfig\n", wantWarning: true},
 		{name: "local empty values set nothing", local: "cluster:\n  kubeconfig: \"\"\n  context: \"\"\n"},
-		{name: "mixed case keys", local: "Cluster:\n  KubeConfig: /local/kubeconfig\n", wantWarning: true},
+		{
+			name: "keys in another case", local: "Cluster:\n  KubeConfig: /local/kubeconfig\n",
+			wantErr: `unknown field "Cluster": use "cluster"`,
+		},
 		{
 			name:    "dotted keys",
 			local:   "cluster.kubeconfig: /local/kubeconfig\ncluster.context: local-ctx\n",
@@ -340,6 +343,10 @@ var badHomeConfigs = []struct {
 }{
 	{name: "malformed", content: "cluster: [\n", mode: 0o600, want: "did not find expected node content"},
 	{name: "unknown key", content: homeCluster + "output: dot\n", mode: 0o600, want: `unknown field "output"`},
+	{
+		name: "key in another case", content: "cluster:\n  Context: home-ctx\n", mode: 0o600,
+		want: `unknown field "cluster.Context": use "cluster.context"`,
+	},
 	{name: "unreadable", content: homeCluster, mode: 0o000, want: "permission denied"},
 }
 
@@ -672,6 +679,131 @@ current-context: current
 			assert.Equal(t, tc.namespaced, slices.ContainsFunc(paths, func(path string) bool {
 				return strings.Contains(path, "/namespaces/")
 			}), paths)
+		})
+	}
+}
+
+// configPlaces are the ways a command comes to read a config file.
+var configPlaces = []struct {
+	name string
+	// put writes content as the config file and returns its path and the
+	// arguments that name it.
+	put func(t *testing.T, s sandbox, content string) (path string, args []string)
+}{
+	{name: "--config", put: func(t *testing.T, _ sandbox, content string) (string, []string) {
+		t.Helper()
+		path := writeTestInput(t, content)
+		return path, []string{"--config", path}
+	}},
+	{name: "working directory", put: func(t *testing.T, s sandbox, content string) (string, []string) {
+		t.Helper()
+		path := filepath.Join(s.work, configName)
+		writeFile(t, path, content)
+		return path, nil
+	}},
+	{name: "home", put: func(t *testing.T, s sandbox, content string) (string, []string) {
+		t.Helper()
+		path := filepath.Join(s.home, configName)
+		writeFile(t, path, content)
+		return path, nil
+	}},
+	{name: "home beside a local file", put: func(t *testing.T, s sandbox, content string) (string, []string) {
+		t.Helper()
+		path := filepath.Join(s.home, configName)
+		writeFile(t, path, content)
+		writeFile(t, filepath.Join(s.work, configName), "exclude:\n  kinds: []\n")
+		return path, nil
+	}},
+}
+
+func TestMain_ConfigKeyInAnotherCase(t *testing.T) {
+	manifest := writeTestInput(t, multiResourceYAML)
+	commands := [][]string{
+		{"analyze", manifest},
+		{"check", manifest},
+		{"why", "Secret/db-creds", "-f", manifest},
+		{"diff", manifest, manifest},
+	}
+	contents := []struct {
+		name    string
+		content string
+	}{
+		{name: "alone", content: "Exclude:\n  kinds: [Secret]\n"},
+		{name: "beside the right one", content: "exclude:\n  kinds: []\nExclude:\n  kinds: [Secret]\n"},
+	}
+
+	for _, command := range commands {
+		for _, place := range configPlaces {
+			for _, tt := range contents {
+				t.Run(command[0]+"/"+place.name+"/"+tt.name, func(t *testing.T) {
+					s := isolate(t)
+					path, args := place.put(t, s, tt.content)
+
+					code, stdout, stderr := call("", append(slices.Clone(command), args...)...)
+
+					assert.Equal(t, exitError, code)
+					assert.Empty(t, stdout)
+					assert.Equal(t,
+						fmt.Sprintf("Error: config file %q: unknown field \"Exclude\": use \"exclude\"\n", path), stderr)
+				})
+			}
+		}
+	}
+}
+
+func TestReadConfig_KeysAreExact(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		// want is empty for a file that is accepted.
+		want string
+	}{
+		{name: "cluster", content: "Cluster: {}\n", want: `unknown field "Cluster": use "cluster"`},
+		{name: "exclude", content: "EXCLUDE: {}\n", want: `unknown field "EXCLUDE": use "exclude"`},
+		{name: "a key without a value", content: "Exclude:\n", want: `unknown field "Exclude": use "exclude"`},
+		{
+			name: "kubeconfig", content: "cluster:\n  kubeConfig: k\n",
+			want: `unknown field "cluster.kubeConfig": use "cluster.kubeconfig"`,
+		},
+		{
+			name: "context", content: "cluster:\n  context: a\n  Context: b\n",
+			want: `unknown field "cluster.Context": use "cluster.context"`,
+		},
+		{name: "kinds", content: "exclude:\n  Kinds: []\n", want: `unknown field "exclude.Kinds": use "exclude.kinds"`},
+		{
+			name: "names", content: "exclude:\n  names: []\n  NAMES: [a]\n",
+			want: `unknown field "exclude.NAMES": use "exclude.names"`,
+		},
+		// The decoder also takes a long s for an s.
+		{
+			name: "a letter that folds to another", content: "exclude:\n  kind\u017f: []\n",
+			want: "unknown field \"exclude.kind\u017f\": use \"exclude.kinds\"",
+		},
+		{
+			name: "a key that a merge brings in", content: "exclude: &e\n  kinds: []\ncluster:\n  <<: {Context: a}\n",
+			want: `unknown field "cluster.Context": use "cluster.context"`,
+		},
+		{
+			name:    "every key",
+			content: "cluster:\n  kubeconfig: K\n  context: C\nexclude:\n  kinds: [Secret]\n  names: [Web]\n",
+		},
+		{name: "a merge of exact keys", content: "cluster:\n  <<: {context: A}\n"},
+		{name: "empty file", content: ""},
+		{name: "null sections", content: "cluster:\nexclude:\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o600))
+
+			_, err := readConfig(path)
+
+			if tt.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err, fmt.Sprintf("config file %q: %s", path, tt.want))
 		})
 	}
 }

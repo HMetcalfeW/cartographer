@@ -89,6 +89,125 @@ func TestMain_UsageErrors(t *testing.T) {
 	}
 }
 
+// cobra prints help and succeeds for these.
+func TestMain_UnknownNameAfterHelpOrCompletion(t *testing.T) {
+	const (
+		helpHint       = "Run 'cartographer help --help' for usage.\n"
+		completionHint = "Run 'cartographer completion --help' for usage.\n"
+	)
+
+	tests := []struct {
+		args    []string
+		message string
+		hint    string
+	}{
+		{args: []string{"help", "nosuch"}, message: `unknown command "nosuch" for "cartographer"`, hint: helpHint},
+		{args: []string{"help", "analyz"}, message: "unknown command \"analyz\" for \"cartographer\"\n\nDid you mean this?\n\tanalyze\n", hint: helpHint},
+		{args: []string{"help", "nosuch", "check"}, message: `unknown command "nosuch" for "cartographer"`, hint: helpHint},
+		{args: []string{"help", "check", "nosuch"}, message: `unknown command "nosuch" for "cartographer check"`, hint: helpHint},
+		{args: []string{"help", "completion", "zhs"}, message: `unknown command "zhs" for "cartographer completion"`, hint: helpHint},
+		{args: []string{"help", "a\x1b[2J"}, message: `unknown command "a\x1b[2J" for "cartographer"`, hint: helpHint},
+		{args: []string{"completion", "zhs"}, message: `unknown command "zhs" for "cartographer completion"`, hint: completionHint},
+		{args: []string{"completion", "zhs", "--help"}, message: `unknown command "zhs" for "cartographer completion"`, hint: completionHint},
+		{args: []string{"completion", "-h", "zhs"}, message: `unknown command "zhs" for "cartographer completion"`, hint: completionHint},
+		{args: []string{"completion", "--help", "zhs"}, message: `unknown command "zhs" for "cartographer completion"`, hint: completionHint},
+		{args: []string{"completion", "-h", "zhs", "zsh"}, message: `unknown command "zhs" for "cartographer completion"`, hint: completionHint},
+		{args: []string{"completion", "--config", "x", "-h", "zhs"}, message: `unknown command "zhs" for "cartographer completion"`, hint: completionHint},
+		{args: []string{"completion", "-q", "zhs", "zsh"}, message: `unknown command "zhs" for "cartographer completion"`, hint: completionHint},
+		{args: []string{"completion", "zsh", "nosuch"}, message: `unknown command "nosuch" for "cartographer completion zsh"`, hint: "Run 'cartographer completion zsh --help' for usage.\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			code, stdout, stderr := run(t, "", tt.args...)
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t, "Error: "+tt.message+"\n"+tt.hint, stderr)
+		})
+	}
+}
+
+func TestMain_KnownNameAfterHelpOrCompletion(t *testing.T) {
+	// The help of a command, asked for in both ways.
+	for _, path := range [][]string{
+		{"analyze"}, {"check"}, {"why"}, {"diff"}, {"version"},
+		{"completion"}, {"completion", "zsh"},
+	} {
+		t.Run("help "+strings.Join(path, " "), func(t *testing.T) {
+			_, flagged, _ := run(t, "", append(slices.Clone(path), "--help")...)
+
+			code, stdout, stderr := run(t, "", append([]string{"help"}, path...)...)
+
+			assert.Equal(t, exitOK, code)
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, "cartographer "+strings.Join(path, " "))
+			assert.Equal(t, flagged, stdout)
+		})
+	}
+
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"help"}, want: "Usage:\n  cartographer [flags]\n"},
+		{args: []string{"help", "help"}, want: "Usage:\n  cartographer help [command] [flags]\n"},
+		// completion alone runs nothing, so its help names no flags of its own.
+		{args: []string{"completion"}, want: "Usage:\n  cartographer completion [command]\n"},
+		{args: []string{"completion", "bash"}, want: "# bash completion V2 for cartographer"},
+		{args: []string{"completion", "zsh"}, want: "#compdef cartographer\n"},
+		{args: []string{"completion", "fish"}, want: "# fish completion for cartographer"},
+		{args: []string{"completion", "powershell"}, want: "# powershell completion for cartographer"},
+		{args: []string{"__complete", "help", "che"}, want: "check\t"},
+		{args: []string{"__complete", "completion", "zs"}, want: "zsh\t"},
+	}
+
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			code, stdout, _ := run(t, "", tt.args...)
+
+			assert.Equal(t, exitOK, code)
+			assert.Contains(t, stdout, tt.want)
+		})
+	}
+}
+
+// A flag before a known name does not take the name for its value.
+func TestMain_FlagBeforeNameAfterHelpOrCompletion(t *testing.T) {
+	tests := []struct {
+		args []string
+		same []string
+	}{
+		{args: []string{"completion", "-h", "bash"}, same: []string{"completion", "bash", "--help"}},
+		{args: []string{"completion", "--help", "bash"}, same: []string{"completion", "bash", "--help"}},
+		{args: []string{"completion", "-h", "zsh"}, same: []string{"completion", "zsh", "--help"}},
+		{args: []string{"completion", "--help", "zsh"}, same: []string{"completion", "zsh", "--help"}},
+		{args: []string{"completion", "-h", "fish"}, same: []string{"completion", "fish", "--help"}},
+		{args: []string{"completion", "-h", "powershell"}, same: []string{"completion", "powershell", "--help"}},
+		{args: []string{"completion", "-q", "-h", "zsh"}, same: []string{"completion", "zsh", "--help"}},
+		{args: []string{"completion", "--config", "x", "-h", "zsh"}, same: []string{"completion", "zsh", "--help"}},
+		{args: []string{"completion", "--config", "x", "zsh"}, same: []string{"completion", "zsh"}},
+		{args: []string{"completion", "-h"}, same: []string{"completion"}},
+		{args: []string{"completion", "--config", "x"}, same: []string{"completion"}},
+		{args: []string{"help", "-q", "check"}, same: []string{"help", "check"}},
+		{args: []string{"help", "--config", "x", "check"}, same: []string{"help", "check"}},
+		{args: []string{"help", "-h", "check"}, same: []string{"help", "--help"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			wantCode, want, _ := run(t, "", tt.same...)
+			require.Equal(t, exitOK, wantCode)
+
+			code, stdout, stderr := run(t, "", tt.args...)
+
+			assert.Equal(t, exitOK, code)
+			assert.Empty(t, stderr)
+			assert.Equal(t, want, stdout)
+		})
+	}
+}
+
 // An empty value, as an unset shell variable gives, is not a flag left out.
 func TestMain_EmptyFlagValue(t *testing.T) {
 	manifest := writeTestInput(t, multiResourceYAML)
