@@ -51,8 +51,9 @@ const (
 	reasonUnreadable  = "unreadable"
 
 	// installAdvice starts what client-go adds to the error of a credential
-	// plugin that is not installed.
+	// plugin that is not installed, which pluginError starts.
 	installAdvice = "\n\nIt looks like you are trying to use a client-go credential plugin"
+	pluginError   = "getting credentials: exec: executable "
 )
 
 // client-go and its YAML decoder end some load errors with what they were
@@ -405,11 +406,13 @@ func onOneLine(err error) error {
 // keepingInstallAdvice is onOneLine for the error of a request. client-go lays
 // out its advice on a credential plugin that is not installed, the kubeconfig's
 // installHint included, over several lines, which stay. Each is escaped, as is
-// what comes before the advice, the plugin's name included, as one line.
+// what comes before the advice, the plugin's name included, as one line. Any
+// other error is one line: it can hold the advice's words in text of the server,
+// such as a name in its certificate.
 func keepingInstallAdvice(err error) error {
 	msg := err.Error()
 	at := strings.Index(msg, installAdvice)
-	if at < 0 {
+	if at < 0 || !strings.HasPrefix(msg, pluginError) {
 		return onOneLine(err)
 	}
 	lines := strings.Split(msg[at:], "\n")

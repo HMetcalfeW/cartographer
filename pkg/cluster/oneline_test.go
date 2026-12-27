@@ -154,24 +154,47 @@ func namedCertificate(t *testing.T, name string) tls.Certificate {
 }
 
 func TestFetch_UnreachableErrorIsOneLine(t *testing.T) {
-	t.Run("a name in the server's certificate", func(t *testing.T) {
-		certificate := namedCertificate(t, "a\n::error::x")
-		server := httptest.NewUnstartedServer(http.NotFoundHandler())
-		server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
-		server.Config.ErrorLog = log.New(io.Discard, "", 0)
-		server.StartTLS()
-		t.Cleanup(server.Close)
-		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]})
-		conn := connectTo(t, server.URL,
-			"certificate-authority-data: "+base64.StdEncoding.EncodeToString(ca), "tls-server-name: localhost")
+	certificates := []struct {
+		name string
+		// dnsName is the one in the server's certificate.
+		dnsName string
+		// otherCA has the kubeconfig trust another certificate than the server's.
+		otherCA bool
+		want    string
+	}{
+		{name: "a name in the server's certificate", dnsName: "a\n::error::x", want: `a\n::error::x`},
+		{
+			name:    "a name that holds the marker of the install advice",
+			dnsName: "a" + installAdvice + "\nError: forged line",
+			otherCA: true,
+			want: `a\n\nIt looks like you are trying to use a client-go credential plugin` +
+				`\nError: forged line`,
+		},
+	}
+	for _, tc := range certificates {
+		t.Run(tc.name, func(t *testing.T) {
+			certificate := namedCertificate(t, tc.dnsName)
+			server := httptest.NewUnstartedServer(http.NotFoundHandler())
+			server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+			server.Config.ErrorLog = log.New(io.Discard, "", 0)
+			server.StartTLS()
+			t.Cleanup(server.Close)
+			trusted := certificate
+			if tc.otherCA {
+				trusted = namedCertificate(t, "other")
+			}
+			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: trusted.Certificate[0]})
+			conn := connectTo(t, server.URL,
+				"certificate-authority-data: "+base64.StdEncoding.EncodeToString(ca), "tls-server-name: localhost")
 
-		_, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+			_, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
 
-		u, parseErr := url.Parse(server.URL)
-		require.NoError(t, parseErr)
-		require.EqualError(t, err, "cannot reach API server "+u.Host+": tls: failed to verify certificate: "+
-			`x509: certificate is valid for a\n::error::x, not localhost`)
-	})
+			u, parseErr := url.Parse(server.URL)
+			require.NoError(t, parseErr)
+			require.EqualError(t, err, "cannot reach API server "+u.Host+": tls: failed to verify certificate: "+
+				"x509: certificate is valid for "+tc.want+", not localhost")
+		})
+	}
 
 	t.Run("the path of a credential plugin", func(t *testing.T) {
 		path := writeFile(t, oneServer+"users:\n- name: admin\n  user:\n    exec:\n"+
