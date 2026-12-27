@@ -208,8 +208,8 @@ for format in png svg; do
     run -i --user "$OTHER_USER" --read-only "$IMAGE" analyze - -o "$format" --out - <"$WORK/complete.yaml"
     expect_image "$format as another user, read-only" "$format" "$WORK/out"
 
-    # cartographer drops what dot writes to stderr when dot succeeds, so a
-    # fontconfig warning shows only when dot runs by itself.
+    # cartographer logs what dot writes to stderr, so a fontconfig warning fails
+    # the runs above too. Running dot by itself shows that dot wrote it.
     run -i --entrypoint dot "$IMAGE" "-T$format" <"$WORK/graph.dot"
     expect_image "dot draws $format without a warning" "$format" "$WORK/out"
 
