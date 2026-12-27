@@ -96,7 +96,8 @@ func TestParseYAML_EverySafeProblemIsShown(t *testing.T) {
 			require.Error(t, err)
 
 			_, msg, _ := strings.Cut(err.Error(), ": ")
-			assert.Equal(t, tt.problem, msg[len(errorPosition.FindString(msg)):])
+			problem := msg[len(errorPosition.FindString(msg)):]
+			assert.Equal(t, tt.problem, strings.TrimSuffix(problem, versionHint))
 		})
 	}
 	assert.ElementsMatch(t, safeProblems, tested, "every listed problem needs an input here")

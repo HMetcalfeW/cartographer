@@ -1,0 +1,86 @@
+package cmd
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+// A list that was given a name still holds its objects, and one that holds them
+// under its metadata is refused.
+func TestAnalyzeCommand_NamedList(t *testing.T) {
+	const manifest = `
+apiVersion: apps/v1
+kind: DeploymentList
+metadata: {name: all}
+items:
+- metadata: {name: web}
+  spec: {template: {spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}}}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: creds}
+`
+	want := resources{present: []string{"Deployment/web", "Secret/creds"}, absent: []string{"DeploymentList"}}
+
+	assertEveryFormat(t, manifest, want, want)
+}
+
+func TestAnalyzeCommand_ResourceList(t *testing.T) {
+	const manifest = `
+apiVersion: config.kubernetes.io/v1
+kind: ResourceList
+functionConfig: {apiVersion: v1, kind: ConfigMap, metadata: {name: fn}}
+results: [{message: ok}]
+items:
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata: {name: web}
+  spec: {template: {spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}}}
+- {apiVersion: v1, kind: Secret, metadata: {name: creds}}
+`
+	want := resources{present: []string{"Deployment/web", "Secret/creds"}, absent: []string{"ConfigMap/fn"}}
+
+	assertEveryFormat(t, manifest, want, want)
+}
+
+func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "indented under metadata",
+			input: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  apiVersion: v1\n  kind: Secret\n",
+			want:  "ConfigMap has `kind`, `apiVersion` or `metadata` inside its metadata",
+		},
+		{
+			name:  "items under the metadata of a named list",
+			input: "apiVersion: v1\nkind: PodList\nmetadata:\n  name: all\n  items:\n  - metadata: {name: a}\n",
+			want:  "PodList has entries outside `items`",
+		},
+		{
+			name:  "the one item of a named list without its dash",
+			input: "apiVersion: v1\nkind: PodList\nmetadata: {name: all}\nitems:\n  metadata: {name: a}\n",
+			want:  "PodList items: expected a list, got a mapping",
+		},
+	}
+
+	for _, tt := range tests {
+		sources := map[string][]string{
+			"file":   {writeTestInput(t, tt.input)},
+			"folder": {writeDir(t, map[string]string{"a.yaml": tt.input})},
+			"stdin":  {"-"},
+		}
+		for source, args := range sources {
+			t.Run(tt.name+" "+source, func(t *testing.T) {
+				code, stdout, stderr := run(t, tt.input, append([]string{"analyze"}, args...)...)
+
+				assert.Equal(t, exitError, code)
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr, tt.want)
+			})
+		}
+	}
+}
