@@ -365,6 +365,50 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 	}
 }
 
+// JSON takes a tab for white space, and YAML refuses one on a line of its own.
+// What the decoder leaves unread there holds nothing to lose.
+func TestParseYAML_JSONThenBlankLines(t *testing.T) {
+	bodies := map[string]string{
+		"compact": strings.TrimSuffix(jsonA, "\n"),
+		"pretty":  "{\n  \"apiVersion\": \"v1\",\n  \"kind\": \"ConfigMap\",\n  \"metadata\": {\n    \"name\": \"a\"\n  }\n}",
+		"List":    "{\n  \"apiVersion\": \"v1\",\n  \"kind\": \"List\",\n  \"items\": [\n    " + jsonItemA + "\n  ]\n}",
+	}
+	tails := []string{"\n\t\n", "\n\t", "\n\n\t\n", "\n  \t\n", "\r\n\t\r\n"}
+
+	t.Run("read", func(t *testing.T) {
+		for name, body := range bodies {
+			for _, tail := range tails {
+				t.Run(fmt.Sprintf("%s then %q", name, tail), func(t *testing.T) {
+					assertReads(t, body+tail, "ConfigMap/a")
+				})
+			}
+		}
+		t.Run("two values", func(t *testing.T) {
+			assertReads(t, jsonA+jsonB+"\t\n", "ConfigMap/a", "ConfigMap/b")
+		})
+	})
+
+	t.Run("lost", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "a repeated kind, then a tab line", input: `{"apiVersion":"v1","kind":"A","kind":"B","metadata":{"name":"a"}}` + "\n\t\n"},
+			{
+				name:  "a List item that repeats a key, then a tab line",
+				input: `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"v1","kind":"A","metadata":{"name":"a"},"metadata":{"name":"b"}}]}` + "\n\t\n",
+			},
+			{name: "a marker, a tab line, then an object", input: cmA + "...\n\t\n" + cmB},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, lostMessage)
+			})
+		}
+	})
+}
+
 // Each `%` line of the quoted value could be where the document ends. Reading it
 // again from each of them takes minutes; reading it once, about a second.
 func TestParseYAML_ManyLinesLikeADocumentEnd(t *testing.T) {

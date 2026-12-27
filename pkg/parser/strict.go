@@ -139,6 +139,11 @@ func skipSpaceToNewline(data []byte) []byte {
 // holdsLostObject reports whether the decoder, which reads the first document of
 // piece, leaves an object of piece unread.
 func holdsLostObject(piece []byte) bool {
+	// A piece without text has nothing to lose, though yaml may fail on it: on a
+	// tab, which may follow a JSON value.
+	if isBlank(piece) {
+		return false
+	}
 	// The keys are those of piece as it is, which is what the decoder reads.
 	written, _ := readFirst(piece)
 	var read map[string]any
@@ -235,7 +240,13 @@ func endsFirstDocument(piece []byte, end, after int) bool {
 // holdsNoObject reports whether no object can be written in text, readable or
 // not: it has too few `:`, or only comments and the like.
 func holdsNoObject(text []byte) bool {
-	return bytes.Count(text, []byte(":")) < objectColons || !slices.ContainsFunc(yamlLines(text), holdsText)
+	return bytes.Count(text, []byte(":")) < objectColons || isBlank(text)
+}
+
+// isBlank reports whether no line of text holds more than a marker, comment,
+// directive or blank.
+func isBlank(text []byte) bool {
+	return !slices.ContainsFunc(yamlLines(text), holdsText)
 }
 
 // droppedBySeparator looks for a `---` line that takes an object with it. The

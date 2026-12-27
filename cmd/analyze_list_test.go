@@ -76,6 +76,30 @@ metadata: {name: creds}
 	}
 }
 
+// A line that holds only a tab may follow JSON.
+func TestAnalyzeCommand_JSONThenBlankLines(t *testing.T) {
+	const manifest = `{"apiVersion":"v1","kind":"List","items":[
+  {"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},
+   "spec":{"template":{"spec":{"containers":[{"name":"c","envFrom":[{"secretRef":{"name":"creds"}}]}]}}}},
+  {"apiVersion":"v1","kind":"Secret","metadata":{"name":"creds"}}
+]}` + "\n\t\n"
+	want := resources{present: []string{"Deployment/web", "Secret/creds"}}
+
+	sources := map[string]string{
+		"file":   writeTestInput(t, manifest),
+		"folder": writeDir(t, map[string]string{"a.json": manifest}),
+		"stdin":  "-",
+	}
+	for source, path := range sources {
+		t.Run(source, func(t *testing.T) {
+			code, stdout, stderr := run(t, manifest, "analyze", path, "-o", "json")
+
+			assert.Equal(t, exitOK, code, stderr)
+			assertNamed(t, []byte(stdout), want)
+		})
+	}
+}
+
 func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
 	tests := []struct {
 		name  string
