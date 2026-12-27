@@ -33,13 +33,9 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 // unmadeBy returns the IDs of what something in before makes and nothing in after
 // does, under the names that renamed gives.
 func unmadeBy(before, after Report, renamed map[string]string) map[string]bool {
-	still := make(map[string]bool, len(after.made))
-	for r := range after.made {
-		still[r.ID()] = true
-	}
 	unmade := make(map[string]bool)
-	for r := range before.made {
-		if id := cmp.Or(renamed[r.ID()], r.ID()); !still[id] {
+	for made := range before.made {
+		if id := cmp.Or(renamed[made], made); !after.made[id] {
 			unmade[id] = true
 		}
 	}
@@ -48,8 +44,8 @@ func unmadeBy(before, after Report, renamed map[string]string) map[string]bool {
 
 // underNewNames returns the findings of r, its copies, those that it skips for a
 // name that is filled in later, and those that it skips as external, under the
-// names that renamed gives. A skip for such a name is left out when unmade holds
-// its target.
+// names that renamed gives. A skip for such a name is left out when r had its
+// target made and unmade holds that.
 func underNewNames(
 	r Report, renamed map[string]string, unmade map[string]bool,
 ) (findings, copied, unmet []Finding, external map[Finding]bool) {
@@ -66,7 +62,8 @@ func underNewNames(
 		case whyExternal:
 			external[s.under(renamed)] = true
 		case whyPlaceholder:
-			if f := s.under(renamed); !unmade[f.To] {
+			// A renamed target that was made is not what has its new name already.
+			if f := s.under(renamed); !r.made[s.To] || !unmade[f.To] {
 				unmet = append(unmet, f)
 			}
 		}

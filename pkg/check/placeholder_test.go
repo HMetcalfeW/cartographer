@@ -760,6 +760,17 @@ func TestChanges_PlaceholderKeyMakerRemoved(t *testing.T) {
 			broken)
 		assert.Empty(t, fixed)
 	})
+	t.Run("the new hash was read before anything had it", func(t *testing.T) {
+		for _, name := range []string{"${A}", "a"} {
+			read, made := name+"-2456789bcd", name+"-fghkmt2456"
+			broken, fixed := changesBetween(t,
+				[]string{reads(read, "${K}"), declared(made, "other"), maker(made)},
+				[]string{reads(read, "${K}"), declared(read, "other")})
+
+			assert.Empty(t, broken, name)
+			assert.Empty(t, fixed, name)
+		}
+	})
 	t.Run("the maker follows the other hash", func(t *testing.T) {
 		broken, fixed := changesBetween(t,
 			[]string{reads(hashed, "${K}"), declared(hashed, "other"), maker(hashed)},
