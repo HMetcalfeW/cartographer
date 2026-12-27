@@ -49,16 +49,17 @@ func TestAnalyzeCommand_CustomKindList(t *testing.T) {
 	const manifest = `
 apiVersion: list.cloudflare.crossplane.io/v1alpha1
 kind: List
-metadata: {name: blocked}
+metadata: {name: blocked, ownerReferences: [{apiVersion: v1, kind: Secret, name: creds}]}
 spec: {forProvider: {kind: ip}}
 ---
 apiVersion: v1
 kind: Secret
 metadata: {name: creds}
 `
-	want := resources{present: []string{"List/blocked", "Secret/creds"}}
+	ids := resources{present: []string{"List.list.cloudflare.crossplane.io/blocked", "Secret/creds"}}
+	drawn := resources{present: []string{"blocked", "Secret/creds"}}
 
-	assertEveryFormat(t, manifest, want, want)
+	assertEveryFormat(t, manifest, ids, drawn)
 
 	sources := map[string]string{
 		"file":   writeTestInput(t, manifest),
@@ -67,10 +68,10 @@ metadata: {name: creds}
 	}
 	for source, path := range sources {
 		t.Run(source, func(t *testing.T) {
-			code, stdout, stderr := run(t, manifest, "analyze", path, "--output-format", "json")
+			code, stdout, stderr := run(t, manifest, "analyze", path, "-o", "json")
 
 			assert.Equal(t, exitOK, code, stderr)
-			assertNamed(t, []byte(stdout), want)
+			assertNamed(t, []byte(stdout), ids)
 		})
 	}
 }
