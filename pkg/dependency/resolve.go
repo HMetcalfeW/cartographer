@@ -28,7 +28,8 @@ type reference struct {
 // resolve returns the object that ref means: the declared one in its namespace;
 // else the only declared one whose namespace, or ref's, was not written; else
 // an undeclared object in ref's namespace. The second rule exists because
-// charts often write the namespace on only some objects. A loose reference may
+// charts often write the namespace on only some objects. The built-in API
+// groups count as one, as they do in an ID. A loose reference may
 // also match another group, but never the object that holds it, and not when
 // its own group is already ambiguous. Matches in ref's namespace come before
 // unwritten ones, and several of the former are ambiguous too.
@@ -45,12 +46,24 @@ func (b *builder) resolve(ref reference) Ref {
 	if b.isDeclared(to) {
 		return to
 	}
-
-	unwritten := func(r Ref) bool {
-		return to.Namespace != "" && r.Namespace != "" && (ref.namespace == "" || b.declared[r])
-	}
 	candidates := b.byName[nameKey{to.Kind, to.Name}]
-	exact := matching(candidates, func(r Ref) bool { return r.Group == to.Group && unwritten(r) })
+	// Declared under another built-in group, it has the same ID.
+	if slices.ContainsFunc(candidates, func(r Ref) bool { return r.ID() == to.ID() }) {
+		return to
+	}
+
+	// Under whichever group a declaration wrote the namespace, it is written.
+	written := make(map[string]bool, len(candidates))
+	for _, r := range candidates {
+		written[r.ID()] = written[r.ID()] || !b.declared[r]
+	}
+	unwritten := func(r Ref) bool {
+		return to.Namespace != "" && r.Namespace != "" && (ref.namespace == "" || !written[r.ID()])
+	}
+	sameGroup := func(r Ref) bool {
+		return r.Group == to.Group || BuiltInGroup(r.Group) && BuiltInGroup(to.Group)
+	}
+	exact := onePerObject(matching(candidates, func(r Ref) bool { return sameGroup(r) && unwritten(r) }))
 	if len(exact) == 1 {
 		return exact[0]
 	}
@@ -88,6 +101,12 @@ func (b *builder) resolveClusterWide(to Ref, looseGroup bool) Ref {
 	}
 	to.Namespace = ""
 	return to
+}
+
+// onePerObject leaves one of the Refs that share an ID. It reorders refs.
+func onePerObject(refs []Ref) []Ref {
+	slices.SortFunc(refs, compareRefs)
+	return slices.CompactFunc(refs, func(a, b Ref) bool { return a.ID() == b.ID() })
 }
 
 // matching returns the Refs that fit.

@@ -436,3 +436,88 @@ func TestBuild_Resolve_LooseLimits(t *testing.T) {
 		},
 	})
 }
+
+// An ID leaves out a built-in API group, so these groups are one when the
+// namespace is guessed.
+func TestBuild_Resolve_BuiltInGroups(t *testing.T) {
+	vpa := func(namespace, ref string) string {
+		return object("autoscaling.k8s.io/v1", "VerticalPodAutoscaler", "v", namespace, "spec: {targetRef: "+ref+"}")
+	}
+	hpa := func(namespace string) string {
+		return object("autoscaling/v2", "HorizontalPodAutoscaler", "h", namespace,
+			"spec: {scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: web}}")
+	}
+	dep := func(apiVersion, namespace string) string { return object(apiVersion, "Deployment", "web", namespace) }
+	const (
+		appsDeployment = "{apiVersion: apps/v1, kind: Deployment, name: web}"
+		old            = "extensions/v1beta1"
+	)
+	targets := func(from, to string) []string {
+		return []string{from + "/VerticalPodAutoscaler/v -targetRef-> " + to + "/Deployment/web"}
+	}
+	scales := func(from, to string) []string {
+		return []string{from + "/HorizontalPodAutoscaler/h -scaleTargetRef-> " + to + "/Deployment/web"}
+	}
+
+	runResolveCases(t, []resolveCase{
+		{
+			name:     "VPA without a namespace, old group in prod",
+			manifest: vpa("", appsDeployment) + dep(old, "prod"),
+			want:     targets("default", "prod"),
+		},
+		{
+			name:     "VPA in prod, old group without a namespace",
+			manifest: vpa("prod", appsDeployment) + dep(old, ""),
+			want:     targets("prod", "default"),
+		},
+		{name: "HPA without a namespace, old group in prod", manifest: hpa("") + dep(old, "prod"), want: scales("default", "prod")},
+		{name: "HPA in prod, old group without a namespace", manifest: hpa("prod") + dep(old, ""), want: scales("prod", "default")},
+		{
+			name:     "declared under two groups is one candidate",
+			manifest: vpa("prod", appsDeployment) + dep("apps/v1", "") + dep(old, ""),
+			want:     targets("prod", "default"),
+		},
+		{
+			name:     "a namespace written under one group counts as written",
+			manifest: vpa("prod", appsDeployment) + dep(old, "") + dep("apps/v1", "default"),
+			want:     targets("prod", "prod"),
+			phantom:  []string{"prod/Deployment/web"},
+		},
+		{
+			name:     "two namespaces are two candidates",
+			manifest: vpa("", appsDeployment) + dep(old, "dev") + dep("apps/v1", "prod"),
+			want:     targets("default", "default"),
+			phantom:  []string{"default/Deployment/web"},
+		},
+		{
+			name:     "the namespace of the reference comes before an unwritten one",
+			manifest: vpa("prod", appsDeployment) + dep(old, "prod") + dep("apps/v1", ""),
+			want:     targets("prod", "prod"),
+		},
+		{
+			name:     "and so for a loose reference",
+			manifest: hpa("prod") + dep(old, "prod") + dep("apps/v1", ""),
+			want:     scales("prod", "prod"),
+		},
+		{
+			name:     "a custom Deployment is another kind",
+			manifest: vpa("", appsDeployment) + dep("example.com/v1", "prod"),
+			want:     targets("default", "default"),
+			phantom:  []string{"default/Deployment/web"},
+		},
+		{
+			name: "a Knative Service is not the core one",
+			manifest: vpa("", "{kind: Service, name: web}") +
+				object("serving.knative.dev/v1", "Service", "web", "prod"),
+			want:    []string{"default/VerticalPodAutoscaler/v -targetRef-> default/Service/web"},
+			phantom: []string{"default/Service/web"},
+		},
+		{
+			name: "an Istio Gateway is not the Gateway API one",
+			manifest: vpa("", "{kind: Gateway, name: web}") +
+				object("networking.istio.io/v1", "Gateway", "web", "prod"),
+			want:    []string{"default/VerticalPodAutoscaler/v -targetRef-> default/Gateway/web"},
+			phantom: []string{"default/Gateway/web"},
+		},
+	})
+}
