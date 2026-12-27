@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -40,6 +41,7 @@ var (
 	}
 
 	persistentVolumeKind = schema.GroupKind{Kind: "PersistentVolume"}
+	crdKind              = schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}
 
 	// whyOrder is the order in which the escapes apply.
 	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated, whyBaselined}
@@ -68,6 +70,8 @@ var (
 		"ClusterRole/system:*",
 		"PriorityClass/system-cluster-critical",
 		"PriorityClass/system-node-critical",
+		// The API server makes it, to be reached from inside the cluster.
+		"default/Service/kubernetes",
 		"kube-system/Role/extension-apiserver-authentication-reader",
 		"kube-system/ConfigMap/extension-apiserver-authentication",
 		// The cluster's own default bindings name these, and they often do not exist.
@@ -157,7 +161,13 @@ type candidate struct {
 }
 
 func (c candidate) finding() Finding {
-	return Finding{From: c.from.ID(), To: c.to.ID(), Reason: c.reason.Name}
+	reason := c.reason.Name
+	// A refs file names a reason after its field. The reference must not be taken
+	// for the warning of an opt-in rule that has that name.
+	if _, taken := optInRuleOf(reason); taken {
+		reason = "refs:" + reason
+	}
+	return Finding{From: c.from.ID(), To: c.to.ID(), Reason: reason}
 }
 
 // partCandidate is something that from reads of to, which is declared without
@@ -179,7 +189,8 @@ type targetLink struct {
 type checker struct {
 	opts     Options
 	declared map[dependency.Ref]bool
-	// namespaces and clusterKinds say what the input has any of.
+	// namespaces and clusterKinds say what the input has any of. An object that
+	// may be cluster-scoped says nothing of a namespace.
 	namespaces   map[string]bool
 	clusterKinds map[schema.GroupKind]bool
 	ignores      map[dependency.Ref][]dependency.Pattern
@@ -288,6 +299,7 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 	for _, e := range g.Edges {
 		c.index(e)
 	}
+	withCRD := kindsWithCRD(g)
 	for _, n := range g.Nodes {
 		// A derived graph may have left out the maker and its link.
 		if n.Created {
@@ -301,12 +313,43 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 			c.clusterKinds[n.GroupKind] = true
 			continue
 		}
-		c.namespaces[n.Namespace] = true
+		if !mayBeClusterScoped(g, n.Ref, withCRD) {
+			c.namespaces[n.Namespace] = true
+		}
 	}
 	for _, f := range opts.Baseline {
 		c.baseline[f] = true
 	}
 	return c
+}
+
+// kindsWithCRD returns the kinds that a CustomResourceDefinition of g defines.
+func kindsWithCRD(g *dependency.Graph) map[schema.GroupKind]bool {
+	kinds := make(map[schema.GroupKind]bool)
+	for _, n := range g.Nodes {
+		if n.GroupKind != crdKind {
+			continue
+		}
+		for _, obj := range g.Objects(n.Ref) {
+			group, _, _ := unstructured.NestedString(obj.Object, "spec", "group")
+			kind, _, _ := unstructured.NestedString(obj.Object, "spec", "names", "kind")
+			kinds[schema.GroupKind{Group: group, Kind: kind}] = true
+		}
+	}
+	return kinds
+}
+
+// mayBeClusterScoped reports whether r, which the graph puts in a namespace, is
+// of a custom kind that may have none: neither its CRD nor a written namespace
+// says that it has one.
+func mayBeClusterScoped(g *dependency.Graph, r dependency.Ref, withCRD map[schema.GroupKind]bool) bool {
+	if dependency.BuiltInGroup(r.Group) || withCRD[r.GroupKind] {
+		return false
+	}
+	objs := g.Objects(r)
+	return len(objs) > 0 && !slices.ContainsFunc(objs, func(obj *unstructured.Unstructured) bool {
+		return obj.GetNamespace() != ""
+	})
 }
 
 // index records what e links.
@@ -352,7 +395,7 @@ func (c *checker) escape(x candidate) string {
 		return whyOptional
 	case c.opts.Read != nil && !c.opts.Read(x.to.GroupKind):
 		return whyUnread
-	case c.external(x.to):
+	case c.external(x.from, x.to):
 		return whyExternal
 	case c.created(x.to):
 		return whyCreated
@@ -410,15 +453,16 @@ func (c *checker) readsPodSources() bool {
 }
 
 // external reports whether the input has nothing that would suggest it is meant
-// to hold r.
-func (c *checker) external(r dependency.Ref) bool {
+// to hold r, which from refers to. It is always meant to hold the namespace of
+// from.
+func (c *checker) external(from, r dependency.Ref) bool {
 	if c.opts.Complete {
 		return false
 	}
 	if r.Namespace == "" {
 		return !c.clusterKinds[r.GroupKind]
 	}
-	return !c.namespaces[r.Namespace]
+	return r.Namespace != from.Namespace && !c.namespaces[r.Namespace]
 }
 
 func matchesAny(patterns []dependency.Pattern, r dependency.Ref) bool {

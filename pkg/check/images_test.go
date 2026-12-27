@@ -57,6 +57,14 @@ func TestRun_ImageStrings(t *testing.T) {
 		{name: "registry port with a digest", yaml: "registry.local:5000/nginx" + digest},
 		{name: "upper case without a tag", yaml: "Example.COM/Nginx", want: "Example.COM/Nginx"},
 		{name: "a tag in upper case is another tag", yaml: "nginx:LATEST"},
+		{name: "trailing space after latest", yaml: `"nginx:latest "`, want: "nginx:latest "},
+		{name: "trailing line break after latest", yaml: `"nginx:latest\n"`, want: "nginx:latest\n"},
+		{name: "spaces around latest", yaml: `" nginx:latest\t"`, want: " nginx:latest\t"},
+		{name: "spaces around no tag", yaml: `" nginx "`, want: " nginx "},
+		{name: "trailing space after a version", yaml: `"nginx:1.27 "`},
+		{name: "spaces around a version", yaml: `" registry.local:5000/nginx:1.27 "`},
+		{name: "trailing space after a digest", yaml: `"nginx` + digest + ` "`},
+		{name: "only white space", yaml: `"  "`, want: "  "},
 		{name: "empty", yaml: `""`},
 		{name: "null", yaml: "null"},
 		{name: "a number", yaml: "5"},
@@ -271,25 +279,119 @@ func TestRun_ImagesOfOwners(t *testing.T) {
 	})
 
 	template := "{template: {spec: " + appSpec + "}}"
-	workload := func(kind, name, owner, spec string) string {
-		return fmt.Sprintf("apiVersion: x/v1\nkind: %s\nmetadata: {name: %s, namespace: shop, ownerReferences: [%s]}\nspec: %s\n",
-			kind, name, owner, spec)
+	workload := func(apiVersion, kind, name, owner, spec string) string {
+		return fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata: {name: %s, namespace: shop, ownerReferences: [%s]}\nspec: %s\n",
+			apiVersion, kind, name, owner, spec)
 	}
-	for _, pair := range [][2]string{
-		{"Deployment", "ReplicaSet"}, {"DaemonSet", "Pod"}, {"Job", "Pod"}, {"ReplicaSet", "Pod"}, {"StatefulSet", "Pod"},
-	} {
-		t.Run(pair[0]+" makes "+pair[1], func(t *testing.T) {
+	ownerOf := func(apiVersion, kind, name string) string {
+		return fmt.Sprintf("{apiVersion: %s, kind: %s, name: %s, uid: u}", apiVersion, kind, name)
+	}
+	pairs := []struct{ ownerVersion, owner, madeVersion, made string }{
+		{"apps/v1", "Deployment", "apps/v1", "ReplicaSet"},
+		{"apps/v1", "DaemonSet", "v1", "Pod"},
+		{"batch/v1", "Job", "v1", "Pod"},
+		{"apps/v1", "ReplicaSet", "v1", "Pod"},
+		{"apps/v1", "StatefulSet", "v1", "Pod"},
+		// The group that apps took over from.
+		{"extensions/v1beta1", "Deployment", "extensions/v1beta1", "ReplicaSet"},
+		{"extensions/v1beta1", "Deployment", "apps/v1", "ReplicaSet"},
+		{"apps/v1", "Deployment", "extensions/v1beta1", "ReplicaSet"},
+		{"extensions/v1beta1", "DaemonSet", "v1", "Pod"},
+	}
+	for _, pair := range pairs {
+		t.Run(pair.ownerVersion+" "+pair.owner+" makes "+pair.madeVersion+" "+pair.made, func(t *testing.T) {
 			spec := template
-			if pair[1] == "Pod" {
+			if pair.made == "Pod" {
 				spec = appSpec
 			}
-			owner := fmt.Sprintf("{apiVersion: x/v1, kind: %s, name: o, uid: u}", pair[0])
 
-			report := check.Run(build(t, workload(pair[0], "o", "", template), workload(pair[1], "made", owner, spec)), images)
+			report := check.Run(build(t, workload(pair.ownerVersion, pair.owner, "o", "", template),
+				workload(pair.madeVersion, pair.made, "made", ownerOf(pair.ownerVersion, pair.owner, "o"), spec)), images)
 
-			assertFindings(t, report, unpinnedImage("shop/"+pair[0]+"/o", "app"))
+			assertFindings(t, report, unpinnedImage("shop/"+pair.owner+"/o", "app"))
 		})
 	}
+
+	// A custom kind that shares a name with one that a controller makes is not
+	// made by it. Else the two would leave their images to each other, and
+	// neither would be reported. What it owns is still a copy.
+	t.Run("a custom kind called Pod owns its owner", func(t *testing.T) {
+		custom := workload("example.com/v1", "Pod", "p", ownerOf("apps/v1", "ReplicaSet", "r"), appSpec)
+		set := workload("apps/v1", "ReplicaSet", "r", ownerOf("example.com/v1", "Pod", "p"), template)
+
+		report := check.Run(build(t, set, custom), images)
+
+		assertFindings(t, report, unpinnedImage("shop/Pod.example.com/p", "app"))
+	})
+
+	t.Run("a custom kind called Job under a CronJob", func(t *testing.T) {
+		custom := workload("example.com/v1", "Job", "j", ownerOf("batch/v1", "CronJob", "backup"), template)
+
+		report := check.Run(build(t, cronJob, custom), images)
+
+		assertFindings(t, report, fromCronJob, unpinnedImage("shop/Job.example.com/j", "app"))
+	})
+
+	deployment := workload("apps/v1", "Deployment", "web", "", template)
+	set := workload("apps/v1", "ReplicaSet", "web-1", ownerOf("apps/v1", "Deployment", "web"), template)
+	replica := workload("v1", "Pod", "web-1-x", ownerOf("apps/v1", "ReplicaSet", "web-1"), appSpec)
+	fromDeployment := unpinnedImage("shop/Deployment/web", "app")
+	fromSet := unpinnedImage("shop/ReplicaSet/web-1", "app")
+	fromReplica := unpinnedImage("shop/Pod/web-1-x", "app")
+
+	excludedChains := []struct {
+		name     string
+		excluded []string
+		findings []check.Finding
+		skipped  []check.Finding
+	}{
+		{
+			name:     "an excluded middle controller",
+			excluded: []string{"shop/ReplicaSet/web-1"},
+			findings: []check.Finding{fromDeployment},
+		},
+		{
+			name:     "an excluded top controller",
+			excluded: []string{"shop/Deployment/web"},
+			findings: []check.Finding{fromSet},
+			skipped:  []check.Finding{fromDeployment},
+		},
+		{
+			name:     "every controller excluded",
+			excluded: []string{"shop/Deployment/web", "shop/ReplicaSet/web-1"},
+			findings: []check.Finding{fromReplica},
+			skipped:  []check.Finding{fromDeployment, fromSet},
+		},
+		{
+			name:     "an excluded pod under an excluded controller",
+			excluded: []string{"shop/ReplicaSet/web-1", "shop/Pod/web-1-x"},
+			findings: []check.Finding{fromDeployment},
+		},
+	}
+	for _, tt := range excludedChains {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, deployment, set, replica),
+				check.Options{Images: true, Excluded: only(tt.excluded...)})
+
+			assertFindings(t, report, tt.findings...)
+			var skips []check.Skip
+			for _, f := range tt.skipped {
+				skips = append(skips, check.Skip{Finding: f, Why: "excluded"})
+			}
+			assertSkips(t, report, skips...)
+		})
+	}
+
+	// The pod did not get the image through a controller that lacks it.
+	t.Run("an excluded middle controller with another image", func(t *testing.T) {
+		other := strings.Replace(set, "image: app", "image: old", 1)
+
+		report := check.Run(build(t, deployment, other, replica),
+			check.Options{Images: true, Excluded: only("shop/ReplicaSet/web-1")})
+
+		assertFindings(t, report, fromDeployment, fromReplica)
+		assertSkips(t, report, check.Skip{Finding: unpinnedImage("shop/ReplicaSet/web-1", "old"), Why: "excluded"})
+	})
 
 	// The operator of a custom workload, such as an Argo Rollout, copies its pod
 	// template to what it owns.
