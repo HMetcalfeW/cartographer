@@ -26,6 +26,9 @@ var (
 
 	// workloadGroups are the groups of the built-in kinds that have pods.
 	workloadGroups = []string{"", "apps", "batch"}
+	// legacyConfigKind is OpenShift's DeploymentConfig in the core group, where
+	// it is served too.
+	legacyConfigKind = schema.GroupKind{Kind: "DeploymentConfig"}
 	// runOnce holds the kinds whose pods are not kept running.
 	runOnce = map[schema.GroupKind]bool{
 		{Kind: "Pod"}:                     true,
@@ -71,6 +74,12 @@ type podPorts struct {
 	// owned is set when another source of the same Service that can be blamed is
 	// its owner.
 	owned bool
+}
+
+// isCustom reports whether gk is a kind that an operator serves, and no
+// built-in controller.
+func isCustom(gk schema.GroupKind) bool {
+	return gk == legacyConfigKind || !slices.Contains(workloadGroups, gk.Group)
 }
 
 // missingPorts returns the ports that are named and not there.
@@ -360,8 +369,7 @@ func sourcesWithout(sources []dependency.Ref, pods []podPorts, name string) []de
 	highest := 1
 	for i, p := range pods {
 		// The operator of a custom kind may add the port.
-		custom := !slices.Contains(workloadGroups, sources[i].Group)
-		if slices.Contains(p.names, name) || custom && !p.declares {
+		if slices.Contains(p.names, name) || isCustom(sources[i].GroupKind) && !p.declares {
 			return nil
 		}
 		if p.owned {

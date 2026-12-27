@@ -343,47 +343,49 @@ func TestRun_ImagesOfOwners(t *testing.T) {
 		assertSkips(t, report, check.Skip{Finding: fromController, Why: "excluded"})
 	})
 
-	const openShift = "apps.openshift.io/v1"
-	config := workload(openShift, "DeploymentConfig", "web", "", template)
-	ownedByConfig := ownerOf(openShift, "DeploymentConfig", "web")
+	ownedByConfig := ownerOf(openShiftVersion, "DeploymentConfig", "web")
 	revision := workload("v1", "ReplicationController", "web-1", ownedByConfig, template)
 	revisionPod := workload("v1", "Pod", "web-1-x", ownerOf("v1", "ReplicationController", "web-1"), appSpec)
-	fromConfig := unpinnedImage("shop/DeploymentConfig.apps.openshift.io/web", "app")
 	fromRevision := unpinnedImage("shop/ReplicationController/web-1", "app")
 
-	revisions := []struct {
-		name      string
-		manifests []string
-		findings  []check.Finding
-	}{
-		{
-			name:      "a DeploymentConfig makes a ReplicationController and its Pod",
-			manifests: []string{config, revision, revisionPod},
-			findings:  []check.Finding{fromConfig},
-		},
-		{
-			name:      "a ReplicationController that nothing owns",
-			manifests: []string{config, workload("v1", "ReplicationController", "web-1", "", template)},
-			findings:  []check.Finding{fromConfig, fromRevision},
-		},
-		{
-			name:      "a ReplicationController whose owner is not in the input",
-			manifests: []string{revision},
-			findings:  []check.Finding{fromRevision},
-		},
-		{
-			name: "a ReplicationController with a second image",
-			manifests: []string{config, workload("v1", "ReplicationController", "web-1", ownedByConfig,
-				"{template: {spec: "+bothSpec+"}}")},
-			findings: []check.Finding{fromConfig, unpinnedImage("shop/ReplicationController/web-1", "sidecar")},
-		},
-	}
-	for _, tt := range revisions {
-		t.Run(tt.name, func(t *testing.T) {
-			report := check.Run(build(t, tt.manifests...), images)
+	for _, dc := range deploymentConfigs {
+		config := workload(dc.apiVersion, "DeploymentConfig", "web", "", template)
+		fromConfig := unpinnedImage(dc.id, "app")
 
-			assertFindings(t, report, tt.findings...)
-		})
+		revisions := []struct {
+			name      string
+			manifests []string
+			findings  []check.Finding
+		}{
+			{
+				name:      "a DeploymentConfig makes a ReplicationController and its Pod",
+				manifests: []string{config, revision, revisionPod},
+				findings:  []check.Finding{fromConfig},
+			},
+			{
+				name:      "a ReplicationController that nothing owns",
+				manifests: []string{config, workload("v1", "ReplicationController", "web-1", "", template)},
+				findings:  []check.Finding{fromConfig, fromRevision},
+			},
+			{
+				name:      "a ReplicationController whose owner is not in the input",
+				manifests: []string{revision},
+				findings:  []check.Finding{fromRevision},
+			},
+			{
+				name: "a ReplicationController with a second image",
+				manifests: []string{config, workload("v1", "ReplicationController", "web-1", ownedByConfig,
+					"{template: {spec: "+bothSpec+"}}")},
+				findings: []check.Finding{fromConfig, unpinnedImage("shop/ReplicationController/web-1", "sidecar")},
+			},
+		}
+		for _, tt := range revisions {
+			t.Run(dc.apiVersion+" "+tt.name, func(t *testing.T) {
+				report := check.Run(build(t, tt.manifests...), images)
+
+				assertFindings(t, report, tt.findings...)
+			})
+		}
 	}
 
 	// A custom kind that shares a name with one that a controller makes is not

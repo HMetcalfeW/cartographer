@@ -11,26 +11,31 @@ import (
 // those broken in before that after no longer has. complete is after run with
 // Options.Complete, and d is what Compare found between the two.
 func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed []dependency.ReferenceChange) {
-	old, external := underNewNames(before, d.Renamed())
+	old, copied, external := underNewNames(before, d.Renamed())
 	gone := make(map[string]bool, len(d.RemovedNodes))
 	for _, r := range d.RemovedNodes {
 		gone[r.ID()] = true
 	}
 	now := slices.Concat(after.Findings, removedExternals(after, complete, gone))
-	return newlyBroken(old, external, now, after), noLongerBroken(old, after, d.RemovedLinks, gone)
+	// What before lists only once was broken in its copies too.
+	broken = newlyBroken(slices.Concat(old, copied), external, now, after)
+	return broken, noLongerBroken(old, after, d.RemovedLinks, gone)
 }
 
-// underNewNames returns the findings of r, and those that it skips as external,
-// under the names that renamed gives.
-func underNewNames(r Report, renamed map[string]string) (findings []Finding, external map[Finding]bool) {
+// underNewNames returns the findings of r, its copies, and those that it skips
+// as external, under the names that renamed gives.
+func underNewNames(r Report, renamed map[string]string) (findings, copied []Finding, external map[Finding]bool) {
 	moved := func(f Finding) Finding {
 		f.From = cmp.Or(renamed[f.From], f.From)
 		f.To = cmp.Or(renamed[f.To], f.To)
 		return f
 	}
-	findings = make([]Finding, len(r.Findings))
-	for i, f := range r.Findings {
-		findings[i] = moved(f)
+	all := func(found []Finding) []Finding {
+		out := make([]Finding, len(found))
+		for i, f := range found {
+			out[i] = moved(f)
+		}
+		return out
 	}
 	external = make(map[Finding]bool)
 	for _, s := range r.Skipped {
@@ -38,7 +43,7 @@ func underNewNames(r Report, renamed map[string]string) (findings []Finding, ext
 			external[moved(s.Finding)] = true
 		}
 	}
-	return findings, external
+	return all(r.Findings), all(r.copies), external
 }
 
 // newlyBroken returns what of now was neither broken before, as old, nor
@@ -76,7 +81,7 @@ func noLongerBroken(old []Finding, after Report, unlinked []dependency.Link, gon
 	for _, s := range after.Skipped {
 		remains(s.Finding)
 	}
-	for _, f := range after.Findings {
+	for _, f := range slices.Concat(after.Findings, after.copies) {
 		remains(f)
 	}
 	// A link has the form of a finding about a whole object.

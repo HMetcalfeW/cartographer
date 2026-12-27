@@ -145,6 +145,10 @@ type Report struct {
 	// Sources says, by ID, where objects are first declared. The outputs give a
 	// finding and a skip the location of its From.
 	Sources map[string]parser.Source
+	// copies holds the findings left out because they repeat one about a
+	// controller. Their objects have the reference all the same, which Changes
+	// needs.
+	copies []Finding
 }
 
 // Options adjusts Run.
@@ -235,11 +239,7 @@ func Run(g *dependency.Graph, opts Options) Report {
 		Sources: sourcesByID(g, opts.Sources)}
 
 	matched := make(map[Finding]bool)
-	for _, x := range c.candidates(g) {
-		f := x.finding()
-		matched[f] = true
-		report.add(f, c.escape(x))
-	}
+	c.addCandidates(&report, matched, c.candidates(g))
 	c.addParts(&report, matched, c.missingKeys(g))
 	c.addParts(&report, matched, slices.Concat(c.missingPorts(g), missingProbePorts(g), c.missingMonitorPorts(g)))
 	c.addParts(&report, matched, missingSections(g))
@@ -291,6 +291,22 @@ func (r *Report) add(f Finding, why string) {
 	r.Findings = append(r.Findings, f)
 }
 
+// addCandidates files the references to objects that the input lacks, and marks
+// each in matched.
+func (c *checker) addCandidates(report *Report, matched map[Finding]bool, found []candidate) {
+	needed := make(map[Finding]bool, len(found))
+	for _, x := range found {
+		if !x.reason.Optional {
+			needed[x.finding()] = true
+		}
+	}
+	for _, x := range found {
+		f := x.finding()
+		matched[f] = true
+		c.file(report, needed, x.from, f, c.escape(x))
+	}
+}
+
 // addParts files the candidates of one rule, sorted and each finding once, and
 // marks each in matched.
 func (c *checker) addParts(report *Report, matched map[Finding]bool, found []partCandidate) {
@@ -301,10 +317,38 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 			cmp.Compare(x.Section, y.Section))
 	})
 	found = slices.CompactFunc(found, func(a, b partCandidate) bool { return a.finding == b.finding })
+	needed := make(map[Finding]bool, len(found))
+	for _, x := range found {
+		needed[x.finding] = true
+	}
 	for _, x := range found {
 		matched[x.finding] = true
-		report.add(x.finding, c.partEscape(x))
+		c.file(report, needed, x.from, x.finding, c.partEscape(x))
 	}
+}
+
+// file adds f, which is about from, to report. A finding that only repeats one
+// about a controller of from is kept aside. A skip stays listed.
+func (c *checker) file(report *Report, needed map[Finding]bool, from dependency.Ref, f Finding, why string) {
+	if why == "" && c.repeats(needed, from, f) {
+		report.copies = append(report.copies, f)
+		return
+	}
+	report.add(f, why)
+}
+
+// repeats reports whether a controller of from needs what f says that from
+// needs, as a DeploymentConfig does for its ReplicationControllers.
+func (c *checker) repeats(needed map[Finding]bool, from dependency.Ref, f Finding) bool {
+	return c.givenByController(from, func(owner dependency.Ref) bool {
+		same := f
+		same.From = owner.ID()
+		// A probe names a port of the object that has it.
+		if f.To == f.From {
+			same.To = same.From
+		}
+		return needed[same]
+	})
 }
 
 func newChecker(g *dependency.Graph, opts Options) *checker {
