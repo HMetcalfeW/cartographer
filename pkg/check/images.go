@@ -21,6 +21,7 @@ var (
 	jobKind         = schema.GroupKind{Group: "batch", Kind: "Job"}
 	podKind         = schema.GroupKind{Kind: "Pod"}
 	replicaSetKind  = schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}
+	rcKind          = schema.GroupKind{Kind: "ReplicationController"}
 	statefulSetKind = schema.GroupKind{Group: "apps", Kind: "StatefulSet"}
 
 	// makers holds, for each kind that a built-in controller makes from a pod
@@ -29,7 +30,7 @@ var (
 	makers = map[schema.GroupKind][]schema.GroupKind{
 		jobKind:        {cronJobKind},
 		replicaSetKind: {deploymentKind},
-		podKind:        {daemonSetKind, jobKind, replicaSetKind, statefulSetKind},
+		podKind:        {daemonSetKind, jobKind, rcKind, replicaSetKind, statefulSetKind},
 	}
 	// customMade holds the kinds that the operator of a custom workload, such as
 	// an Argo Rollout, makes from its pod template.
