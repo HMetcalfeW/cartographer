@@ -21,6 +21,7 @@ var (
 	jobKind         = schema.GroupKind{Group: "batch", Kind: "Job"}
 	podKind         = schema.GroupKind{Kind: "Pod"}
 	replicaSetKind  = schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}
+	rcKind          = schema.GroupKind{Kind: "ReplicationController"}
 	statefulSetKind = schema.GroupKind{Group: "apps", Kind: "StatefulSet"}
 
 	// makers holds, for each kind that a built-in controller makes from a pod
@@ -29,11 +30,12 @@ var (
 	makers = map[schema.GroupKind][]schema.GroupKind{
 		jobKind:        {cronJobKind},
 		replicaSetKind: {deploymentKind},
-		podKind:        {daemonSetKind, jobKind, replicaSetKind, statefulSetKind},
+		podKind:        {daemonSetKind, jobKind, rcKind, replicaSetKind, statefulSetKind},
 	}
 	// customMade holds the kinds that the operator of a custom workload, such as
-	// an Argo Rollout, makes from its pod template.
-	customMade = []schema.GroupKind{replicaSetKind, podKind}
+	// an Argo Rollout or an OpenShift DeploymentConfig, makes from its pod
+	// template.
+	customMade = []schema.GroupKind{rcKind, replicaSetKind, podKind}
 )
 
 // checkImages adds to report the images that have no fixed tag or digest, one
@@ -64,7 +66,8 @@ func (c *checker) copiedImages(images map[dependency.Ref][]string) map[Finding]b
 	copied := make(map[Finding]bool)
 	for made := range c.owners {
 		for _, image := range images[made] {
-			if c.givenByController(images, made, image) {
+			has := func(owner dependency.Ref) bool { return slices.Contains(images[owner], image) }
+			if c.givenByController(made, has) {
 				copied[imageFinding(made, image)] = true
 			}
 		}
@@ -73,20 +76,18 @@ func (c *checker) copiedImages(images map[dependency.Ref][]string) map[Finding]b
 }
 
 // givenByController reports whether a controller of r that is not excluded has
-// image. An excluded one has no finding to repeat, but if it has the image it
-// may have it from its own controller, which is asked in its place.
-func (c *checker) givenByController(images map[dependency.Ref][]string, r dependency.Ref, image string) bool {
+// what has asks for. An excluded one has no finding to repeat, but if it has it,
+// it may have it from its own controller, which is asked in its place.
+func (c *checker) givenByController(r dependency.Ref, has func(dependency.Ref) bool) bool {
 	return slices.ContainsFunc(c.owners[r], func(owner dependency.Ref) bool {
-		return makes(owner, r) && slices.Contains(images[owner], image) &&
-			(!c.excluded(owner) || c.givenByController(images, owner, image))
+		return makes(owner, r) && has(owner) && (!c.excluded(owner) || c.givenByController(owner, has))
 	})
 }
 
 // makes reports whether from is of a kind that makes to from its pod template.
 func makes(from, to dependency.Ref) bool {
 	maker, made := currentKind(from.GroupKind), currentKind(to.GroupKind)
-	custom := !slices.Contains(workloadGroups, maker.Group)
-	return slices.Contains(makers[made], maker) || custom && slices.Contains(customMade, made)
+	return slices.Contains(makers[made], maker) || isCustom(maker) && slices.Contains(customMade, made)
 }
 
 // currentKind gives a kind of the removed group "extensions" the group that

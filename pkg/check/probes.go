@@ -51,7 +51,7 @@ func missingProbePorts(g *dependency.Graph) []partCandidate {
 		for _, a := range asked {
 			c := containers[a.container]
 			// The operator of a custom kind may add the port, as for a targetPort.
-			added := len(c.ports) == 0 && !slices.Contains(workloadGroups, n.Group)
+			added := len(c.ports) == 0 && isCustom(n.GroupKind)
 			if !c.whole || c.unread || added || slices.Contains(c.ports, a.port) {
 				continue
 			}

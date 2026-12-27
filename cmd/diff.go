@@ -54,12 +54,13 @@ too, and listed as one changed resource with its old name. They are not when NEW
 still refers to the old name, or when it is not clear which name replaced which.
 
 The default rules of check run on OLD and on NEW, without --images, --selectors
-or a baseline. A reference is listed as broken when check reports it for NEW,
-and for OLD neither reports it nor skips it as external. So is one to a resource
-that the change removes, when check skips it for NEW as external because NEW has
-nothing else in its namespace, or of its cluster-scoped kind. A reference is
-listed as fixed when check reports it for OLD, and for NEW neither reports nor
-skips it. The cartographer/ignore-missing annotation applies as it does in check.
+or a baseline. A CustomResourceDefinition in either OLD or NEW counts for both.
+A reference is listed as broken when check reports it for NEW, and for OLD
+neither reports it nor skips it as external. So is one to a resource that the
+change removes, when check skips it for NEW as external because NEW has nothing
+else in its namespace, or of its cluster-scoped kind. A reference is listed as
+fixed when check reports it for OLD, and for NEW neither reports nor skips it.
+The cartographer/ignore-missing annotation applies as it does in check.
 
 A missing key, port or listener is not fixed while NEW lacks the whole object.
 An object that OLD lacks and NEW has without such a part is neither broken nor
@@ -143,9 +144,10 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 func checkInput(in *input, complete bool) check.Report {
 	g := in.fullGraph()
 	return check.Run(g, check.Options{
-		Excluded: func(r dependency.Ref) bool { return in.excluded(g, r) },
-		Complete: complete,
-		Sources:  in.sources,
+		Excluded:  func(r dependency.Ref) bool { return in.excluded(g, r) },
+		ScopeFrom: in.scopeFrom,
+		Complete:  complete,
+		Sources:   in.sources,
 	})
 }
 

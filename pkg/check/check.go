@@ -43,6 +43,27 @@ var (
 	persistentVolumeKind = schema.GroupKind{Kind: "PersistentVolume"}
 	crdKind              = schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}
 
+	// clusterScopedCustom are kinds that have no namespace and come with a CRD,
+	// though their groups end in ".k8s.io" as built-in groups do. Another kind of
+	// such a group is taken for a namespaced one, as most are.
+	clusterScopedCustom = map[schema.GroupKind]bool{
+		{Group: "snapshot.storage.k8s.io", Kind: "VolumeSnapshotClass"}:             true,
+		{Group: "snapshot.storage.k8s.io", Kind: "VolumeSnapshotContent"}:           true,
+		{Group: "groupsnapshot.storage.k8s.io", Kind: "VolumeGroupSnapshotClass"}:   true,
+		{Group: "groupsnapshot.storage.k8s.io", Kind: "VolumeGroupSnapshotContent"}: true,
+		{Group: "policy.networking.k8s.io", Kind: "AdminNetworkPolicy"}:             true,
+		{Group: "policy.networking.k8s.io", Kind: "BaselineAdminNetworkPolicy"}:     true,
+		{Group: "policy.networking.k8s.io", Kind: "ClusterNetworkPolicy"}:           true,
+		{Group: "objectstorage.k8s.io", Kind: "Bucket"}:                             true,
+		{Group: "objectstorage.k8s.io", Kind: "BucketClass"}:                        true,
+		{Group: "objectstorage.k8s.io", Kind: "BucketAccessClass"}:                  true,
+		{Group: "populator.storage.k8s.io", Kind: "VolumePopulator"}:                true,
+		{Group: "metacontroller.k8s.io", Kind: "CompositeController"}:               true,
+		{Group: "metacontroller.k8s.io", Kind: "DecoratorController"}:               true,
+		{Group: "cbt.storage.k8s.io", Kind: "SnapshotMetadataService"}:              true,
+		{Group: "topology.node.k8s.io", Kind: "NodeResourceTopology"}:               true,
+	}
+
 	// whyOrder is the order in which the escapes apply.
 	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated, whyBaselined}
 
@@ -130,6 +151,10 @@ type Report struct {
 	// asked holds the protocols that each Service asks for a targetPort name
 	// under, which Changes needs for a finding that names none.
 	asked map[targetPortName][]string
+	// copies holds the findings left out because they repeat one about a
+	// controller. Their objects have the reference all the same, which Changes
+	// needs.
+	copies []Finding
 }
 
 // targetPortName is a targetPort name of the Service with an ID.
@@ -142,6 +167,9 @@ type Options struct {
 	// Read reports whether the run read the objects of a kind. Nil means every
 	// kind was read.
 	Read func(schema.GroupKind) bool
+	// ScopeFrom holds further objects whose CustomResourceDefinitions count as
+	// those of the graph do, as dependency.Options.ScopeFrom does.
+	ScopeFrom []*unstructured.Unstructured
 	// Complete says that the input holds every object of the kinds that were
 	// read, as the lists of a whole cluster do. A target that is missing from
 	// them does not exist, so none is external.
@@ -222,11 +250,7 @@ func Run(g *dependency.Graph, opts Options) Report {
 		Sources: sourcesByID(g, opts.Sources), asked: c.asked}
 
 	matched := make(map[Finding]bool)
-	for _, x := range c.candidates(g) {
-		f := x.finding()
-		matched[f] = true
-		report.add(f, c.escape(x))
-	}
+	c.addCandidates(&report, matched, c.candidates(g))
 	c.addParts(&report, matched, c.missingKeys(g))
 	c.addParts(&report, matched, slices.Concat(c.missingPorts(g), missingProbePorts(g), c.missingMonitorPorts(g)))
 	c.addParts(&report, matched, missingSections(g))
@@ -278,6 +302,22 @@ func (r *Report) add(f Finding, why string) {
 	r.Findings = append(r.Findings, f)
 }
 
+// addCandidates files the references to objects that the input lacks, and marks
+// each in matched.
+func (c *checker) addCandidates(report *Report, matched map[Finding]bool, found []candidate) {
+	needed := make(map[Finding]bool, len(found))
+	for _, x := range found {
+		if !x.reason.Optional {
+			needed[x.finding()] = true
+		}
+	}
+	for _, x := range found {
+		f := x.finding()
+		matched[f] = true
+		c.file(report, needed, x.from, f, c.escape(x))
+	}
+}
+
 // addParts files the candidates of one rule, sorted and each finding once, and
 // marks each in matched.
 func (c *checker) addParts(report *Report, matched map[Finding]bool, found []partCandidate) {
@@ -288,10 +328,38 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 			cmp.Compare(x.Protocol, y.Protocol), cmp.Compare(x.Section, y.Section))
 	})
 	found = slices.CompactFunc(found, func(a, b partCandidate) bool { return a.finding == b.finding })
+	needed := make(map[Finding]bool, len(found))
+	for _, x := range found {
+		needed[x.finding] = true
+	}
 	for _, x := range found {
 		matched[x.finding] = true
-		report.add(x.finding, c.partEscape(x))
+		c.file(report, needed, x.from, x.finding, c.partEscape(x))
 	}
+}
+
+// file adds f, which is about from, to report. A finding that only repeats one
+// about a controller of from is kept aside. A skip stays listed.
+func (c *checker) file(report *Report, needed map[Finding]bool, from dependency.Ref, f Finding, why string) {
+	if why == "" && c.repeats(needed, from, f) {
+		report.copies = append(report.copies, f)
+		return
+	}
+	report.add(f, why)
+}
+
+// repeats reports whether a controller of from needs what f says that from
+// needs, as a DeploymentConfig does for its ReplicationControllers.
+func (c *checker) repeats(needed map[Finding]bool, from dependency.Ref, f Finding) bool {
+	return c.givenByController(from, func(owner dependency.Ref) bool {
+		same := f
+		same.From = owner.ID()
+		// A probe names a port of the object that has it.
+		if f.To == f.From {
+			same.To = same.From
+		}
+		return needed[same]
+	})
 }
 
 func newChecker(g *dependency.Graph, opts Options) *checker {
@@ -311,7 +379,7 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 	for _, e := range g.Edges {
 		c.index(e)
 	}
-	withCRD := kindsWithCRD(g)
+	withCRD := kindsWithCRD(g, opts.ScopeFrom)
 	for _, n := range g.Nodes {
 		// A derived graph may have left out the maker and its link.
 		if n.Created {
@@ -335,18 +403,23 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 	return c
 }
 
-// kindsWithCRD returns the kinds that a CustomResourceDefinition of g defines.
-func kindsWithCRD(g *dependency.Graph) map[schema.GroupKind]bool {
-	kinds := make(map[schema.GroupKind]bool)
+// kindsWithCRD returns the kinds that a CustomResourceDefinition of g or of
+// more defines.
+func kindsWithCRD(g *dependency.Graph, more []*unstructured.Unstructured) map[schema.GroupKind]bool {
+	objs := slices.Clone(more)
 	for _, n := range g.Nodes {
-		if n.GroupKind != crdKind {
+		if n.GroupKind == crdKind {
+			objs = append(objs, g.Objects(n.Ref)...)
+		}
+	}
+	kinds := make(map[schema.GroupKind]bool)
+	for _, obj := range objs {
+		if obj.GroupVersionKind().GroupKind() != crdKind {
 			continue
 		}
-		for _, obj := range g.Objects(n.Ref) {
-			group, _, _ := unstructured.NestedString(obj.Object, "spec", "group")
-			kind, _, _ := unstructured.NestedString(obj.Object, "spec", "names", "kind")
-			kinds[schema.GroupKind{Group: group, Kind: kind}] = true
-		}
+		group, _, _ := unstructured.NestedString(obj.Object, "spec", "group")
+		kind, _, _ := unstructured.NestedString(obj.Object, "spec", "names", "kind")
+		kinds[schema.GroupKind{Group: group, Kind: kind}] = true
 	}
 	return kinds
 }
@@ -355,7 +428,7 @@ func kindsWithCRD(g *dependency.Graph) map[schema.GroupKind]bool {
 // of a custom kind that may have none: neither its CRD nor a written namespace
 // says that it has one.
 func mayBeClusterScoped(g *dependency.Graph, r dependency.Ref, withCRD map[schema.GroupKind]bool) bool {
-	if dependency.BuiltInGroup(r.Group) || withCRD[r.GroupKind] {
+	if withCRD[r.GroupKind] || dependency.BuiltInGroup(r.Group) && !clusterScopedCustom[r.GroupKind] {
 		return false
 	}
 	objs := g.Objects(r)

@@ -452,6 +452,8 @@ func TestDiffCommand_Broken_Size(t *testing.T) {
 func TestDiffCommand_Broken_Help(t *testing.T) {
 	out := strings.Join(strings.Fields(assertDiff(t, exitOK, "", "--help")), " ")
 
+	assert.Contains(t, out, "without --images, --selectors or a baseline. "+
+		"A CustomResourceDefinition in either OLD or NEW counts for both.")
 	assert.Contains(t, out, "A reference is listed as broken when check reports it for NEW, "+
 		"and for OLD neither reports it nor skips it as external.")
 	assert.Contains(t, out, "A reference is listed as fixed when check reports it for OLD, "+
