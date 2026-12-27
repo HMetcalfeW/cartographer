@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -160,6 +162,9 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 	if _, ok := list.Object["items"]; !ok && hasOwnFields(list) {
 		return nil, fmt.Errorf("%s: %s has no `items`, so what it holds would be dropped", where, shownKind(list, "list"))
 	}
+	if holdsOutsideItems(list) {
+		return nil, fmt.Errorf("%s: %s has entries outside `items`, which would be dropped", where, shownKind(list, "list"))
+	}
 	if list.Object["items"] == nil {
 		return objs, nil
 	}
@@ -183,6 +188,29 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 		}
 	}
 	return objs, nil
+}
+
+// holdsOutsideItems reports whether list holds what may be objects where they
+// are not read. ListMeta has no list fields, so a list in the metadata is an
+// `items` that was indented.
+func holdsOutsideItems(list *unstructured.Unstructured) bool {
+	for field, value := range list.Object {
+		if field == "metadata" || field == "items" {
+			continue
+		}
+		if mapping, ok := value.(map[string]any); ok && len(mapping) > 0 || isFilledList(value) {
+			return true
+		}
+	}
+	if metadata, ok := list.Object["metadata"].(map[string]any); ok {
+		return slices.ContainsFunc(slices.Collect(maps.Values(metadata)), isFilledList)
+	}
+	return isFilledList(list.Object["metadata"])
+}
+
+func isFilledList(value any) bool {
+	entries, ok := value.([]any)
+	return ok && len(entries) > 0
 }
 
 // fillFromList gives an item of a typed list, such as DeploymentList, the kind

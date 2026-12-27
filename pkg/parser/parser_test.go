@@ -468,6 +468,61 @@ func TestParseYAML_ListWithoutItems(t *testing.T) {
 	})
 }
 
+func TestParseYAML_ListEntriesOutsideItems(t *testing.T) {
+	const (
+		head    = "apiVersion: v1\nkind: List\n"
+		pod     = "{apiVersion: v1, kind: Pod, metadata: {name: a}}"
+		outside = "has entries outside `items`, which would be dropped"
+	)
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "empty items and a misspelled one", input: head + "items: []\nitem: [" + pod + "]\n", wantErr: "List " + outside},
+			{name: "items and a misspelled one", input: head + "items: [" + pod + "]\nitem: [" + pod + "]\n", wantErr: "List " + outside},
+			{name: "a mapping beside items", input: head + "items: []\nitem: " + pod + "\n", wantErr: "List " + outside},
+			{name: "typed list", input: "apiVersion: v1\nkind: PodList\nitems: []\nItems: [" + pod + "]\n", wantErr: "PodList " + outside},
+			{name: "items indented under metadata", input: head + "metadata:\n  resourceVersion: \"\"\n  items:\n  - " + pod + "\n", wantErr: "List " + outside},
+			{name: "items indented under metadata of a typed list", input: "apiVersion: v1\nkind: PodList\nmetadata:\n  items:\n  - " + pod + "\n", wantErr: "PodList " + outside},
+			{name: "items under metadata and at the top", input: head + "metadata:\n  items:\n  - " + pod + "\nitems: []\n", wantErr: "List " + outside},
+			{name: "metadata that is a list", input: head + "metadata:\n- " + pod + "\nitems: []\n", wantErr: "List " + outside},
+			{name: "list in a list", input: head + "items:\n- {apiVersion: v1, kind: List, items: [], item: [" + pod + "]}\n", wantErr: "List item 1: List " + outside},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				objs, _, err := parser.ParseYAML([]byte(tt.input))
+				require.EqualError(t, err, "document 1: "+tt.wantErr)
+				assert.Nil(t, objs)
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			extra string
+		}{
+			{name: "empty mapping and list", extra: "status: {}\nitem: []\n"},
+			{name: "scalars", extra: "total: 1\nnote: x\nmore: null\n"},
+			{name: "labels and annotations", extra: "metadata: {resourceVersion: \"7\", labels: {a: b}, annotations: {c: d}}\n"},
+			{name: "empty list in metadata", extra: "metadata: {items: []}\n"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				objs, _, err := parser.ParseYAML([]byte(head + tt.extra + "items: [" + pod + "]\n"))
+				require.NoError(t, err)
+				require.Len(t, objs, 1)
+				assert.Equal(t, "a", objs[0].GetName())
+			})
+		}
+	})
+}
+
 func TestParseYAML_TypedList(t *testing.T) {
 	tests := []struct {
 		name  string
