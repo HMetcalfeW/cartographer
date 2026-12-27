@@ -3,103 +3,112 @@ package cmd
 import (
 	"cmp"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
-	"path/filepath"
-	"strings"
-	"syscall"
 )
 
-// maxLinks is how many links in a row are followed, which is as many as Linux
-// follows.
-const maxLinks = 40
-
-// writeReport writes data to the file at path. A regular file is replaced whole
-// where it can be, so that a write that fails leaves what it held. Where it
-// cannot be, or would change the file's owner, it is written to as it is, as is
-// anything that is not a regular file.
-func writeReport(path string, data []byte) error {
-	inPlace := func() error { return os.WriteFile(path, data, 0o644) }
-	target, ok := followLinks(path)
-	if !ok {
-		return inPlace()
-	}
-	old, err := os.Stat(target)
-	if err != nil || !old.Mode().IsRegular() {
-		return inPlace()
-	}
-	if named, err := os.Stat(path); err != nil || !os.SameFile(named, old) {
-		return inPlace()
-	}
-	// A rename would replace even a file that cannot be written to.
-	file, err := os.OpenFile(target, os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
-	_ = file.Close()
-
-	temp, err := os.CreateTemp(filepath.Dir(target), ".cartographer-*")
-	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
-		return inPlace()
-	}
-	if err != nil {
-		return err
-	}
-	// After the rename there is nothing by this name.
-	defer func() { _ = os.Remove(temp.Name()) }()
-
-	info, err := temp.Stat()
-	if err != nil || !sameOwner(old, info) {
-		_ = temp.Close()
-		return inPlace()
-	}
-	_, err = temp.Write(data)
-	if err := cmp.Or(err, temp.Sync(), temp.Close()); err != nil {
-		return err
-	}
-	if os.Chmod(temp.Name(), old.Mode()) == nil && os.Rename(temp.Name(), target) == nil {
-		return nil
-	}
-	// The copy would take room that writing in place may need.
-	_ = os.Remove(temp.Name())
-	return inPlace()
+// reportFile is what overwrite needs of an open file.
+type reportFile interface {
+	io.WriterAt
+	Truncate(size int64) error
+	Sync() error
 }
 
-// followLinks returns the file that path leads to through the links in its last
-// element. It does not clean a path, which would change what a ".." after a link
-// means. ok is false when there is no such file, and for what leads through /dev
-// or /proc, where a name such as /dev/stdout stands for a file that is open.
-func followLinks(path string) (string, bool) {
-	for range maxLinks {
-		dir, base := filepath.Split(path)
-		dir, err := filepath.EvalSymlinks(cmp.Or(dir, "."))
-		if err != nil {
-			return "", false
-		}
-		file := filepath.Join(dir, base)
-		abs, err := filepath.Abs(file)
-		if err != nil {
-			return "", false
-		}
-		if slash := filepath.ToSlash(abs); strings.HasPrefix(slash, "/dev/") || strings.HasPrefix(slash, "/proc/") {
-			return "", false
-		}
-		info, err := os.Lstat(file)
-		if err != nil {
-			return "", false
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			return file, true
-		}
-		to, err := os.Readlink(file)
-		if err != nil {
-			return "", false
-		}
-		if !filepath.IsAbs(to) {
-			// Not Join, which cleans.
-			to = dir + string(filepath.Separator) + to
-		}
-		path = to
+// writeReport writes data to the file at path. A regular file is written in
+// place through one handle, so that it keeps its mode, owner, ACLs and other
+// names, and gets its content back when the write fails. A killed process can
+// leave it incomplete.
+func writeReport(path string, data []byte) error {
+	// Without O_TRUNC, as what the file holds is read first.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
 	}
-	return "", false
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		if err == nil {
+			_, err = file.Write(data)
+		}
+		return cmp.Or(err, file.Close())
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		// Without the old content there is nothing to put back.
+		_ = file.Close()
+		return os.WriteFile(path, data, 0o644)
+	}
+	defer func() { _ = reader.Close() }()
+
+	old, err := readSame(reader, info)
+	if err == nil {
+		err = overwrite(file, old, data)
+	}
+	return cmp.Or(err, file.Close())
+}
+
+// readSame returns the content of reader, which must be the file that written
+// describes.
+func readSame(reader *os.File, written fs.FileInfo) ([]byte, error) {
+	info, err := reader.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(written, info) {
+		return nil, errors.New("the file was replaced while it was opened")
+	}
+	// Not from the offset, which a handle on /dev/stdout may share with others.
+	return io.ReadAll(io.NewSectionReader(reader, 0, math.MaxInt64))
+}
+
+// overwrite makes data the content of file, which holds old. What goes past the
+// old end is written first, so that a full disk is found while old is untouched.
+func overwrite(file reportFile, old, data []byte) error {
+	size := int64(len(old))
+	head := data
+	if len(data) > len(old) {
+		head = data[:len(old)]
+		if err := writeSynced(file, data[len(old):], size); err != nil {
+			return failed(err, file.Truncate(size))
+		}
+	}
+
+	_, err := file.WriteAt(head, 0)
+	if err == nil && len(data) < len(old) {
+		err = file.Truncate(int64(len(data)))
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if err != nil {
+		return failed(err, restore(file, old))
+	}
+	return nil
+}
+
+func writeSynced(file reportFile, data []byte, offset int64) error {
+	if _, err := file.WriteAt(data, offset); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+// restore makes old the content of file again. Each step is tried, also after
+// one that failed.
+func restore(file reportFile, old []byte) error {
+	_, err := file.WriteAt(old, 0)
+	return cmp.Or(err, file.Truncate(int64(len(old))), file.Sync())
+}
+
+// failed is the error of a write that cause ended. restored is nil when the file
+// holds its old content again.
+func failed(cause, restored error) error {
+	if restored == nil {
+		return cause
+	}
+	// writeOutput names the file, and could not take the paths out of both.
+	return fmt.Errorf("%w; the file is now incomplete, as restoring it failed: %w",
+		withoutPath(cause), withoutPath(restored))
 }
