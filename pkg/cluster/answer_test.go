@@ -88,6 +88,11 @@ func TestFetch_FailedAnswers(t *testing.T) {
 			reason: "503", message: `down\nforged`, total: `down\nforged`,
 		},
 		{
+			name:   "a Status with other control characters",
+			reply:  status(http.StatusServiceUnavailable, "down\r\x1b[2K\u2028forged"),
+			reason: "503", message: `down\r\x1b[2K\u2028forged`, total: `down\r\x1b[2K\u2028forged`,
+		},
+		{
 			name: "a Status with an empty message", reply: status(http.StatusServiceUnavailable, ""),
 			reason: "503", message: "503 Service Unavailable", total: "503 Service Unavailable",
 		},

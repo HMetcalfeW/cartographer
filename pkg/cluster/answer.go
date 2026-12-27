@@ -17,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -82,8 +84,8 @@ func (*anyValue) UnmarshalJSON([]byte) error { return nil }
 // withoutAnswer removes what client-go copied into err from an answer. A body
 // that is not a Status, such as the error page of a proxy, is dropped for the
 // status code. What the decoders say of a document quotes it or names Go types,
-// so they get one text. A Status keeps its message, on one line because an error is
-// printed with its line breaks. httpCode stands in for a code that the Status
+// so they get one text. A Status keeps its message, escaped as one line because an
+// error is printed with its line breaks. httpCode stands in for a code that the Status
 // does not have, and is 0 where the answer is not at hand.
 func withoutAnswer(err error, httpCode int) error {
 	// A Status is read first: its message may say anything.
@@ -103,7 +105,7 @@ func withoutAnswer(err error, httpCode int) error {
 		}
 		status.Details = nil
 	}
-	status.Message = strings.ReplaceAll(status.Message, "\n", `\n`)
+	status.Message = printable.Text(status.Message)
 	if status.Message == statusErr.ErrStatus.Message && status.Code == statusErr.ErrStatus.Code {
 		return err
 	}
