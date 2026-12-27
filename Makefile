@@ -1,7 +1,10 @@
 # Makefile for Cartographer
 
-# What a target deletes, or names a file that it writes, is not for the command
-# line or the environment to choose, not even with `make -e`: hence `override`.
+# The command line and the environment, even with `make -e`, do not choose what a
+# target deletes, or the folder and name of a binary that it writes: hence
+# `override`. IMAGE_ARCH is a folder in one of those paths and can be chosen, for
+# another platform, so `docker` refuses a value with a slash or `..` in it, or
+# one that is not a single word.
 override BINARY_NAME=cartographer
 VERSION=$(shell git describe --tags --always 2>/dev/null || echo "dev")
 COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
@@ -98,6 +101,8 @@ integration-test:
 
 # Build Docker image for the host platform
 docker:
+	$(if $(or $(filter-out 1,$(words $(IMAGE_ARCH))),$(findstring /,$(IMAGE_ARCH)),$(findstring ..,$(IMAGE_ARCH))),\
+		$(error IMAGE_ARCH must be one architecture, such as amd64, not '$(IMAGE_ARCH)'))
 	@rm -rf $(IMAGE_CONTEXT)
 	@mkdir -p $(IMAGE_CONTEXT)/linux/$(IMAGE_ARCH)
 	@install -m 0644 LICENSE NOTICE $(IMAGE_CONTEXT)/

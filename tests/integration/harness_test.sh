@@ -551,7 +551,32 @@ for how in "on the command line" "from the environment with -e"; do
     is "succeeds" succeeded
     is "leaves the developer's kubeconfig" developer_untouched
     is "builds under the build folder" test -x "$REPO/build/linux/cartographer"
+
+    # IMAGE_ARCH is a part of the path that docker writes. The first of these
+    # leads to the developer's ~/.kube.
+    for arch in ../../../../home/.kube linux/arm64 .. "" "amd64 LICENSE"; do
+        start "IMAGE_ARCH='$arch' $how, docker"
+        mkdir -p "$REPO/build/docker/stale"
+        given "$how" "IMAGE_ARCH=$arch" docker
+        is "fails" not succeeded
+        is "names the variable" printed "IMAGE_ARCH"
+        is "builds nothing" not test -s "$STATE/calls"
+        is "removes nothing" test -d "$REPO/build/docker/stale"
+        is "leaves the developer's kubeconfig" developer_untouched
+    done
+
+    start "IMAGE_ARCH=amd64 $how, docker"
+    given "$how" "IMAGE_ARCH=amd64" docker
+    is "succeeds" succeeded
+    is "builds for that platform" called "--platform linux/amd64"
+    is "puts the binary in its folder" test -x "$REPO/build/docker/linux/amd64/cartographer"
 done
+
+start "docker for the host"
+mk docker
+is "succeeds" succeeded
+is "builds for the host's platform" called "--platform linux/arm64"
+is "puts the binary in its folder" test -x "$REPO/build/docker/linux/arm64/cartographer"
 
 start "the names that cluster.sh uses, in the environment" other
 run env DIR="$DEV_HOME/.kube" CONFIG="$DEV_CONFIG" RECORD="$DEV_CONFIG" BINARY="$DEV_CONFIG" \
