@@ -287,7 +287,7 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 			want:  []string{"a"},
 		},
 		{name: "comment after the separator", input: cmA + "--- # Source: x\n" + cmB, want: []string{"a", "b"}},
-		{name: "merge key that brings in another kind", input: cmA + "<<: {kind: Secret}\n", want: []string{"a"}},
+		{name: "merge key with another kind, written first", input: "<<: {kind: Secret}\n" + cmA, want: []string{"a"}},
 		{name: "document end marker", input: cmA + "...\n", want: []string{"a"}},
 		{name: "document end marker with a comment", input: cmA + "... # e\n", want: []string{"a"}},
 		{

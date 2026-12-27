@@ -871,6 +871,90 @@ func TestParseYAML_MergeKeyThatReplaces(t *testing.T) {
 	})
 }
 
+// What names an object is as lost as the object when a later `<<` gives another
+// value, and so are the items that one `<<` gives and a second replaces.
+func TestParseYAML_MergeKeyThatChangesIdentity(t *testing.T) {
+	const (
+		head  = "apiVersion: v1\nkind: ConfigMap\n"
+		cm    = head + "metadata: {name: a}\n"
+		list  = "apiVersion: v1\nkind: List\n"
+		ofB   = "<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}]}\n"
+		ofC   = "<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: c}}]}\n"
+		sameA = "<<: {items: [{kind: ConfigMap, apiVersion: v1, metadata: {name: a}}]}\n"
+	)
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "apiVersion", input: cm + "<<: {apiVersion: v2}\n"},
+			{name: "kind", input: cm + "<<: {kind: Secret}\n"},
+			{name: "kind from the first of a list of mappings", input: cm + "<<: [{kind: Secret}, {kind: ConfigMap}]\n"},
+			{name: "metadata that loses its labels", input: head + "metadata: {name: a, labels: {x: y}}\n<<: {metadata: {name: a}}\n"},
+			{name: "name", input: head + "metadata: {name: a, <<: {name: b}}\n"},
+			{name: "generateName", input: head + "metadata: {generateName: a-, <<: {generateName: b-}}\n"},
+			{name: "namespace", input: head + "metadata: {name: a, namespace: x, <<: {namespace: z}}\n"},
+			{name: "name from an alias", input: "x: &x {name: b}\n" + head + "metadata: {name: a, <<: *x}\n"},
+			{name: "name from a list of mappings", input: head + "metadata: {name: a, <<: [{labels: {}}, {name: b}]}\n"},
+			{name: "name in metadata that is an alias", input: "x: &x {name: a, <<: {name: b}}\n" + head + "metadata: *x\n"},
+			{name: "name in metadata that a merge gives", input: head + "<<: {metadata: {name: a, <<: {name: b}}}\n"},
+			{name: "name of a List item", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a, <<: {name: b}}}\n"},
+			{name: "kind of a List item", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, <<: {kind: Secret}}\n"},
+			{name: "apiVersion of a List", input: lostHead + itemA + "<<: {apiVersion: v2}\n"},
+			{name: "items of two merge keys", input: list + ofB + ofC},
+			{name: "items that a second merge key empties", input: list + ofB + "<<: {items: []}\n"},
+			{name: "items of two merge keys in a List item", input: lostHead + "- apiVersion: v1\n  kind: List\n  " + ofB + "  " + ofC},
+			{
+				name:  "items of two merge keys in a named custom list",
+				input: "apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: q}\n" + ofB + "<<: {items: [x]}\n",
+			},
+			{name: "items changed after a merge that repeats them", input: list + "items:\n" + itemA + sameA + ofB},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, "document 1: "+lostMessage)
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "the same identity", input: cm + "<<: {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n"},
+			{
+				name:  "the same metadata written another way",
+				input: head + "metadata: {name: a, labels: {x: y, z: w}}\n<<: {metadata: {labels: {z: 'w', x: \"y\"}, name: a}}\n",
+			},
+			{name: "the same name", input: head + "metadata: {name: a, <<: {name: a}}\n"},
+			{name: "a name changed and changed back", input: head + "metadata: {name: a, <<: {name: b}, <<: {name: a}}\n"},
+			{name: "the same items", input: list + "items:\n" + itemA + sameA},
+			{name: "a name, the merge first", input: head + "metadata: {<<: {name: b, namespace: z}, name: a}\n"},
+			{name: "two merge keys with the same items", input: list + sameA + sameA},
+			{name: "two merge keys, and items after them", input: list + ofB + ofC + "items:\n" + itemA},
+			{name: "empty items that a second merge key fills", input: list + "<<: {items: []}\n" + sameA},
+			{name: "items of the first of a list of mappings", input: list + "<<: [{items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}]}, {items: [x]}]\n"},
+			{
+				name:  "defaults from a list of mappings",
+				input: "x: &x {apiVersion: v1, kind: ConfigMap}\ny: &y {kind: Secret, metadata: {name: a}}\n<<: [*x, *y]\n",
+			},
+			{
+				name:  "defaults of metadata from a list of mappings",
+				input: "x: &x {namespace: z}\ny: &y {namespace: w, labels: {}}\n" + head + "metadata: {name: a, <<: [*x, *y]}\n",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, "ConfigMap/a")
+			})
+		}
+	})
+}
+
 // Labels and annotations are strings, so a mapping among them is most likely the
 // next object, indented.
 func TestParseYAML_MappingAmongLabels(t *testing.T) {

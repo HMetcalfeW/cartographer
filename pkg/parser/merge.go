@@ -3,6 +3,7 @@ package parser
 import (
 	"bytes"
 	"maps"
+	"reflect"
 	"slices"
 
 	yamlv3 "go.yaml.in/yaml/v3"
@@ -10,9 +11,10 @@ import (
 )
 
 // mergeReplaces reports whether a `<<` of the first document of piece drops an
-// object: yaml lets one that follows a key replace its value. yaml/v2 leaves
-// merged pairs out of what it gives as written, so the nodes of yaml/v3 tell
-// where each pair comes from. read is the document as the decoder has it.
+// object, or changes what names one: yaml lets a `<<` that follows a key replace
+// its value. yaml/v2 leaves merged pairs out of what it gives as written, so the
+// nodes of yaml/v3 tell where each pair comes from. read is the document as the
+// decoder has it.
 func mergeReplaces(piece []byte, read map[string]any) bool {
 	// There is no `<<` without this byte, in UTF-16 either.
 	if bytes.IndexByte(piece, '<') < 0 {
@@ -61,27 +63,14 @@ func objectReplacedByMerge(object *yamlv3.Node, read any) bool {
 	fields, _ := read.(map[string]any)
 	list := isList(&unstructured.Unstructured{Object: fields})
 
-	written := map[string]*yamlv3.Node{}
-	var items *yamlv3.Node
-	for i := 0; i+1 < len(object.Content); i += 2 {
-		key, value := object.Content[i], object.Content[i+1]
-		if !isMergeKey(key) {
-			name := resolved(key).Value
-			written[name] = value
-			if name == "items" {
-				items = value
-			}
-			continue
-		}
-		merged := readFields(value)
-		if replacesWritten(written, merged, fields, list) {
-			return true
-		}
-		if merged["items"] != nil {
-			items = merged["items"]
-		}
+	kept := readFields(object)
+	if changesWritten(object, "apiVersion", "kind", "metadata") || dropsItems(object, kept["items"], fields, list) {
+		return true
 	}
-	return list && items != nil && itemReplacedByMerge(items, fields["items"])
+	if metadata := kept["metadata"]; metadata != nil && changesWritten(metadata, "name", "generateName", "namespace") {
+		return true
+	}
+	return list && kept["items"] != nil && itemReplacedByMerge(kept["items"], fields["items"])
 }
 
 func itemReplacedByMerge(items *yamlv3.Node, read any) bool {
@@ -95,13 +84,63 @@ func itemReplacedByMerge(items *yamlv3.Node, read any) bool {
 	return false
 }
 
-// replacesWritten reports whether merged, which follows the pairs in written,
-// takes the place of their metadata, or of the items of a list.
-func replacesWritten(written, merged map[string]*yamlv3.Node, object map[string]any, list bool) bool {
-	if written["metadata"] != nil && merged["metadata"] != nil {
-		return true
+// changesWritten reports whether the decoder reads one of keys of a mapping
+// with a value other than the one written for it: a later `<<` gave another.
+func changesWritten(mapping *yamlv3.Node, keys ...string) bool {
+	mapping = resolved(mapping)
+	if mapping.Kind != yamlv3.MappingNode {
+		return false
 	}
-	return written["items"] != nil && merged["items"] != nil && losesItems(valueOf(written["items"]), object, list)
+	written, kept := writtenFields(mapping), readFields(mapping)
+	return slices.ContainsFunc(keys, func(key string) bool {
+		return written[key] != nil && !sameValue(written[key], kept[key])
+	})
+}
+
+// dropsItems reports whether the decoder, which reads kept for `items`, leaves
+// out objects of the written ones or, where none are written, of those that one
+// of several `<<` keys gives. object is the mapping as the decoder reads it.
+func dropsItems(mapping, kept *yamlv3.Node, object map[string]any, list bool) bool {
+	if kept == nil {
+		return false
+	}
+	given := []*yamlv3.Node{writtenFields(mapping)["items"]}
+	if given[0] == nil {
+		given = mergedItems(mapping)
+	}
+	return slices.ContainsFunc(given, func(items *yamlv3.Node) bool {
+		return !sameValue(items, kept) && losesItems(valueOf(items), object, list)
+	})
+}
+
+// writtenFields returns the pairs of a mapping but for its `<<` keys.
+func writtenFields(mapping *yamlv3.Node) map[string]*yamlv3.Node {
+	fields := map[string]*yamlv3.Node{}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if key := mapping.Content[i]; !isMergeKey(key) {
+			fields[resolved(key).Value] = mapping.Content[i+1]
+		}
+	}
+	return fields
+}
+
+// mergedItems returns the `items` that each `<<` key of a mapping gives.
+func mergedItems(mapping *yamlv3.Node) []*yamlv3.Node {
+	var given []*yamlv3.Node
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if !isMergeKey(mapping.Content[i]) {
+			continue
+		}
+		if items := readFields(mapping.Content[i+1])["items"]; items != nil {
+			given = append(given, items)
+		}
+	}
+	return given
+}
+
+// sameValue reports whether the decoder reads two nodes alike.
+func sameValue(a, b *yamlv3.Node) bool {
+	return a == b || reflect.DeepEqual(valueOf(a), valueOf(b))
 }
 
 // readFields returns the pairs of a mapping as the decoder reads them, or those

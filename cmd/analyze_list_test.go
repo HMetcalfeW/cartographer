@@ -239,7 +239,8 @@ items:
 	assertEverySource(t, manifest, resources{present: []string{"Deployment/web", "Secret/creds"}})
 }
 
-// A `<<` that is written before the keys it supplies replaces nothing.
+// A `<<` replaces nothing when it is written before the keys it supplies, when
+// it gives the same value, or when it only fills gaps.
 func TestAnalyzeCommand_MergeKeysThatReplaceNothing(t *testing.T) {
 	const manifest = `
 apiVersion: v1
@@ -251,9 +252,12 @@ items:
   <<: {metadata: {name: unread}}
   metadata: {name: web}
   spec: {template: {spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}}}
-- {apiVersion: v1, kind: Secret, metadata: {name: creds}}
+- &creds {apiVersion: v1, kind: Secret, metadata: {name: creds, <<: {name: creds}}}
+- <<: [{apiVersion: v1, kind: Pod}, *creds]
+  metadata: {name: defaulted}
+  spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}
 `
-	want := resources{present: []string{"Deployment/web", "Secret/creds"}, absent: []string{"unread"}}
+	want := resources{present: []string{"Deployment/web", "Secret/creds", "Pod/defaulted"}, absent: []string{"unread"}}
 
 	assertEverySource(t, manifest, want)
 }
@@ -277,6 +281,21 @@ func TestAnalyzeCommand_ObjectThatWouldBeDropped(t *testing.T) {
 		{
 			name:  "metadata of an item replaced by a merge key",
 			input: "apiVersion: v1\nkind: List\nitems:\n- &x {apiVersion: v1, kind: Secret, metadata: {name: b}}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  <<: *x\n",
+			want:  "content would be dropped",
+		},
+		{
+			name:  "kind changed by a merge key",
+			input: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n<<: {kind: Secret}\n",
+			want:  "content would be dropped",
+		},
+		{
+			name:  "namespace of an item changed by a merge key",
+			input: "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: Secret, metadata: {name: a, namespace: x, <<: {namespace: z}}}\n",
+			want:  "content would be dropped",
+		},
+		{
+			name:  "items of one merge key replaced by another",
+			input: "apiVersion: v1\nkind: List\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}]}\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}]}\n",
 			want:  "content would be dropped",
 		},
 		{
