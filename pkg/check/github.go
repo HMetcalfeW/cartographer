@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/HMetcalfeW/cartographer/internal/printable"
+	"github.com/HMetcalfeW/cartographer/pkg/parser"
 )
 
 // What GitHub decodes in a workflow command. Neither has the line breaks, as
@@ -34,7 +35,7 @@ func (r Report) GitHub() string {
 		}
 		if at.File != "" {
 			// GitHub matches it with the path in the repository.
-			file := filepath.ToSlash(filepath.Clean(at.File))
+			file := filepath.ToSlash(parser.CleanPath(at.File))
 			mark = fmt.Sprintf("file=%s,line=%d,", propertyEscapes.Replace(printable.Text(file)), at.Line)
 		}
 		fmt.Fprintf(&b, "::%s %stitle=cartographer::%s\n", command, mark, messageEscapes.Replace(message))

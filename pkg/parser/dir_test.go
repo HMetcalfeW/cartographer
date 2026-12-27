@@ -350,6 +350,33 @@ func TestParseDir_DotDotAfterALink(t *testing.T) {
 	}
 }
 
+func TestCleanPath(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"real/manifests/a.yaml": configMap("read"),
+		"real/only.yaml":        configMap("only"),
+		"manifests/a.yaml":      configMap("decoy"),
+	})
+	require.NoError(t, os.Mkdir(filepath.Join(root, "real", "sub"), 0o700))
+	symlink(t, "real/sub", filepath.Join(root, "link"))
+
+	tests := []struct{ name, path, want string }{
+		{name: "nothing to clean", path: "manifests/a.yaml", want: "manifests/a.yaml"},
+		{name: "a file that is there", path: "./real//sub/../manifests/a.yaml", want: "real/manifests/a.yaml"},
+		{name: "a file that is not there", path: "./gone//base/../a.yaml", want: "gone/a.yaml"},
+		{name: "another file once cleaned", path: "link/../manifests/a.yaml", want: "link/../manifests/a.yaml"},
+		{name: "another directory once cleaned", path: "./link/..", want: "./link/.."},
+		{name: "no file once cleaned", path: "link/../only.yaml", want: "link/../only.yaml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(root)
+
+			assert.Equal(t, filepath.FromSlash(tt.want), filepath.FromSlash(parser.CleanPath(tt.path)))
+		})
+	}
+}
+
 func TestManifestFiles(t *testing.T) {
 	t.Run("those that ParseDir reads, with or without an object", func(t *testing.T) {
 		outside, dir := t.TempDir(), t.TempDir()

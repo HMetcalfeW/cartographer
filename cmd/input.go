@@ -536,10 +536,40 @@ func (in *input) parse(data []byte, source string) error {
 
 // baseName is the last element of path, also when that is written "." or "..".
 func baseName(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	name := filepath.Base(path)
+	if name != "." && name != ".." {
+		return name
 	}
-	return filepath.Base(path)
+	if dir, err := absolute(path); err == nil {
+		return filepath.Base(dir)
+	}
+	return name
+}
+
+// absolute is filepath.Abs, except where that would name another directory than
+// the system reads: it drops "link/.." as text.
+func absolute(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	given, givenErr := os.Stat(path)
+	cleaned, cleanedErr := os.Stat(abs)
+	if givenErr == nil && cleanedErr == nil && os.SameFile(given, cleaned) {
+		return abs, nil
+	}
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err == nil {
+			wd, err = filepath.EvalSymlinks(wd)
+		}
+		if err != nil {
+			return "", err
+		}
+		// Not Join, which cleans.
+		path = wd + string(filepath.Separator) + path
+	}
+	return filepath.EvalSymlinks(path)
 }
 
 // isTerminal reports whether r is a terminal. The null device is a character

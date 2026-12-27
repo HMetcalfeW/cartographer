@@ -136,14 +136,24 @@ func dirRoot(dir string) (string, error) {
 	return filepath.EvalSymlinks(dir)
 }
 
-// namerBelow returns how the file at rel below dir is named. filepath.Join drops
-// "link/.." as text, which names another directory than the one that the system
-// reads, so such a dir stays as it is written.
+// CleanPath is filepath.Clean of path, unless that would name another file than
+// the system reads: it drops "link/.." as text. Such a path stays as written.
+func CleanPath(path string) string {
+	clean := filepath.Clean(path)
+	given, err := os.Stat(path)
+	if err != nil {
+		return clean
+	}
+	if cleaned, err := os.Stat(clean); err != nil || !os.SameFile(given, cleaned) {
+		return path
+	}
+	return clean
+}
+
+// namerBelow returns how the file at rel below dir is named: cleaned as
+// CleanPath cleans dir.
 func namerBelow(dir string) func(rel string) string {
-	clean := filepath.Clean(dir)
-	given, givenErr := os.Stat(dir)
-	cleaned, cleanedErr := os.Stat(clean)
-	if givenErr == nil && cleanedErr == nil && os.SameFile(given, cleaned) {
+	if clean := CleanPath(dir); clean == filepath.Clean(dir) {
 		return func(rel string) string { return filepath.Join(clean, rel) }
 	}
 	separator := string(filepath.Separator)
