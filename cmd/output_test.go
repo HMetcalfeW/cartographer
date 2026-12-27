@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1205,6 +1208,183 @@ func TestMain_OutIsTheKubeconfig(t *testing.T) {
 			data, err := os.ReadFile(file)
 			require.NoError(t, err)
 			assert.True(t, strings.HasPrefix(string(data), "{"), "not replaced: %.40q", data)
+		})
+	}
+}
+
+// kubeconfigWithFiles writes a kubeconfig into dir whose context x, the current
+// one, and context w name files for their credentials, those of w with "w-" in
+// front. prefix comes before each name in the kubeconfig. The server is a
+// loopback one with TLS, so that client-go reads all of them.
+func kubeconfigWithFiles(t *testing.T, dir, prefix string) string {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		items := ""
+		if filepath.Base(r.URL.Path) == "configmaps" {
+			items = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"flags","namespace":"default"}}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"List","items":[%s]}`, items)
+	}))
+	t.Cleanup(server.Close)
+	pair := server.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	require.NoError(t, err)
+	certificate := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]}))
+	files := map[string]string{
+		"ca.crt":     certificate,
+		"client.crt": certificate,
+		"client.key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
+		"token":      "made-up",
+	}
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	for name, content := range files {
+		writeFile(t, filepath.Join(dir, name), content)
+		writeFile(t, filepath.Join(dir, "w-"+name), content)
+	}
+
+	entry := func(name, of string) (cluster, user, context string) {
+		return fmt.Sprintf("{name: %s, cluster: {server: %q, certificate-authority: %q}}",
+				name, server.URL, prefix+of+"ca.crt"),
+			fmt.Sprintf("{name: %s, user: {client-certificate: %q, client-key: %q, tokenFile: %q}}",
+				name, prefix+of+"client.crt", prefix+of+"client.key", prefix+of+"token"),
+			fmt.Sprintf("{name: %s, context: {cluster: %s, user: %s}}", name, name, name)
+	}
+	xCluster, xUser, x := entry("x", "")
+	wCluster, wUser, w := entry("w", "w-")
+	path := filepath.Join(dir, "config")
+	writeFile(t, path, fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: x\n"+
+		"clusters: [%s, %s]\nusers: [%s, %s]\ncontexts: [%s, %s]\n",
+		xCluster, wCluster, xUser, wUser, x, w))
+	return path
+}
+
+// --cluster reads the files that the context in use names, which hold the
+// user's credentials as the kubeconfig does.
+func TestMain_OutIsAFileOfTheKubeconfig(t *testing.T) {
+	credentials := []string{"ca.crt", "client.crt", "client.key", "token"}
+	// setup returns the folder of a kubeconfig, away from the working directory,
+	// with $KUBECONFIG naming it.
+	setup := func(t *testing.T, absolute bool) (sandbox, string) {
+		t.Helper()
+		s := isolate(t)
+		dir := filepath.Join(t.TempDir(), "kube")
+		prefix := ""
+		if absolute {
+			prefix = dir + string(filepath.Separator)
+		}
+		t.Setenv("KUBECONFIG", kubeconfigWithFiles(t, dir, prefix))
+		return s, dir
+	}
+	refused := func(t *testing.T, out, file string, args ...string) {
+		t.Helper()
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+
+		code, stdout, stderr := call("", append(args, "--cluster", "-o", "json", "--out", out)...)
+
+		assert.Equal(t, exitError, code)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, refusedOut(out))
+		assertContent(t, file, string(content))
+	}
+	written := func(t *testing.T, out string, args ...string) {
+		t.Helper()
+		code, _, stderr := call("", append(args, "-o", "json", "--out", out)...)
+
+		require.Equal(t, exitOK, code, stderr)
+		data, err := os.ReadFile(out)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"schemaVersion"`)
+	}
+
+	for _, command := range []string{"analyze", "check"} {
+		for _, name := range credentials {
+			for spelling, absolute := range map[string]bool{"relative": false, "absolute": true} {
+				t.Run(command+" "+spelling+" "+name, func(t *testing.T) {
+					_, dir := setup(t, absolute)
+					file := filepath.Join(dir, name)
+
+					refused(t, file, file, command)
+				})
+			}
+
+			t.Run(command+" "+name+" of the context of --context", func(t *testing.T) {
+				_, dir := setup(t, false)
+				file := filepath.Join(dir, "w-"+name)
+
+				refused(t, file, file, command, "--context", "w")
+			})
+
+			t.Run(command+" "+name+" of a context that is not in use", func(t *testing.T) {
+				_, dir := setup(t, false)
+
+				written(t, filepath.Join(dir, "w-"+name), command, "--cluster")
+
+				// A new set of files, as the report has replaced one.
+				_, dir = setup(t, false)
+				written(t, filepath.Join(dir, name), command, "--cluster", "--context", "w")
+			})
+
+			t.Run(command+" "+name+" without --cluster", func(t *testing.T) {
+				app := writeTestInput(t, multiResourceYAML)
+				_, dir := setup(t, false)
+				out := filepath.Join(dir, name)
+
+				code, _, stderr := call("", command, app, "-o", "json", "--out", out)
+
+				require.NotEqual(t, exitError, code, stderr)
+				data, err := os.ReadFile(out)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), `"schemaVersion"`)
+			})
+		}
+
+		t.Run(command+" a link to the key", func(t *testing.T) {
+			s, dir := setup(t, false)
+			link := filepath.Join(s.work, "report.json")
+			require.NoError(t, os.Symlink(filepath.Join(dir, "client.key"), link))
+
+			refused(t, link, filepath.Join(dir, "client.key"), command)
+		})
+
+		// client-go reads a relative name beside the kubeconfig, not here.
+		t.Run(command+" a file of that name in the working directory", func(t *testing.T) {
+			setup(t, false)
+			writeFile(t, "token", "left from an earlier run")
+
+			written(t, "token", command, "--cluster")
+		})
+
+		t.Run(command+" the context of the config", func(t *testing.T) {
+			s, dir := setup(t, false)
+			writeFile(t, filepath.Join(s.home, configName), "cluster: {context: w}\n")
+			file := filepath.Join(dir, "w-token")
+
+			refused(t, file, file, command)
+			written(t, filepath.Join(dir, "token"), command, "--cluster")
+		})
+
+		t.Run(command+" cluster.kubeconfig", func(t *testing.T) {
+			s, dir := setup(t, false)
+			writeFile(t, filepath.Join(s.home, configName),
+				fmt.Sprintf("cluster: {kubeconfig: %q}\n", filepath.Join(dir, "config")))
+			t.Setenv("KUBECONFIG", filepath.Join(s.work, "absent"))
+			file := filepath.Join(dir, "client.key")
+
+			refused(t, file, file, command)
+		})
+
+		// Each file of $KUBECONFIG has relative names of its own.
+		t.Run(command+" a user from a later file of $KUBECONFIG", func(t *testing.T) {
+			s, dir := setup(t, false)
+			first := filepath.Join(s.work, "first")
+			writeFile(t, first, "apiVersion: v1\nkind: Config\ncurrent-context: z\n"+
+				"contexts: [{name: z, context: {cluster: x, user: x}}]\n")
+			t.Setenv("KUBECONFIG", first+string(filepath.ListSeparator)+filepath.Join(dir, "config"))
+			file := filepath.Join(dir, "token")
+
+			refused(t, file, file, command)
 		})
 	}
 }
