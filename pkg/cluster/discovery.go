@@ -19,9 +19,12 @@ const (
 	discoveryListKind = "APIGroupDiscoveryList"
 
 	// discoveryAccept asks for the aggregated format, which holds every group,
-	// version and resource in one document. A server without it then answers in
-	// the older one instead of refusing.
-	discoveryAccept = "application/json;g=apidiscovery.k8s.io;v=v2;as=" + discoveryListKind + ",application/json"
+	// version and resource in one document. Kubernetes 1.27 to 1.29 have it as
+	// v2beta1, which reads the same. A server without it then answers in the
+	// older format instead of refusing.
+	discoveryAccept = "application/json;g=apidiscovery.k8s.io;v=v2;as=" + discoveryListKind +
+		",application/json;g=apidiscovery.k8s.io;v=v2beta1;as=" + discoveryListKind +
+		",application/json"
 
 	scopeCluster = "Cluster"
 	verbList     = "list"
@@ -34,7 +37,7 @@ var (
 	// discoveryPaths serve the core group and every other group.
 	discoveryPaths = []string{"/api", "/apis"}
 
-	errNoAggregatedDiscovery = errors.New("no aggregated discovery, which needs Kubernetes 1.30 or newer")
+	errNoAggregatedDiscovery = errors.New("no aggregated discovery, which needs Kubernetes 1.27 or newer")
 )
 
 // discoveryList is what is read of an APIGroupDiscoveryList. client-go's

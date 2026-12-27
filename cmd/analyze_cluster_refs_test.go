@@ -699,7 +699,7 @@ func TestAnalyzeCommand_ClusterRefs_Notices(t *testing.T) {
 			name:    "the server answers with an APIGroupList",
 			replies: map[string]http.HandlerFunc{"/apis": groups},
 			want:    customUnread,
-			fails:   failed + "unsupported: no aggregated discovery, which needs Kubernetes 1.30 or newer" + hint,
+			fails:   failed + "unsupported: no aggregated discovery, which needs Kubernetes 1.27 or newer" + hint,
 		},
 		{
 			name: "discovery is unavailable",

@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -227,4 +228,58 @@ func TestFetch_Kinds_BelowV1(t *testing.T) {
 		"/apis/gateway.networking.k8s.io/v1alpha2/namespaces/default/grpcroutes",
 		"/apis/gateway.networking.k8s.io/v1beta1/namespaces/default/referencegrants",
 	})
+}
+
+// discoveryAs answers with body when the aggregated format of version is asked
+// for, and as a server without it otherwise.
+func discoveryAs(version, body, without string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		asked := slices.Contains(strings.Split(r.Header.Get("Accept"), ","),
+			"application/json;g=apidiscovery.k8s.io;v="+version+";as=APIGroupDiscoveryList")
+		if asked {
+			writeRaw(body)(w, r)
+			return
+		}
+		writeRaw(without)(w, r)
+	}
+}
+
+func TestFetch_Kinds_AggregatedDiscoveryVersions(t *testing.T) {
+	const (
+		core = `{"kind":"APIGroupDiscoveryList","items":[]}`
+		list = `{"kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":"example.com"},"versions":[` +
+			freshWidgets + `]}]}`
+		legacy = `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"example.com"}]}`
+	)
+	tests := []struct {
+		name    string
+		version string // the only one that the server has
+		read    bool
+	}{
+		{name: "v2", version: "v2", read: true},
+		{name: "v2beta1, as Kubernetes 1.27 to 1.29 serve", version: "v2beta1", read: true},
+		{name: "a format that is not asked for", version: "v2alpha1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, conn := newAPIServer(t, map[string]http.HandlerFunc{
+				"/api":  discoveryAs(tc.version, core, `{"kind":"APIVersions","versions":["v1"]}`),
+				"/apis": discoveryAs(tc.version, list, legacy),
+			})
+			widget := kind(widgetGroup, "Widget")
+
+			result, err := Fetch(context.Background(), conn,
+				Options{Namespace: "default", Kinds: []schema.GroupKind{widget}})
+			require.NoError(t, err)
+
+			if tc.read {
+				assert.Nil(t, result.Discovery)
+				assert.Contains(t, orderedNames(result.Objects), widgetList)
+				return
+			}
+			require.NotNil(t, result.Discovery)
+			assert.Equal(t, "unsupported", result.Discovery.Reason)
+			assert.NotContains(t, result.Listed, widget)
+		})
+	}
 }

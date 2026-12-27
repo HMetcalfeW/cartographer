@@ -31,7 +31,8 @@ const (
 	knative     = "serving.knative.dev"
 
 	// aggregated is written out so that a change to what is asked for shows.
-	aggregated = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json"
+	aggregated = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList," +
+		"application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json"
 
 	// coreDiscovery and groupDiscovery are the answers to /api and /apis, as a
 	// server with cert-manager, Argo Rollouts, Knative and the Gateway API
@@ -589,7 +590,7 @@ func TestFetch_Kinds_ListFails(t *testing.T) {
 }
 
 func TestFetch_Kinds_DiscoveryFails(t *testing.T) {
-	const unsupported = "no aggregated discovery, which needs Kubernetes 1.30 or newer"
+	const unsupported = "no aggregated discovery, which needs Kubernetes 1.27 or newer"
 	answer := func(body string) func(*testing.T) http.HandlerFunc {
 		return func(*testing.T) http.HandlerFunc { return writeRaw(body) }
 	}

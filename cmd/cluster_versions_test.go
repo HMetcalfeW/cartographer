@@ -3,6 +3,8 @@ package cmd
 import (
 	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -118,4 +120,48 @@ func TestCheckCommand_Cluster_BetaOnlyKinds(t *testing.T) {
 		assert.Equal(t, partialError+"\tresourceclaims.resource.k8s.io: 500: down\n"+
 			excludeHint+"ResourceClaim.resource.k8s.io\n", stderr)
 	})
+}
+
+// onlyV2beta1 answers discovery as Kubernetes 1.27 to 1.29 do: in the older
+// format unless the aggregated one is asked for as v2beta1.
+func onlyV2beta1(aggregated http.HandlerFunc, without string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if slices.Contains(strings.Split(r.Header.Get("Accept"), ","),
+			"application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList") {
+			aggregated(w, r)
+			return
+		}
+		answer(http.StatusOK, without)(w, r)
+	}
+}
+
+func TestCluster_OlderAggregatedDiscovery(t *testing.T) {
+	commands := map[string]struct {
+		args []string
+		want string // in stdout
+	}{
+		"analyze": {args: []string{"analyze", "-o", "json"}, want: "shop/Issuer.pki.example.com/internal"},
+		"check":   {args: []string{"check"}},
+		"why":     {args: []string{"why", "Issuer/internal"}, want: "Certificate.pki.example.com/web"},
+	}
+	for name, command := range commands {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			serveCustom(t, customShop(), map[string]http.HandlerFunc{
+				"/api": onlyV2beta1(answer(http.StatusOK, noDiscovery), `{"kind":"APIVersions","versions":["v1"]}`),
+				"/apis": onlyV2beta1(groupList(certificatesResource, issuersResource, clusterIssuersResource),
+					`{"kind":"APIGroupList","apiVersion":"v1","groups":[]}`),
+			})
+
+			code, stdout, stderr := call("", slices.Concat(command.args, []string{"--cluster", "-A"}, refsArgs(t))...)
+
+			require.Equal(t, 0, code, stderr)
+			assert.Empty(t, stderr)
+			if command.want == "" {
+				assert.Empty(t, stdout, "nothing is found or skipped")
+				return
+			}
+			assert.Contains(t, stdout, command.want)
+		})
+	}
 }
