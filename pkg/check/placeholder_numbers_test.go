@@ -23,6 +23,9 @@ func targeting(port string) string {
 	return portService("{selector: {app: web}, ports: [{port: 80, targetPort: " + port + "}]}")
 }
 
+var scrapingHTTP = monitorOf("ServiceMonitor", "shop",
+	"{selector: {matchLabels: {app: web}}, endpoints: [{port: http}]}")
+
 const (
 	probeLine  = "shop/Deployment/in (livenessProbe): "
 	targetLine = "shop/Service/web -> shop/Deployment/in (selector): "
@@ -155,8 +158,64 @@ func TestChanges_PlaceholderNumberAsName(t *testing.T) {
 		references(broken))
 }
 
-// A Service whose port number is filled in later is still read for its names,
-// so that diff does not take what was broken all along for new.
+// A Service whose port number is filled in later is read for its names, and
+// what asks it for a number that it may be is skipped.
+func TestRun_PlaceholderServiceNumber(t *testing.T) {
+	const later = `"${P}"`
+	service := func(ports string) string { return portService("{selector: {app: web}, ports: [" + ports + "]}") }
+	asking := func(port string) string { return ingress("{service: {name: web, port: " + port + "}}") }
+	byName, byNumber := asking("{name: http}"), asking("{number: 80}")
+	pod := portPod("p", listening("metrics"))
+	name := check.Finding{From: "shop/Ingress/in", To: "shop/Service/web", Reason: "ingressBackend", Port: "http"}
+	number := name
+	number.Port = "80"
+	target := check.Finding{From: "shop/Service/web", To: "shop/Pod/p", Reason: "selector", Port: "http"}
+	scraped := check.Finding{
+		From: "shop/ServiceMonitor.monitoring.coreos.com/m", To: "shop/Service/web", Reason: "selector", Port: "http",
+	}
+	routed := check.Finding{
+		From: "shop/HTTPRoute/in", To: "shop/Service/web", Reason: "backendRef", Port: "80",
+	}
+	backendRef := route("HTTPRoute", "{name: web, port: 80}")
+
+	for _, tt := range []struct {
+		name   string
+		inputs []string
+		want   *check.Finding
+		why    string
+	}{
+		{"a name that it lacks", []string{byName, service("{port: " + later + ", name: metrics}")}, &name, ""},
+		{"a name that it has", []string{byName, service("{port: " + later + ", name: http}")}, nil, ""},
+		{"a targetPort that no pod has",
+			[]string{pod, service("{port: " + later + ", targetPort: http}")}, &target, ""},
+		{"a targetPort that a pod has",
+			[]string{pod, service("{port: " + later + ", targetPort: metrics}")}, nil, ""},
+		{"a name that a monitor does not find",
+			[]string{scrapingHTTP, webService("{port: " + later + "}")}, &scraped, ""},
+		{"a name that a monitor finds",
+			[]string{scrapingHTTP, webService("{port: " + later + ", name: http}")}, nil, ""},
+		{"a number", []string{byNumber, service("{port: " + later + "}")}, &number, "placeholder"},
+		{"a number that a route asks for", []string{backendRef, service("{port: " + later + "}")},
+			&routed, "placeholder"},
+		{"a number that another port writes",
+			[]string{byNumber, service("{port: " + later + ", name: a}, {port: 80, name: b}")}, nil, ""},
+		{"a number that no placeholder stands for", []string{byNumber, service("{port: 81}")}, &number, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, tt.inputs...), check.Options{})
+
+			if tt.want == nil {
+				assertFindings(t, report)
+				assertSkips(t, report)
+				return
+			}
+			assertOutcome(t, report, *tt.want, tt.why)
+		})
+	}
+}
+
+// What a Service with a port number that is filled in later lacked all along is
+// not new, and a number that it may be is neither broken nor fixed.
 func TestChanges_PlaceholderServiceNumber(t *testing.T) {
 	service := func(number, more string) string {
 		return portService("{selector: {app: web}, ports: [{port: " + number + more + "}]}")
@@ -164,48 +223,58 @@ func TestChanges_PlaceholderServiceNumber(t *testing.T) {
 	const later = `"${P}"`
 	asking := func(port string) string { return ingress("{service: {name: web, port: " + port + "}}") }
 	byName, byNumber := asking("{name: http}"), asking("{number: 80}")
-	scraping := monitorOf("ServiceMonitor", "shop", "{selector: {matchLabels: {app: web}}, endpoints: [{port: http}]}")
-	labelled := func(number string) string {
-		return "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop, labels: {app: web}}\n" +
-			"spec: {ports: [{port: " + number + "}]}"
-	}
 	pod := portPod("p", listening("metrics"))
 	const askLine = "shop/Ingress/in -> shop/Service/web (ingressBackend): "
-	const nameLine = askLine + "port http not in input"
+	nameLine := []string{askLine + "port http not in input"}
+	numberLine := []string{askLine + "port 80 not in input"}
 
 	for _, tt := range []struct {
 		name          string
 		before, after []string
-		broken        []string
+		broken, fixed []string
 	}{
-		{"a name that never was", []string{byName, service(later, "")}, []string{byName, service("80", "")}, nil},
-		{"a targetPort that never was",
-			[]string{pod, service(later, ", targetPort: http")},
-			[]string{pod, service("80", ", targetPort: http")}, nil},
-		{"a name that a monitor never found", []string{scraping, labelled(later)}, []string{scraping, labelled("80")}, nil},
-		{"a number that may be the one", []string{byNumber, service(later, "")},
-			[]string{byNumber, service(later, ", name: http")}, nil},
+		{name: "a name that never was",
+			before: []string{byName, service(later, "")}, after: []string{byName, service("80", "")}},
+		{name: "a targetPort that never was",
+			before: []string{pod, service(later, ", targetPort: http")},
+			after:  []string{pod, service("80", ", targetPort: http")}},
+		{name: "a name that a monitor never found",
+			before: []string{scrapingHTTP, webService("{port: " + later + "}")},
+			after:  []string{scrapingHTTP, webService("{port: 80}")}},
+		{name: "a number that may be the one", before: []string{byNumber, service(later, "")},
+			after: []string{byNumber, service(later, ", name: http")}},
+		{name: "a number that is now filled in later",
+			before: []string{byNumber, service("81", "")}, after: []string{byNumber, service(later, "")}},
+		{name: "the number that was there is now filled in later",
+			before: []string{byNumber, service("80", "")}, after: []string{byNumber, service(later, "")}},
 
-		{"a name that the change removes",
-			[]string{byName, service(later, ", name: http")}, []string{byName, service(later, "")},
-			[]string{nameLine}},
-		{"a name that the change removes with the field",
-			[]string{byName, service(later, ", name: http")}, []string{byName, service("80", "")},
-			[]string{nameLine}},
-		{"a number that the change removes", []string{byNumber, service("80", "")},
-			[]string{byNumber, service("81", "")},
-			[]string{askLine + "port 80 not in input"}},
+		{name: "a name that the change removes",
+			before: []string{byName, service(later, ", name: http")},
+			after:  []string{byName, service(later, "")}, broken: nameLine},
+		{name: "a name that the change removes with the field",
+			before: []string{byName, service(later, ", name: http")},
+			after:  []string{byName, service("80", "")}, broken: nameLine},
+		{name: "a number that the change removes",
+			before: []string{byNumber, service("80", "")},
+			after:  []string{byNumber, service("81", "")}, broken: numberLine},
+		{name: "another number written over the placeholder",
+			before: []string{byNumber, service(later, "")},
+			after:  []string{byNumber, service("81", "")}, broken: numberLine},
+		{name: "a number that the change adds",
+			before: []string{byNumber, service("81", "")},
+			after:  []string{byNumber, service("80", "")}, fixed: numberLine},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			broken, _ := changesOf(t, tt.before, tt.after)
+			broken, fixed := changesOf(t, tt.before, tt.after)
 
 			assert.ElementsMatch(t, tt.broken, references(broken))
+			assert.ElementsMatch(t, tt.fixed, references(fixed))
 		})
 	}
+}
 
-	t.Run("check does not judge it", func(t *testing.T) {
-		report := check.Run(build(t, byName, service(later, "")), check.Options{})
-
-		assert.Empty(t, report.Findings)
-	})
+// webService is the Service shop/web, labelled app=web, with the one port.
+func webService(port string) string {
+	return "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop, labels: {app: web}}\n" +
+		"spec: {ports: [" + port + "]}"
 }

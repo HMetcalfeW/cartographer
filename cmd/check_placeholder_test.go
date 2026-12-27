@@ -753,3 +753,67 @@ spec: {ports: [{name: metrics, port: 80}]}
 	assert.Empty(t, stderr)
 	assert.NotContains(t, stdout, "fixed reference")
 }
+
+func TestCheckCommand_PlaceholderServiceNumber(t *testing.T) {
+	const manifests = `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: in, namespace: shop}
+spec: {rules: [{http: {paths: [{backend: {service: {name: web, port: {number: 80}}}}]}}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {ports: [{port: "${P}"}]}
+`
+	named := strings.Replace(manifests, "number: 80", "name: http", 1)
+
+	for _, format := range []string{formatText, formatGitHub, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, manifests, "check", "-o", format)
+			assert.Equal(t, exitOK, code, stderr)
+			assert.NotContains(t, stdout, "port 80 not in input")
+
+			code, stdout, stderr = run(t, named, "check", "-o", format)
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Contains(t, stdout, map[string]string{
+				formatText: "port http not in input", formatGitHub: "port http not in input",
+				formatJSON: `"port": "http"`,
+			}[format])
+		})
+	}
+
+	_, stdout, _ := run(t, manifests, "check")
+	assert.Contains(t, stdout, "1 skipped (1 placeholder)")
+}
+
+func TestDiffCommand_PlaceholderServiceNumber(t *testing.T) {
+	const manifests = `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: in, namespace: shop}
+spec: {rules: [{http: {paths: [{backend: {service: {name: web, port: {number: 80}}}}]}}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {ports: [{port: 81}]}
+`
+	before := writeTestInput(t, manifests)
+	later := strings.Replace(manifests, "port: 81", `port: "${P}"`, 1)
+	mended := strings.Replace(manifests, "port: 81", "port: 80", 1)
+
+	for _, format := range diffFormats {
+		t.Run(format, func(t *testing.T) {
+			_, stdout, stderr := run(t, later, "diff", "-o", format, before, "-")
+			assert.Empty(t, stderr)
+			assert.NotContains(t, stdout, map[string]string{
+				formatText: "reference", formatJSON: `"port": "80"`, formatMarkdown: "broken reference",
+			}[format])
+
+			_, stdout, stderr = run(t, mended, "diff", "-o", format, before, "-")
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, map[string]string{
+				formatText: "port 80 not in input", formatJSON: `"port": "80"`, formatMarkdown: "Fixes 1 broken reference",
+			}[format])
+		})
+	}
+}

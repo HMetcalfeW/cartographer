@@ -125,7 +125,7 @@ func (c *checker) readTooFew(own string, monitors []*unstructured.Unstructured) 
 func (c *checker) blameServices(g *dependency.Graph, linked []dependency.Ref) func(string) []dependency.Ref {
 	var has []port
 	for _, ref := range linked {
-		s, ok := c.serviceOf(g.Objects(ref))
+		s, ok := readService(g.Objects(ref))
 		if !ok {
 			return blameNothing
 		}

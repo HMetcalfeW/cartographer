@@ -131,7 +131,7 @@ func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 		if e.To.GroupKind != serviceKind {
 			continue
 		}
-		s, ok := c.serviceOf(g.Objects(e.To))
+		s, ok := readService(g.Objects(e.To))
 		if !ok || s.external {
 			continue
 		}
@@ -139,9 +139,10 @@ func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 			for _, want := range askedPorts(g, e, r.Name) {
 				// A number has no "${...}", so only a name matches another one.
 				has := func(p port) bool { return p.named == want.named && c.matches(p.value, want.value) }
-				if !slices.ContainsFunc(s.listens, has) && (want.named || !s.numberLater) {
+				if !slices.ContainsFunc(s.listens, has) {
 					f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
-					found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
+					x := partCandidate{from: e.From, to: e.To, finding: f, untold: !want.named && s.numberLater}
+					found = append(found, x)
 				}
 			}
 		}
@@ -257,14 +258,6 @@ func portNumber(v any) (string, bool) {
 func isPortName(s string) bool {
 	_, err := strconv.Atoi(s)
 	return s != "" && err != nil
-}
-
-// serviceOf is readService for a run. Where a port number is filled in later,
-// only diff reads the Service, which would otherwise take what was broken all
-// along for new once the number is written.
-func (c *checker) serviceOf(objs []*unstructured.Unstructured) (servicePorts, bool) {
-	s, ok := readService(objs)
-	return s, ok && (!s.numberLater || c.opts.AsWritten)
 }
 
 // readService reads every declaration of a Service. ok is false when there is
@@ -392,7 +385,7 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if n.GroupKind != serviceKind {
 			continue
 		}
-		s, ok := c.serviceOf(g.Objects(n.Ref))
+		s, ok := readService(g.Objects(n.Ref))
 		// Kubernetes ignores the targetPort of a headless Service.
 		if !ok || s.external || s.headless || len(s.targets) == 0 {
 			continue

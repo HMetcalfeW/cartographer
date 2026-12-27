@@ -240,13 +240,15 @@ func (c candidate) finding() Finding {
 // partCandidate is something that from reads of to, which is declared without
 // it. assumed says that something else fills it in, unread that it may be in
 // what the run did not read, unsure that to may not be at fault once a "${...}"
-// is filled in, and orNumber that a port number may be written for the name.
+// is filled in, untold that not even the input as written says whether it is,
+// and orNumber that a port number may be written for the name.
 type partCandidate struct {
 	from, to dependency.Ref
 	finding  Finding
 	assumed  bool
 	unread   bool
 	unsure   bool
+	untold   bool
 	orNumber bool
 }
 
@@ -551,7 +553,7 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
-	case !c.opts.AsWritten && (x.unsure || c.partFilledLater(x.finding)):
+	case x.untold || !c.opts.AsWritten && (x.unsure || c.partFilledLater(x.finding)):
 		return whyPlaceholder
 	case x.unread:
 		return whyUnread
