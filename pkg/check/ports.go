@@ -346,13 +346,15 @@ func (w writtenProtocols) note(key entryKey, declaration int, p map[string]any) 
 
 // of is protocolOf for a port of one of the declarations. A patch leaves out
 // what it does not change, so a protocol that is not written cannot be told when
-// another declaration writes one other than TCP for the same port. One that is
-// written stands: TCP in one declaration and UDP in another keep both ports, as
-// Kustomize merges those of a Service by port and protocol. kubectl's strategic
-// merge goes by the port alone and would keep one.
+// another declaration writes one other than TCP for the same port. A declaration
+// that writes such a protocol for the port itself has a second port beside it, so
+// there it is TCP, however often the object is declared. One that is written
+// stands: TCP in one declaration and UDP in another keep both ports, as Kustomize
+// merges those of a Service by port and protocol. kubectl's strategic merge goes
+// by the port alone and would keep one.
 func (w writtenProtocols) of(key entryKey, declaration int, p map[string]any) string {
 	unwritten := p["protocol"] == nil || p["protocol"] == ""
-	if unwritten && slices.ContainsFunc(w[key], func(i int) bool { return i != declaration }) {
+	if unwritten && len(w[key]) > 0 && !slices.Contains(w[key], declaration) {
 		return ""
 	}
 	return protocolOf(p)
