@@ -526,6 +526,10 @@ subjects:
 			{"objectstorage.k8s.io/v1alpha1", "BucketClass", "external"},
 			{"objectstorage.k8s.io/v1alpha1", "BucketAccessClass", "external"},
 			{"populator.storage.k8s.io/v1beta1", "VolumePopulator", "external"},
+			{"metacontroller.k8s.io/v1alpha1", "CompositeController", "external"},
+			{"metacontroller.k8s.io/v1alpha1", "DecoratorController", "external"},
+			{"cbt.storage.k8s.io/v1alpha1", "SnapshotMetadataService", "external"},
+			{"topology.node.k8s.io/v1alpha2", "NodeResourceTopology", "external"},
 			{"gateway.networking.k8s.io/v1", "GatewayClass", "external"},
 			// Built in and cluster-scoped.
 			{"storage.k8s.io/v1", "StorageClass", "external"},
@@ -536,6 +540,12 @@ subjects:
 			// A listed kind is listed for its group only.
 			{"other.storage.k8s.io/v1", "VolumeSnapshotClass", ""},
 			{"other.storage.k8s.io/v1", "Bucket", ""},
+			{"other.k8s.io/v1", "CompositeController", ""},
+			{"other.k8s.io/v1", "DecoratorController", ""},
+			{"other.storage.k8s.io/v1", "SnapshotMetadataService", ""},
+			{"other.node.k8s.io/v1", "NodeResourceTopology", ""},
+			// Another kind of a listed group.
+			{"metacontroller.k8s.io/v1alpha1", "ControllerRevision", ""},
 			// A custom kind of any other group says nothing of a namespace, as
 			// ever.
 			{"source.toolkit.fluxcd.io/v1", "Bucket", "external"},

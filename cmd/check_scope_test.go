@@ -122,6 +122,42 @@ func TestCheckCommand_ScopeClusterScopedCustomKind(t *testing.T) {
 	}
 }
 
+func TestCheckCommand_ScopeClusterScopedProjectKinds(t *testing.T) {
+	subjects := scopeProd[strings.Index(scopeProd, "---"):]
+
+	for _, tt := range []struct {
+		apiVersion, kind string
+		clusterScoped    bool
+	}{
+		{"metacontroller.k8s.io/v1alpha1", "CompositeController", true},
+		{"metacontroller.k8s.io/v1alpha1", "DecoratorController", true},
+		{"cbt.storage.k8s.io/v1alpha1", "SnapshotMetadataService", true},
+		{"topology.node.k8s.io/v1alpha2", "NodeResourceTopology", true},
+		{"metacontroller.k8s.io/v1alpha1", "ControllerRevision", false},
+		{"other.node.k8s.io/v1", "NodeResourceTopology", false},
+	} {
+		t.Run(tt.kind+" "+tt.apiVersion, func(t *testing.T) {
+			input := "\napiVersion: " + tt.apiVersion + "\nkind: " + tt.kind + "\nmetadata: {name: c}\n" + subjects
+			want := wantReport{found: []string{scopeSubject}, summary: "1 broken reference", line: 10}
+			exit, github := exitFound, "::error title=cartographer::"+scopeSubject+": not in input; at stdin:10\n"+
+				"1 broken reference\n"
+			if tt.clusterScoped {
+				want = wantReport{
+					skipped: []string{scopeSubject + " external"},
+					summary: "0 broken references; 1 skipped (1 external)",
+				}
+				exit, github = exitOK, want.summary+"\n"
+			}
+
+			assertCheck(t, input, want)
+
+			code, stdout, stderr := run(t, input, "check", "-o", "github")
+			assert.Equal(t, exit, code, stderr)
+			assert.Equal(t, github, stdout)
+		})
+	}
+}
+
 func TestCheckCommand_BuiltInService(t *testing.T) {
 	assertCheck(t, scopeAPIServer, wantReport{
 		found:   []string{scopeShopAPI},

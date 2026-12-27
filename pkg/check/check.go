@@ -58,6 +58,10 @@ var (
 		{Group: "objectstorage.k8s.io", Kind: "BucketClass"}:                        true,
 		{Group: "objectstorage.k8s.io", Kind: "BucketAccessClass"}:                  true,
 		{Group: "populator.storage.k8s.io", Kind: "VolumePopulator"}:                true,
+		{Group: "metacontroller.k8s.io", Kind: "CompositeController"}:               true,
+		{Group: "metacontroller.k8s.io", Kind: "DecoratorController"}:               true,
+		{Group: "cbt.storage.k8s.io", Kind: "SnapshotMetadataService"}:              true,
+		{Group: "topology.node.k8s.io", Kind: "NodeResourceTopology"}:               true,
 	}
 
 	// whyOrder is the order in which the escapes apply.
