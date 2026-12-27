@@ -849,7 +849,7 @@ func TestMain_OutToStandardStreams(t *testing.T) {
 		{"/dev/stdin", func(cmd *exec.Cmd, file *os.File) { cmd.Stdin = file }},
 		{"/dev/fd/3", func(cmd *exec.Cmd, file *os.File) { cmd.ExtraFiles = []*os.File{file} }},
 	} {
-		for _, before := range []string{"HEADER\n"} {
+		for _, before := range []string{"", "HEADER\n"} {
 			t.Run(fmt.Sprintf("read-write %s after %q", stream.out, before), func(t *testing.T) {
 				if runtime.GOOS != "darwin" {
 					t.Skip("opening it does not share the offset of the descriptor here")

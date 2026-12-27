@@ -55,6 +55,11 @@ func writeReport(path string, data []byte) error {
 	if err == nil {
 		err = overwrite(file, old, data)
 	}
+	if err == nil {
+		// Where /dev/fd/N duplicated a descriptor, what is written through that
+		// next follows the report.
+		_, err = file.Seek(int64(len(data)), io.SeekStart)
+	}
 	return cmp.Or(err, file.Close())
 }
 
