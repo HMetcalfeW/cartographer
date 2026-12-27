@@ -665,7 +665,7 @@ func (s *listSummary) totalFailure() error {
 	for _, f := range s.failed {
 		if answered(f.err) {
 			return fmt.Errorf("failed to list any resource type (%d failed): failed to list %s: %w",
-				len(s.failed), f.rt.gvr.Resource, f.err)
+				len(s.failed), printable.Text(f.rt.gvr.Resource), f.err)
 		}
 	}
 	return unreachableError(s.failed[0].err)

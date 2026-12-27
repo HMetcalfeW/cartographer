@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const (
@@ -209,6 +210,26 @@ func TestFetch_UnreachableErrorIsOneLine(t *testing.T) {
 		require.ErrorContains(t, err, `fork/exec /absent/a\nb: no such file or directory`)
 		assert.NotContains(t, err.Error(), "\n")
 	})
+}
+
+// The names of resources that the table does not have are the server's.
+func TestFetch_ResourceNameIsOneLine(t *testing.T) {
+	const widgets = `x\nError: forged line`
+	replies := map[string]http.HandlerFunc{
+		"/apis": serving("example.com", "v1", widgets, "Widget"),
+		"/apis/example.com/v1/namespaces/default/x\nError: forged line": status(http.StatusInternalServerError, "boom"),
+	}
+	for _, path := range namespaceLists {
+		replies[path] = dropped(t)
+	}
+	_, conn := newAPIServer(t, replies)
+
+	_, err := Fetch(context.Background(), conn, Options{
+		Namespace: "default", Kinds: []schema.GroupKind{kind("example.com", "Widget")},
+	})
+
+	require.EqualError(t, err,
+		"failed to list any resource type (20 failed): failed to list "+widgets+": boom")
 }
 
 // client-go lays out what it says of a credential plugin that is not installed,
