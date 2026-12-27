@@ -469,6 +469,75 @@ func TestParseYAML_CustomKindList(t *testing.T) {
 	})
 }
 
+func TestParseYAML_NamedListWithoutItems(t *testing.T) {
+	const (
+		pod     = "{apiVersion: v1, kind: Pod, metadata: {name: a}}"
+		noItems = "PodList has no `items`, so what it holds would be dropped"
+		outside = "PodList has entries outside `items`, which would be dropped"
+	)
+	list := func(apiVersion, rest string) string {
+		return "apiVersion: " + apiVersion + "\nkind: PodList\nmetadata: {name: q}\n" + rest
+	}
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "item", input: list("v1", "item: ["+pod+"]\n"), wantErr: noItems},
+			{name: "Items", input: list("v1", "Items: ["+pod+"]\n"), wantErr: noItems},
+			{name: "one object without a dash", input: list("v1", "Items: "+pod+"\n"), wantErr: noItems},
+			{name: "metadata only", input: list("v1", "item: [{metadata: {name: a}}]\n"), wantErr: noItems},
+			{name: "an object among scalars", input: list("v1", "item: [x, "+pod+"]\n"), wantErr: noItems},
+			{name: "another group of Kubernetes", input: list("networking.k8s.io/v1", "item: ["+pod+"]\n"), wantErr: noItems},
+			{name: "empty items beside them", input: list("v1", "items: []\nitem: ["+pod+"]\n"), wantErr: outside},
+			{name: "items with no value beside them", input: list("v1", "items:\nitem: ["+pod+"]\n"), wantErr: outside},
+			{
+				name:    "a generateName",
+				input:   "apiVersion: v1\nkind: PodList\nmetadata: {generateName: q-}\nitem: [" + pod + "]\n",
+				wantErr: noItems,
+			},
+			{
+				name:    "in a List",
+				input:   "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: PodList, metadata: {name: q}, item: [" + pod + "]}\n",
+				wantErr: "List item 1: " + noItems,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+
+	t.Run("one object", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "nothing else", input: list("v1", "")},
+			{name: "an empty other field", input: list("v1", "item: []\n")},
+			{name: "scalars", input: list("v1", "item: [a]\nnote: b\n")},
+			{name: "a reference", input: list("v1", "refs: [{apiVersion: v1, kind: Secret, name: a}]\n")},
+			{name: "a mapping that is no object", input: list("v1", "item: {a: b}\n")},
+			{name: "a spec and a status with metadata", input: list("v1", "spec: {metadata: {}}\nstatus: {metadata: {}}\n")},
+			{name: "a custom resource", input: list("example.com/v1", "item: ["+pod+"]\n")},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, "PodList/q")
+			})
+		}
+	})
+
+	t.Run("not a list kind", func(t *testing.T) {
+		assertReads(t, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: q}\nitem: ["+pod+"]\n", "ConfigMap/q")
+	})
+}
+
 func TestParseYAML_UnnamedListWithoutItems(t *testing.T) {
 	const want = "document 1: PodList is missing metadata.name and has no `items`"
 

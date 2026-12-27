@@ -331,14 +331,30 @@ func isList(u *unstructured.Unstructured) bool {
 
 // isNamedList reports whether u, a *List with a name, holds objects to take. In
 // a group of Kubernetes one entry meant as an object is enough: an entry beside
-// it that is none is then an error, and the object is not lost. A kind of
+// it that is none is then an error, and the object is not lost. So is one in
+// another field where `items` has no entries, which is then refused. A kind of
 // another group is a custom resource unless it is nothing but a list of objects.
 func isNamedList(u *unstructured.Unstructured) bool {
 	objects, entries := countObjects(u.Object["items"])
 	if inKubernetesGroup(u) {
-		return objects > 0
+		return objects > 0 || !holdsEntries(u.Object["items"]) && holdsMisplacedObjects(u)
 	}
 	return objects > 0 && objects == entries && !hasContent(u)
+}
+
+// holdsMisplacedObjects reports whether a field that no list has holds what is
+// meant as an object, as a misspelled `items` does. A `spec` and a `status`,
+// which have metadata of their own at times, are those of a custom resource.
+func holdsMisplacedObjects(u *unstructured.Unstructured) bool {
+	for field, value := range u.Object {
+		if isListField(u, field) || field == "spec" || field == "status" {
+			continue
+		}
+		if objects, _ := countObjects(value); objects > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // inKubernetesGroup is dependency.BuiltInGroup for the group of u: the core

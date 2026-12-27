@@ -126,6 +126,11 @@ func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
 			input: "apiVersion: v1\nkind: List\nmetadata: {name: all}\nspec: {}\n",
 			want:  "List has no `items`",
 		},
+		{
+			name:  "a named list with a misspelled items",
+			input: "apiVersion: v1\nkind: PodList\nmetadata: {name: all}\nitem:\n- metadata: {name: a}\n",
+			want:  "PodList has no `items`",
+		},
 	}
 
 	for _, tt := range tests {
