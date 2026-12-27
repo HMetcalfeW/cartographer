@@ -20,6 +20,14 @@ NAMESPACE=cartographer-test
 # deletes that cluster and no other of its name.
 RECORD="$DIR/created-$CLUSTER"
 
+# A linked folder would have up write, and down remove, files somewhere else.
+for folder in "$ROOT/build" "$DIR"; do
+    if [ -L "$folder" ]; then
+        echo "  '$folder' is a symlink, so nothing is written or removed. Remove the link first." >&2
+        exit 1
+    fi
+done
+
 # Every call names the context, because the current one can be another cluster.
 # The developer's kubectl preferences and cache are left alone too.
 kc() {
@@ -78,8 +86,9 @@ up() {
 delete_created() {
     local ca
     if [ ! -e "$RECORD" ]; then
-        echo "  No record that integration-cluster-up created cluster '$CLUSTER', leaving it."
-        echo "  To delete it yourself: kind delete cluster --name $CLUSTER"
+        # Without a record, nothing here says whether the cluster exists.
+        echo "  No record that integration-cluster-up created cluster '$CLUSTER'."
+        echo "  If it exists, it is left. To delete it yourself: kind delete cluster --name $CLUSTER"
         return
     fi
     if ! cluster_exists; then

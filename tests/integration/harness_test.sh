@@ -307,6 +307,8 @@ touch "$STATE/fail-create"
 mk integration-test
 is "fails" not succeeded
 is "deletes nothing" not deleted
+is "does not say that it left a cluster" not printed "leaving it"
+is "says what becomes of one that exists" printed "If it exists, it is left"
 
 start "the clusters cannot be listed" "$CLUSTER"
 touch "$STATE/fail-get"
@@ -338,9 +340,16 @@ mk integration-cluster-down
 is "succeeds" succeeded
 is "keeps the cluster" cluster "$CLUSTER"
 is "deletes nothing" not deleted
-is "says that it left the cluster" printed "leaving it"
+is "says what becomes of the cluster" printed "If it exists, it is left"
 is "says that it has no record" printed "No record that integration-cluster-up created"
 is "leaves the developer's kubeconfig" developer_untouched
+
+start "down with no cluster at all"
+mk integration-cluster-down
+is "succeeds" succeeded
+is "does not say that it left a cluster" not printed "leaving it"
+is "says what becomes of one that exists" printed "If it exists, it is left"
+is "deletes nothing" not deleted
 
 start "down after clean removed the record"
 mk integration-cluster-up
@@ -474,6 +483,50 @@ is "succeeds" succeeded
 is "says that its own is gone" printed "is not there"
 is "deletes nothing" not deleted
 
+# ---------- linked folders ----------
+
+# snapshot DIR prints every file under it with a checksum.
+snapshot() {
+    (cd "$1" && find . -type f -exec cksum {} + | sort -k 3)
+}
+
+# start_linked NAME LINK begins a case where LINK is a link to a folder elsewhere
+# that holds files of the names that down removes. LINKED is the folder that
+# stands for build/integration-test.
+start_linked() {
+    local link="$2" elsewhere="$TMP_DIR/elsewhere"
+    start "$1" "$CLUSTER"
+    rm -rf "$elsewhere"
+    LINKED="$elsewhere"
+    [ "$link" != "$REPO/build" ] || LINKED="$elsewhere/integration-test"
+    mkdir -p "$LINKED/cache" "$(dirname "$link")"
+    echo "theirs" >"$LINKED/cache/entry"
+    echo "theirs" >"$LINKED/cartographer"
+    echo "theirs" >"$LINKED/kubeconfig"
+    ln -s "$elsewhere" "$link"
+    BEFORE=$(snapshot "$elsewhere")
+}
+
+unchanged() { [ "$(snapshot "$TMP_DIR/elsewhere")" = "$BEFORE" ]; }
+
+for link in "$REPO/build" "$REPO/build/integration-test"; do
+    name="${link#"$REPO"/}"
+    for target in integration-cluster-up integration-cluster-down integration-test; do
+        start_linked "$name is a link, $target" "$link"
+        mk "$target"
+        is "fails" not succeeded
+        is "says which folder is a link" printed "'$link' is a symlink"
+        is "leaves the linked folder as it was" unchanged
+        is "calls nothing" not test -s "$STATE/calls"
+    done
+
+    start_linked "$name is a link, clean" "$link"
+    mk clean
+    is "succeeds" succeeded
+    is "leaves the linked folder as it was" unchanged
+    is "removes the build folder" not test -e "$REPO/build"
+done
+
 # ---------- variables ----------
 
 # Every one of these points a target at something of the developer's.
@@ -542,7 +595,32 @@ for how in "on the command line" "from the environment with -e"; do
     is "succeeds" succeeded
     is "leaves the developer's kubeconfig" developer_untouched
     is "builds under the build folder" test -x "$REPO/build/linux/cartographer"
+
+    # IMAGE_ARCH is a part of the path that docker writes. The first of these
+    # leads to the developer's ~/.kube.
+    for arch in ../../../../home/.kube linux/arm64 .. "" "amd64 LICENSE"; do
+        start "IMAGE_ARCH='$arch' $how, docker"
+        mkdir -p "$REPO/build/docker/stale"
+        given "$how" "IMAGE_ARCH=$arch" docker
+        is "fails" not succeeded
+        is "names the variable" printed "IMAGE_ARCH"
+        is "builds nothing" not test -s "$STATE/calls"
+        is "removes nothing" test -d "$REPO/build/docker/stale"
+        is "leaves the developer's kubeconfig" developer_untouched
+    done
+
+    start "IMAGE_ARCH=amd64 $how, docker"
+    given "$how" "IMAGE_ARCH=amd64" docker
+    is "succeeds" succeeded
+    is "builds for that platform" called "--platform linux/amd64"
+    is "puts the binary in its folder" test -x "$REPO/build/docker/linux/amd64/cartographer"
 done
+
+start "docker for the host"
+mk docker
+is "succeeds" succeeded
+is "builds for the host's platform" called "--platform linux/arm64"
+is "puts the binary in its folder" test -x "$REPO/build/docker/linux/arm64/cartographer"
 
 start "the names that cluster.sh uses, in the environment" other
 run env DIR="$DEV_HOME/.kube" CONFIG="$DEV_CONFIG" RECORD="$DEV_CONFIG" BINARY="$DEV_CONFIG" \
