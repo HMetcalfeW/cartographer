@@ -350,6 +350,117 @@ func TestDiffCommand_PortProtocolNotAsked(t *testing.T) {
 	}
 }
 
+// declaredTwice holds, for each side of a port, an input of bothProtocols that
+// breaks under one protocol, once and with a document repeated.
+func declaredTwice() []struct{ name, protocol, once, twice string } {
+	input := func(containers string, repeated int) (once, twice string) {
+		once = bothProtocols(containers)
+		return once, once + "---" + strings.Split(once, "---")[repeated]
+	}
+	service, serviceTwice := input("{name: dns, containerPort: 53, protocol: UDP}", 0)
+	pod, podTwice := input("{name: dns, containerPort: 53}, {name: dns-udp, containerPort: 53, protocol: UDP}", 1)
+	return []struct{ name, protocol, once, twice string }{
+		{"Service", "TCP", service, serviceTwice},
+		{"Deployment", "UDP", pod, podTwice},
+	}
+}
+
+func TestCheckCommand_PortDeclaredTwice(t *testing.T) {
+	const reference = "shop/Service/dns -> shop/Deployment/dns (selector): "
+
+	for _, tt := range declaredTwice() {
+		finding := reference + tt.protocol + " port dns not in input"
+		for name, input := range map[string]string{"once": tt.once, "twice": tt.twice} {
+			t.Run(tt.name+" "+name, func(t *testing.T) {
+				t.Run("text", func(t *testing.T) {
+					code, stdout, stderr := run(t, input, "check")
+
+					assert.Equal(t, exitFound, code, stderr)
+					assert.Contains(t, stdout, "ERROR "+finding+"\n")
+					assert.Contains(t, stdout, "\n1 broken reference\n")
+				})
+
+				t.Run("json", func(t *testing.T) {
+					code, stdout, stderr := run(t, input, "check", "-o", "json")
+
+					assert.Equal(t, exitFound, code, stderr)
+					var doc struct{ Findings []map[string]any }
+					decode(t, stdout, &doc)
+					for _, f := range doc.Findings {
+						delete(f, "line")
+					}
+					assertEntries(t, `[{"from":"shop/Service/dns","to":"shop/Deployment/dns",
+						"reason":"selector","port":"dns","protocol":"`+tt.protocol+`"}]`, doc.Findings)
+				})
+
+				t.Run("github", func(t *testing.T) {
+					code, stdout, stderr := run(t, input, "check", "-o", "github")
+
+					assert.Equal(t, exitFound, code, stderr)
+					assert.Equal(t, 1, strings.Count(stdout, "::error "))
+					assert.Contains(t, stdout, "::"+finding+"; at stdin:")
+				})
+			})
+		}
+	}
+}
+
+// A patch that leaves the protocol out, on a port that another declaration
+// writes as UDP, still cannot be told.
+func TestCheckCommand_PortPatchedWithoutProtocol(t *testing.T) {
+	const onUDP = "{name: dns, containerPort: 53, protocol: UDP}"
+	udpOnly := strings.Replace(bothProtocols(onUDP), "    - {name: tcp, port: 53, targetPort: dns}\n", "", 1)
+	documents := strings.Split(udpOnly, "---")
+	service, deployment := documents[0], documents[1]
+
+	tests := map[string]string{
+		"Service": udpOnly + "---" + service +
+			"---" + strings.Replace(service, "protocol: UDP, ", "", 1),
+		"Deployment": udpOnly + "---" + deployment +
+			"---" + strings.Replace(deployment, ", protocol: UDP", "", 1),
+	}
+	for name, input := range tests {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := run(t, input, "check")
+
+			assert.Equal(t, exitOK, code, stderr)
+			assert.Empty(t, stdout)
+		})
+	}
+}
+
+// Repeating a document neither fixes a port nor breaks one.
+func TestDiffCommand_PortDeclaredTwice(t *testing.T) {
+	for _, tt := range declaredTwice() {
+		once, twice := writeTestInput(t, tt.once), writeTestInput(t, tt.twice)
+		for name, files := range map[string][2]string{"repeated": {once, twice}, "no longer repeated": {twice, once}} {
+			t.Run(tt.name+" "+name, func(t *testing.T) {
+				t.Run("text", func(t *testing.T) {
+					out := assertDiff(t, exitFound, "", files[0], files[1])
+
+					assert.NotContains(t, out, "broken reference")
+					assert.NotContains(t, out, "fixed reference")
+				})
+
+				t.Run("json", func(t *testing.T) {
+					var doc struct{ Broken, Fixed []map[string]any }
+					decode(t, assertDiff(t, exitFound, "", files[0], files[1], "-o", "json"), &doc)
+
+					assert.Empty(t, doc.Broken)
+					assert.Empty(t, doc.Fixed)
+				})
+
+				t.Run("markdown", func(t *testing.T) {
+					out := assertDiff(t, exitFound, "", files[0], files[1], "-o", "markdown")
+
+					assert.NotContains(t, out, "### Broken by this change")
+					assert.NotContains(t, out, "Fixes ")
+				})
+			})
+		}
+	}
+}
+
 // A ListenerSet has listeners of its own, and the help says so.
 func TestCheckCommand_SectionNameHelp(t *testing.T) {
 	code, stdout, stderr := run(t, "", "check", "--help")

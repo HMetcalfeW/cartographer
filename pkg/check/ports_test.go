@@ -960,6 +960,8 @@ func TestRun_TargetPortsOfAPatchedObject(t *testing.T) {
 		onTCP  = "{containerPort: 53, name: dns}"
 		ported = ", ports: [" + onTCP + "]"
 		always = ", restartPolicy: Always"
+		// beside is a TCP port of the name and a UDP port of the same number.
+		beside = onTCP + ", {containerPort: 53, name: dns-udp, protocol: UDP}"
 	)
 	absent := []check.Finding{targetFinding("web", "dns")}
 
@@ -981,6 +983,22 @@ func TestRun_TargetPortsOfAPatchedObject(t *testing.T) {
 		{"and a patch without ports",
 			[]string{service(asUDP + ", " + asked), portService("{selector: {app: web}}"), container("c", onUDP)},
 			lacking("TCP")},
+		// A declaration that writes UDP too means TCP where it writes none.
+		{"a Service with both declared twice",
+			[]string{service(asUDP + ", " + asked), service(asUDP + ", " + asked), container("c", onUDP)},
+			lacking("TCP")},
+		{"a Service with both declared twice and served",
+			[]string{service(asUDP + ", " + asked), service(asUDP + ", " + asked), container("c", beside),
+				container("c", beside)},
+			lacking("UDP")},
+		{"a container with both declared twice",
+			[]string{service(asUDP), container("c", beside), container("c", beside)}, lacking("UDP")},
+		{"a container with both declared twice, TCP asked",
+			[]string{service(asked), container("c", beside), container("c", beside)}, nil},
+		{"a Service declared twice, then a patch without the protocol",
+			[]string{service(asUDP), service(asUDP), service(asked), container("c", onUDP)}, nil},
+		{"a container declared twice, then a patch without the protocol",
+			[]string{service(asUDP), container("c", onUDP), container("c", onUDP), container("c", onTCP)}, nil},
 		{"another number patched",
 			[]string{service(asked), service("{port: 54, protocol: UDP}"), container("c", onUDP)}, lacking("TCP")},
 		{"a patch that writes TCP",
