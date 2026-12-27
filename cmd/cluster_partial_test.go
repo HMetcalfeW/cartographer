@@ -312,6 +312,94 @@ func TestCluster_UnreadCustomKinds(t *testing.T) {
 	})
 }
 
+// A kind without a group may be in any group, so a stale one matters to it.
+func TestCluster_UngroupedKindAndStaleDiscovery(t *testing.T) {
+	const (
+		rollouts = `{"metadata":{"name":"argoproj.io"},"versions":[{"version":"v1alpha1","resources":[` +
+			`{"resource":"rollouts","responseKind":{"kind":"Rollout"},"scope":"Namespaced","verbs":["list"]}]}]}`
+		metrics = `{"metadata":{"name":"metrics.k8s.io"},"versions":[{"version":"v1beta1","freshness":"Stale"}]}`
+		staleBy = "discovery: stale: the server has no current discovery of metrics.k8s.io/v1beta1"
+		hint    = "Or give Rollout its group in the --refs file, so that no other group is looked at for it\n"
+	)
+	groups := func(items ...string) http.HandlerFunc {
+		return answer(http.StatusOK,
+			`{"kind":"APIGroupDiscoveryList","items":[`+strings.Join(items, ",")+`]}`)
+	}
+	run := func(t *testing.T, apis http.HandlerFunc, refs string, flags ...string) (int, string, string) {
+		t.Helper()
+		isolate(t)
+		serveCustom(t, map[string]string{"secrets": checkoutSecret}, map[string]http.HandlerFunc{"/apis": apis})
+		args := []string{"analyze", "--cluster", "-A", "-o", "json", "--refs", writeRefs(t, refs)}
+		return call("", append(args, flags...)...)
+	}
+	const unsearched = "warning: " + staleBy + ", which was not searched for Rollout\n"
+
+	t.Run("found in one group while another is stale", func(t *testing.T) {
+		code, stdout, stderr := run(t, groups(rollouts, metrics), argoRefs)
+
+		require.Equal(t, 0, code, stderr)
+		assert.Contains(t, stderr, unsearched)
+		assert.NotContains(t, stderr, "Error:")
+		assert.NotEmpty(t, stdout)
+	})
+
+	t.Run("found and quiet", func(t *testing.T) {
+		code, _, stderr := run(t, groups(rollouts, metrics), argoRefs, "-q")
+
+		assert.Equal(t, 0, code)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("found while no group is stale", func(t *testing.T) {
+		code, _, stderr := run(t, groups(rollouts), argoRefs)
+
+		require.Equal(t, 0, code, stderr)
+		assert.NotContains(t, stderr, "discovery")
+	})
+
+	t.Run("absent with a stale group", func(t *testing.T) {
+		code, stdout, stderr := run(t, groups(metrics), argoRefs)
+
+		assert.Equal(t, 2, code)
+		assert.Empty(t, stdout)
+		assert.True(t, strings.HasSuffix(stderr, partialError+"\t"+staleBy+
+			", so --cluster did not read Rollout\n"+excludeHint+"Rollout\n"+hint), stderr)
+		assert.NotContains(t, stderr, "not searched")
+	})
+
+	t.Run("a kind with a group has no such way out", func(t *testing.T) {
+		grouped := strings.ReplaceAll(argoRefs, "kind: Rollout,", "kind: Rollout, group: metrics.k8s.io,")
+
+		code, _, stderr := run(t, groups(metrics), grouped)
+
+		assert.Equal(t, 2, code)
+		assert.True(t, strings.HasSuffix(stderr, excludeHint+"Rollout.metrics.k8s.io\n"), stderr)
+	})
+
+	t.Run("a failed discovery is not resolved by a group", func(t *testing.T) {
+		code, _, stderr := run(t, answer(http.StatusServiceUnavailable, ""), argoRefs)
+
+		assert.Equal(t, 2, code)
+		assert.True(t, strings.HasSuffix(stderr, excludeHint+"Rollout\n"), stderr)
+	})
+
+	// The name of a resource is the server's to choose.
+	t.Run("a name cannot split the error", func(t *testing.T) {
+		forged := strings.Replace(rollouts, `"resource":"rollouts"`, `"resource":"rollouts\nforged"`, 1)
+		isolate(t)
+		serveCustom(t, nil, map[string]http.HandlerFunc{
+			"/apis": groups(forged),
+			"/apis/argoproj.io/v1alpha1/rollouts\nforged": answer(http.StatusInternalServerError,
+				`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"down","code":500}`),
+		})
+
+		code, _, stderr := call("", "analyze", "--cluster", "-A", "--refs", writeRefs(t, argoRefs))
+
+		assert.Equal(t, 2, code)
+		assert.Contains(t, stderr, partialError+"\trollouts\\nforged.argoproj.io: 500: down\n")
+	})
+}
+
 // allocation are a Deployment and a claim that use what dynamic resource
 // allocation and the attributes of a volume name, by resource.
 func allocation() map[string]string {

@@ -118,6 +118,12 @@ func (s Skipped) Forbidden() bool {
 	return s.Reason == reasonForbidden
 }
 
+// Stale reports whether the server's discovery of a group version was stale, so
+// that a kind was not looked for in it.
+func (s Skipped) Stale() bool {
+	return s.Reason == reasonStale
+}
+
 // Result is what Fetch read.
 type Result struct {
 	Objects []*unstructured.Unstructured
@@ -134,6 +140,10 @@ type Result struct {
 	// NotLookedUp holds those kinds, so that none of them was read. A kind
 	// without a group may stand for any.
 	NotLookedUp []schema.GroupKind
+	// Unsearched is set when a kind without a group was found, and a stale group
+	// version of a group that it was not found in may hold it too. Its Kind and
+	// Resource are empty.
+	Unsearched *Skipped
 }
 
 // resourceType describes one GroupVersionResource the dependency engine understands.
@@ -488,7 +498,8 @@ func applyDefaultTimeout(config *rest.Config) {
 // in full, does not list at any version, and one of the first page of
 // ClusterRoleBindings with one namespace. An error is returned when the context ends, or when types failed and none could
 // be listed. A failed or stale discovery is no error: the kinds of Options.Kinds
-// that it left unread are in NotLookedUp, and the cause is in Discovery.
+// that it left unread are in NotLookedUp, and the cause is in Discovery. A kind
+// that was read and may be in a stale group too is named in Unsearched.
 func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
 	if opts.AllNamespaces && opts.Namespace != "" {
 		return Result{}, errors.New("a namespace and all namespaces are mutually exclusive")
@@ -506,6 +517,7 @@ func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
 		ClusterScoped: clusterScopedKinds(found.types),
 		Discovery:     found.failed,
 		NotLookedUp:   found.notLookedUp,
+		Unsearched:    found.unsearched,
 	}
 	var sum listSummary
 	for _, o := range outcomes {

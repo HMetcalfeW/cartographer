@@ -77,6 +77,8 @@ type lookup struct {
 	// notLookedUp and failed are Result.NotLookedUp and Result.Discovery.
 	notLookedUp []schema.GroupKind
 	failed      *Skipped
+	// unsearched is Result.Unsearched.
+	unsearched *Skipped
 	// asked is set when discovery was tried. groups holds its whole answer, and
 	// err why there is none.
 	asked  bool
@@ -99,6 +101,7 @@ func lookUp(ctx context.Context, client rest.Interface, kinds []schema.GroupKind
 	}
 	found := lookup{asked: true, groups: groups, types: servedTypes(groups, wanted)}
 	found.notLookedUp, found.failed = behindStale(groups, wanted, found.types)
+	found.unsearched = besideStale(groups, wanted, found.types)
 	return found
 }
 
@@ -126,10 +129,45 @@ func behindStale(
 	if len(kinds) == 0 {
 		return nil, nil
 	}
+	return kinds, staleSkipped(versions, "")
+}
+
+// besideStale is for those of wanted that have no group and that types does
+// serve: a stale group version of another group may hold them too.
+func besideStale(groups []discoveryGroup, wanted []schema.GroupKind, types []resourceType) *Skipped {
+	var names, versions []string
+	for _, want := range wanted {
+		if want.Group != "" {
+			continue
+		}
+		var in []string
+		for _, rt := range types {
+			if rt.kind == want.Kind {
+				in = append(in, rt.gvr.Group)
+			}
+		}
+		if len(in) == 0 {
+			continue // behindStale has it
+		}
+		others := slices.DeleteFunc(slices.Clone(groups), func(g discoveryGroup) bool {
+			return slices.Contains(in, g.Metadata.Name)
+		})
+		if stale := staleVersions(others, ""); len(stale) > 0 {
+			names, versions = append(names, want.Kind), append(versions, stale...)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return staleSkipped(versions, ", which was not searched for "+printable.Text(strings.Join(names, ", ")))
+}
+
+// staleSkipped names versions, each once, with what follows from them.
+func staleSkipped(versions []string, consequence string) *Skipped {
 	slices.Sort(versions)
 	names := printable.Text(strings.Join(slices.Compact(versions), ", "))
-	err := errors.New("the server has no current discovery of " + names)
-	return kinds, &Skipped{Reason: reasonStale, Err: err}
+	err := errors.New("the server has no current discovery of " + names + consequence)
+	return &Skipped{Reason: reasonStale, Err: err}
 }
 
 // staleVersions returns the stale versions of the group of that name, or of

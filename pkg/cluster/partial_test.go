@@ -48,7 +48,9 @@ func TestFetch_Kinds_StaleDiscovery(t *testing.T) {
 		kinds       []schema.GroupKind
 		notLookedUp []schema.GroupKind
 		err         string
-		listed      bool
+		// unsearched is the warning for a kind that is found and may be in more.
+		unsearched string
+		listed     bool
 	}{
 		{
 			name:   "the group of the kind",
@@ -102,10 +104,40 @@ func TestFetch_Kinds_StaleDiscovery(t *testing.T) {
 			kinds:  []schema.GroupKind{widget},
 		},
 		{
-			name: "a kind without a group that is found",
+			name: "a kind without a group that is found, and another group is stale",
 			groups: apiGroups([2]string{widgetGroup, freshWidgets},
 				[2]string{"metrics.k8s.io", staleV1}),
 			kinds: []schema.GroupKind{anyWidget}, listed: true,
+			unsearched: stale + "metrics.k8s.io/v1, which was not searched for Widget",
+		},
+		{
+			name: "a kind without a group, found in a group that has a stale version",
+			groups: apiGroups([2]string{widgetGroup,
+				`{"version":"v2","freshness":"Stale"},` + freshWidgets}),
+			kinds: []schema.GroupKind{anyWidget}, listed: true,
+		},
+		{
+			name: "a kind with its group that is found, and another group is stale",
+			groups: apiGroups([2]string{widgetGroup, freshWidgets},
+				[2]string{"metrics.k8s.io", staleV1}),
+			kinds: []schema.GroupKind{widget}, listed: true,
+		},
+		{
+			name: "one kind found and one not, both without a group",
+			groups: apiGroups([2]string{widgetGroup, freshWidgets},
+				[2]string{`a\nb`, staleV1}),
+			kinds:       []schema.GroupKind{anyWidget, kind("", "Gadget")},
+			notLookedUp: []schema.GroupKind{kind("", "Gadget")},
+			err:         stale + `a\nb/v1`,
+			unsearched:  stale + `a\nb/v1, which was not searched for Widget`,
+			listed:      true,
+		},
+		{
+			name:        "two kinds behind one stale version name it once",
+			groups:      apiGroups([2]string{widgetGroup, staleV1}),
+			kinds:       []schema.GroupKind{anyWidget, kind("", "Gadget")},
+			notLookedUp: []schema.GroupKind{anyWidget, kind("", "Gadget")},
+			err:         stale + "example.com/v1",
 		},
 		{
 			name:   "a current group that lacks the kind",
@@ -124,12 +156,20 @@ func TestFetch_Kinds_StaleDiscovery(t *testing.T) {
 			assert.Equal(t, tc.listed, slices.Contains(api.paths(), widgetList))
 			assert.Nil(t, result.Skipped)
 			assert.Equal(t, tc.notLookedUp, result.NotLookedUp)
+			if tc.unsearched == "" {
+				assert.Nil(t, result.Unsearched)
+			} else {
+				require.NotNil(t, result.Unsearched)
+				assert.True(t, result.Unsearched.Stale())
+				require.EqualError(t, result.Unsearched.Err, tc.unsearched)
+			}
 			if tc.err == "" {
 				assert.Nil(t, result.Discovery)
 				return
 			}
 			require.NotNil(t, result.Discovery)
 			assert.Equal(t, "stale", result.Discovery.Reason)
+			assert.True(t, result.Discovery.Stale())
 			assert.False(t, result.Discovery.Forbidden())
 			assert.EqualError(t, result.Discovery.Err, tc.err)
 		})

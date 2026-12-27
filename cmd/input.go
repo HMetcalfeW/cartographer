@@ -296,6 +296,8 @@ func (in *input) noteUnread(result cluster.Result) error {
 	var (
 		failed []string
 		unread []string // the kinds to exclude, to run without them
+		// ungrouped are those that a group would limit to groups that are not stale.
+		ungrouped []string
 	)
 	note := func(line string, s cluster.Skipped, kinds ...schema.GroupKind) {
 		kinds = slices.DeleteFunc(slices.Clone(kinds), in.exclude.ofKind)
@@ -310,6 +312,12 @@ func (in *input) noteUnread(result cluster.Result) error {
 		line := skipNotice("discovery", *d) + ", so --cluster did not read " +
 			strings.Join(kindNames(result.NotLookedUp), ", ")
 		note(line, *d, result.NotLookedUp...)
+		if d.Stale() {
+			ungrouped = ungroupedKinds(result.NotLookedUp, in.exclude)
+		}
+	}
+	if u := result.Unsearched; u != nil {
+		in.notices = append(in.notices, skipNotice("discovery", *u))
 	}
 	for _, s := range result.Skipped {
 		note(skipNotice(s.Resource.String(), s), s, s.Kind)
@@ -317,9 +325,26 @@ func (in *input) noteUnread(result cluster.Result) error {
 	if len(failed) == 0 {
 		return nil
 	}
+	hint := ""
+	if len(ungrouped) > 0 {
+		hint = "\nOr give " + printable.Text(strings.Join(ungrouped, ", ")) +
+			" its group in the --refs file, so that no other group is looked at for it"
+	}
 	return fmt.Errorf("failed to read the cluster in full, so nothing is written:\n%s\n"+
-		"To run without a kind, name it in --exclude or in the config's exclude.kinds, as in --exclude %s",
-		strings.Join(failed, "\n"), printable.Text(strings.Join(unread, ",")))
+		"To run without a kind, name it in --exclude or in the config's exclude.kinds, as in --exclude %s%s",
+		strings.Join(failed, "\n"), printable.Text(strings.Join(unread, ",")), hint)
+}
+
+// ungroupedKinds returns those of kinds that have no group and that exclude does
+// not leave out.
+func ungroupedKinds(kinds []schema.GroupKind, exclude exclusions) []string {
+	var names []string
+	for _, gk := range kinds {
+		if gk.Group == "" && !exclude.ofKind(gk) {
+			names = append(names, gk.Kind)
+		}
+	}
+	return names
 }
 
 // kindNames writes each of kinds as --exclude takes it.
