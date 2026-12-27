@@ -28,6 +28,8 @@ const (
 	objectColons = 4
 
 	versionHint = ": only YAML 1.1 is read; remove the `%YAML` directive"
+
+	missingSeparator = "is a `---` missing between objects, or on a line that does not end in a newline?"
 )
 
 var (
@@ -82,8 +84,8 @@ func explain(err error) error {
 // yamlPart says of it.
 func checkLostObjects(data, rest []byte, starts []int) error {
 	for i, start := range starts {
-		if repeatsJSONKey(data[start:]) {
-			return lostObject(i + 1)
+		if reason := lostJSON(data[start:]); reason != "" {
+			return lostObject(i+1, reason)
 		}
 	}
 	reader := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(rest)))
@@ -92,18 +94,28 @@ func checkLostObjects(data, rest []byte, starts []int) error {
 		if err != nil {
 			break
 		}
-		if holdsLostObject(piece) {
-			return lostObject(n)
+		if reason := lostInPiece(piece); reason != "" {
+			return lostObject(n, reason)
 		}
 	}
 	if n, lost := droppedBySeparator(rest); lost {
-		return lostObject(len(starts) + n)
+		return lostObject(len(starts)+n, missingSeparator)
 	}
 	return nil
 }
 
-func lostObject(document int) error {
-	return fmt.Errorf("document %d: content would be dropped: missing `---` between objects, or a repeated `kind`, `metadata` or `items` key", document)
+func lostObject(document int, reason string) error {
+	return fmt.Errorf("document %d: content would be dropped: %s", document, reason)
+}
+
+// repeats and replaces are the reasons that name a key of a fixed set, and no
+// value.
+func repeats(key string) string {
+	return "the key `" + key + "` is repeated, as when two objects are run together"
+}
+
+func replaces(key string) string {
+	return "a `<<` replaces the value of `" + key + "`"
 }
 
 // yamlPart returns the input that the decoder reads as YAML, and the offsets of
@@ -136,13 +148,13 @@ func skipSpaceToNewline(data []byte) []byte {
 	return trimmed
 }
 
-// holdsLostObject reports whether the decoder, which reads the first document of
-// piece, leaves an object of piece unread.
-func holdsLostObject(piece []byte) bool {
+// lostInPiece returns why the decoder, which reads the first document of piece,
+// leaves something of piece unread, or "".
+func lostInPiece(piece []byte) string {
 	// A piece without text has nothing to lose, though yaml may fail on it: on a
 	// tab, which may follow a JSON value.
 	if isBlank(piece) {
-		return false
+		return ""
 	}
 	// The keys are those of piece as it is, which is what the decoder reads.
 	written, _ := readFirst(piece)
@@ -150,10 +162,16 @@ func holdsLostObject(piece []byte) bool {
 	// A list or a scalar does not fit a map. ParseDir reads past one: it has no
 	// keys.
 	_ = yaml.Unmarshal(piece, &read)
-	if repeatsObjectKey(written, read) || mergeReplaces(piece, read) || hidesDirective(written) {
-		return true
+	if key := repeatedKey(written, read); key != "" {
+		return repeats(key)
 	}
-	return !isOneDocument(piece) && !onlyStrayText(piece)
+	if key := replacedByMerge(piece, read); key != "" {
+		return replaces(key)
+	}
+	if hidesDirective(written) || !isOneDocument(piece) && !onlyStrayText(piece) {
+		return missingSeparator
+	}
+	return ""
 }
 
 // isOneDocument reports whether piece holds one document and, at most, what says

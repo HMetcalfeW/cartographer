@@ -9,14 +9,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// repeatsObjectKey reports whether written, a document with every pair it is
-// given, repeats a key in a way that drops an object. read is the same document
+// repeatedKey returns the key that written, a document with every pair it is
+// given, repeats in a way that drops an object, or "". read is the same document
 // as the decoder has it. A repeated `kind` or `metadata` is two objects run
 // together, and a repeated `items` of a list takes the earlier items with it.
-func repeatsObjectKey(written, read any) bool {
+func repeatedKey(written, read any) string {
 	fields, ok := written.(yamlv2.MapSlice)
 	if !ok {
-		return false
+		return ""
 	}
 	object, _ := read.(map[string]any)
 	list := isList(&unstructured.Unstructured{Object: object})
@@ -29,25 +29,28 @@ func repeatsObjectKey(written, read any) bool {
 			continue
 		}
 		if seen[key] && (key != "items" || losesItems(items, object, list)) {
-			return true
+			return key
 		}
 		seen[key] = true
 		if key == "items" {
 			items = field.Value
 		}
 	}
-	return list && itemRepeatsObjectKey(items, object["items"])
+	if !list {
+		return ""
+	}
+	return repeatedItemKey(items, object["items"])
 }
 
-func itemRepeatsObjectKey(written, read any) bool {
+func repeatedItemKey(written, read any) string {
 	entries, _ := written.([]any)
 	kept, _ := read.([]any)
 	for i := range min(len(entries), len(kept)) {
-		if repeatsObjectKey(entries[i], kept[i]) {
-			return true
+		if key := repeatedKey(entries[i], kept[i]); key != "" {
+			return key
 		}
 	}
-	return false
+	return ""
 }
 
 // losesItems reports whether an object is lost when other `items` take the place
@@ -94,9 +97,9 @@ func holdsEntries(items any) bool {
 	return items != nil && (!ok || len(entries) > 0)
 }
 
-// repeatsJSONKey is repeatsObjectKey for the value that data begins with, which
-// the decoder reads as JSON.
-func repeatsJSONKey(data []byte) bool {
+// lostJSON returns what repeatedKey finds in the value that data begins with,
+// which the decoder reads as JSON, as the reason that it is not all read.
+func lostJSON(data []byte) string {
 	var read map[string]any
 	// Only an object fits a map, and no other value has keys.
 	_ = json.NewDecoder(bytes.NewReader(data)).Decode(&read)
@@ -104,7 +107,13 @@ func repeatsJSONKey(data []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	written, err := writtenJSON(decoder)
-	return err != nil || repeatsObjectKey(written, read)
+	if err != nil {
+		return missingSeparator
+	}
+	if key := repeatedKey(written, read); key != "" {
+		return repeats(key)
+	}
+	return ""
 }
 
 // writtenJSON reads the next value with every pair of its objects, as yaml/v2

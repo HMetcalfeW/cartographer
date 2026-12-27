@@ -256,6 +256,7 @@ items:
 - <<: [{apiVersion: v1, kind: Pod}, *creds]
   metadata: {name: defaulted}
   spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}
+  <<: {apiVersion: v1}
 `
 	want := resources{present: []string{"Deployment/web", "Secret/creds", "Pod/defaulted"}, absent: []string{"unread"}}
 
@@ -276,27 +277,47 @@ func TestAnalyzeCommand_ObjectThatWouldBeDropped(t *testing.T) {
 		{
 			name:  "items replaced by a merge key",
 			input: "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}]}\n",
-			want:  "content would be dropped",
+			want:  "content would be dropped: a `<<` replaces the value of `items`",
 		},
 		{
 			name:  "metadata of an item replaced by a merge key",
 			input: "apiVersion: v1\nkind: List\nitems:\n- &x {apiVersion: v1, kind: Secret, metadata: {name: b}}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  <<: *x\n",
-			want:  "content would be dropped",
+			want:  "content would be dropped: a `<<` replaces the value of `kind`",
 		},
 		{
 			name:  "kind changed by a merge key",
 			input: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n<<: {kind: Secret}\n",
-			want:  "content would be dropped",
+			want:  "content would be dropped: a `<<` replaces the value of `kind`",
 		},
 		{
 			name:  "namespace of an item changed by a merge key",
 			input: "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: Secret, metadata: {name: a, namespace: x, <<: {namespace: z}}}\n",
-			want:  "content would be dropped",
+			want:  "content would be dropped: a `<<` replaces the value of `metadata.namespace`",
 		},
 		{
 			name:  "items of one merge key replaced by another",
 			input: "apiVersion: v1\nkind: List\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}]}\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}]}\n",
-			want:  "content would be dropped",
+			want:  "content would be dropped: a `<<` replaces the value of `items`",
+		},
+		{
+			name:  "kind of one merge key replaced by another",
+			input: "<<: {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n<<: {kind: Secret}\n",
+			want:  "content would be dropped: a `<<` replaces the value of `kind`",
+		},
+		{
+			name:  "name of one merge key replaced by another",
+			input: "apiVersion: v1\nkind: ConfigMap\nmetadata: {<<: {name: a}, <<: {name: b}}\n",
+			want:  "content would be dropped: a `<<` replaces the value of `metadata.name`",
+		},
+		{
+			name:  "empty items beside two merge keys",
+			input: "apiVersion: v1\nkind: List\nitems: []\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}]}\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}]}\n",
+			want:  "content would be dropped: a `<<` replaces the value of `items`",
+		},
+		{
+			name:  "objects run together",
+			input: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: b}\n",
+			want:  "content would be dropped: the key `kind` is repeated",
 		},
 		{
 			name:  "indented under labels",

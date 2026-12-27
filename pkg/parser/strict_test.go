@@ -24,7 +24,7 @@ const (
 	flowA = "{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n"
 	flowB = "{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}\n"
 
-	lostMessage = "content would be dropped: missing `---` between objects, or a repeated `kind`, `metadata` or `items` key"
+	lostMessage = "content would be dropped: "
 
 	indentedTwice = "  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  apiVersion: v1\n  kind: ConfigMap\n"
 

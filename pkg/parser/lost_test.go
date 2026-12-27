@@ -3,6 +3,7 @@ package parser_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
@@ -871,6 +872,52 @@ func TestParseYAML_MergeKeyThatReplaces(t *testing.T) {
 	})
 }
 
+// repeated and replaced are the messages that name the key whose value is lost.
+func repeated(key string) string {
+	return lostMessage + "the key `" + key + "` is repeated, as when two objects are run together"
+}
+
+func replaced(key string) string {
+	return lostMessage + "a `<<` replaces the value of `" + key + "`"
+}
+
+// The message says what would be lost, and quotes no value.
+func TestParseYAML_LostObjectMessage(t *testing.T) {
+	const (
+		head      = "apiVersion: v1\nkind: ConfigMap\n"
+		separator = lostMessage + "is a `---` missing between objects, or on a line that does not end in a newline?"
+	)
+
+	tests := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		{name: "objects run together", input: cmA + cmB, wantErr: repeated("kind")},
+		{name: "a repeated metadata", input: head + "metadata: {name: a}\nmetadata: {name: hunter-2}\n", wantErr: repeated("metadata")},
+		{name: "a repeated items", input: lostHead + itemA + "items:\n" + itemB, wantErr: repeated("items")},
+		{name: "a repeated key of a List item", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, metadata: {name: hunter-2}}\n", wantErr: repeated("metadata")},
+		{name: "a repeated JSON key", input: `{"apiVersion":"v1","kind":"ConfigMap","kind":"Hunter-2","metadata":{"name":"a"}}`, wantErr: repeated("kind")},
+		{name: "an object after an end marker", input: cmA + "...\n" + cmB, wantErr: separator},
+		{name: "an object after a directive", input: cmA + "%YAML 1.1\n" + cmB, wantErr: separator},
+		{name: "an object on the separator line", input: cmA + "--- # two\r" + crB, wantErr: separator},
+		{name: "a changed namespace", input: head + "metadata: {name: a, namespace: hunter-1, <<: {namespace: hunter-2}}\n", wantErr: replaced("metadata.namespace")},
+		{name: "a changed name", input: head + "metadata: {name: hunter-1, <<: {name: hunter-2}}\n", wantErr: replaced("metadata.name")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for way, read := range readEveryWay(t, tt.input) {
+				t.Run(way, func(t *testing.T) {
+					_, err := read()
+					require.ErrorContains(t, err, tt.wantErr)
+					assert.NotContains(t, strings.ToLower(err.Error()), "hunter-")
+				})
+			}
+		})
+	}
+}
+
 // What names an object is as lost as the object when a later `<<` gives another
 // value, and so are the items that one `<<` gives and a second replaces.
 func TestParseYAML_MergeKeyThatChangesIdentity(t *testing.T) {
@@ -886,35 +933,50 @@ func TestParseYAML_MergeKeyThatChangesIdentity(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		tests := []struct {
 			name  string
+			key   string
 			input string
 		}{
-			{name: "apiVersion", input: cm + "<<: {apiVersion: v2}\n"},
-			{name: "kind", input: cm + "<<: {kind: Secret}\n"},
-			{name: "kind from the first of a list of mappings", input: cm + "<<: [{kind: Secret}, {kind: ConfigMap}]\n"},
-			{name: "metadata that loses its labels", input: head + "metadata: {name: a, labels: {x: y}}\n<<: {metadata: {name: a}}\n"},
-			{name: "name", input: head + "metadata: {name: a, <<: {name: b}}\n"},
-			{name: "generateName", input: head + "metadata: {generateName: a-, <<: {generateName: b-}}\n"},
-			{name: "namespace", input: head + "metadata: {name: a, namespace: x, <<: {namespace: z}}\n"},
-			{name: "name from an alias", input: "x: &x {name: b}\n" + head + "metadata: {name: a, <<: *x}\n"},
-			{name: "name from a list of mappings", input: head + "metadata: {name: a, <<: [{labels: {}}, {name: b}]}\n"},
-			{name: "name in metadata that is an alias", input: "x: &x {name: a, <<: {name: b}}\n" + head + "metadata: *x\n"},
-			{name: "name in metadata that a merge gives", input: head + "<<: {metadata: {name: a, <<: {name: b}}}\n"},
-			{name: "name of a List item", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a, <<: {name: b}}}\n"},
-			{name: "kind of a List item", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, <<: {kind: Secret}}\n"},
-			{name: "apiVersion of a List", input: lostHead + itemA + "<<: {apiVersion: v2}\n"},
-			{name: "items of two merge keys", input: list + ofB + ofC},
-			{name: "items that a second merge key empties", input: list + ofB + "<<: {items: []}\n"},
-			{name: "items of two merge keys in a List item", input: lostHead + "- apiVersion: v1\n  kind: List\n  " + ofB + "  " + ofC},
+			{name: "apiVersion", key: "apiVersion", input: cm + "<<: {apiVersion: v2}\n"},
+			{name: "kind", key: "kind", input: cm + "<<: {kind: Secret}\n"},
+			{name: "kind from the first of a list of mappings", key: "kind", input: cm + "<<: [{kind: Secret}, {kind: ConfigMap}]\n"},
+			{name: "metadata that loses its labels", key: "metadata", input: head + "metadata: {name: a, labels: {x: y}}\n<<: {metadata: {name: a}}\n"},
+			{name: "name", key: "metadata.name", input: head + "metadata: {name: a, <<: {name: b}}\n"},
+			{name: "generateName", key: "metadata.generateName", input: head + "metadata: {generateName: a-, <<: {generateName: b-}}\n"},
+			{name: "namespace", key: "metadata.namespace", input: head + "metadata: {name: a, namespace: x, <<: {namespace: z}}\n"},
+			{name: "name from an alias", key: "metadata.name", input: "x: &x {name: b}\n" + head + "metadata: {name: a, <<: *x}\n"},
+			{name: "name from a list of mappings", key: "metadata.name", input: head + "metadata: {name: a, <<: [{labels: {}}, {name: b}]}\n"},
+			{name: "name in metadata that is an alias", key: "metadata.name", input: "x: &x {name: a, <<: {name: b}}\n" + head + "metadata: *x\n"},
+			{name: "name in metadata that a merge gives", key: "metadata.name", input: head + "<<: {metadata: {name: a, <<: {name: b}}}\n"},
+			{name: "name of a List item", key: "metadata.name", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a, <<: {name: b}}}\n"},
+			{name: "kind of a List item", key: "kind", input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, <<: {kind: Secret}}\n"},
+			{name: "apiVersion of a List", key: "apiVersion", input: lostHead + itemA + "<<: {apiVersion: v2}\n"},
+			{name: "items of two merge keys", key: "items", input: list + ofB + ofC},
+			{name: "items that a second merge key empties", key: "items", input: list + ofB + "<<: {items: []}\n"},
+			{name: "items of two merge keys in a List item", key: "items", input: lostHead + "- apiVersion: v1\n  kind: List\n  " + ofB + "  " + ofC},
 			{
 				name:  "items of two merge keys in a named custom list",
+				key:   "items",
 				input: "apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: q}\n" + ofB + "<<: {items: [x]}\n",
 			},
-			{name: "items changed after a merge that repeats them", input: list + "items:\n" + itemA + sameA + ofB},
+			{name: "items changed after a merge that repeats them", key: "items", input: list + "items:\n" + itemA + sameA + ofB},
+			{name: "apiVersion of two merge keys", key: "apiVersion", input: "<<: {apiVersion: v1}\n<<: {apiVersion: v2}\nkind: ConfigMap\nmetadata: {name: a}\n"},
+			{name: "kind of two merge keys", key: "kind", input: "<<: {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n<<: {apiVersion: v1, kind: Secret, metadata: {name: b}}\n"},
+			{name: "metadata of two merge keys", key: "metadata", input: head + "<<: {metadata: {name: a}}\n<<: {metadata: {name: b}}\n"},
+			{name: "name of two merge keys", key: "metadata.name", input: head + "metadata: {<<: {name: a}, <<: {name: b}}\n"},
+			{name: "generateName of two merge keys", key: "metadata.generateName", input: head + "metadata: {<<: {generateName: a-}, <<: {generateName: b-}}\n"},
+			{name: "namespace of two merge keys", key: "metadata.namespace", input: head + "metadata: {name: a, <<: {namespace: x}, <<: {namespace: z}}\n"},
+			{name: "a list of mappings, then another merge key", key: "kind", input: "<<: [{apiVersion: v1}, {kind: Secret}]\n<<: {kind: ConfigMap}\nmetadata: {name: a}\n"},
+			{name: "kind of two merge keys in a List item", key: "kind", input: lostHead + "- <<: {kind: ConfigMap}\n  <<: {kind: Secret}\n  apiVersion: v1\n  metadata: {name: a}\n"},
+			{name: "empty items, then two merge keys", key: "items", input: list + "items: []\n" + ofB + ofC},
+			{name: "two merge keys, then empty items", key: "items", input: list + ofB + ofC + "items: []\n"},
+			{name: "two merge keys, then the empty metadata of a List", key: "metadata", input: list + "<<: {metadata: {name: a}}\n<<: {metadata: {name: b}}\nmetadata: {}\nitems:\n" + itemA},
+			{name: "two merge keys, then an empty namespace", key: "metadata.namespace", input: head + "metadata: {name: a, <<: {namespace: x}, <<: {namespace: z}, namespace: \"\"}\n"},
+			{name: "two merge keys, then a null namespace", key: "metadata.namespace", input: head + "metadata: {name: a, <<: {namespace: x}, <<: {namespace: z}, namespace: null}\n"},
 		}
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				assertRefuses(t, tt.input, "document 1: "+lostMessage)
+				assertRefuses(t, tt.input, "document 1: "+replaced(tt.key))
 			})
 		}
 	})
@@ -945,6 +1007,13 @@ func TestParseYAML_MergeKeyThatChangesIdentity(t *testing.T) {
 				name:  "defaults of metadata from a list of mappings",
 				input: "x: &x {namespace: z}\ny: &y {namespace: w, labels: {}}\n" + head + "metadata: {name: a, <<: [*x, *y]}\n",
 			},
+			{name: "two merge keys with the same kind", input: "<<: {apiVersion: v1, kind: ConfigMap}\n<<: {kind: ConfigMap, metadata: {name: a}}\n"},
+			{name: "two merge keys that fill different fields", input: "<<: {apiVersion: v1, kind: ConfigMap}\n<<: {metadata: {name: a}}\n"},
+			{name: "two merge keys, an empty value first", input: "<<: {kind: null}\n<<: {apiVersion: v1, kind: ConfigMap}\nmetadata: {name: a}\n"},
+			{name: "two merge keys with different labels", input: head + "metadata: {name: a, <<: {labels: {x: y}}, <<: {labels: {x: z}}}\n"},
+			{name: "two merge keys, and the kind after them", input: "<<: {kind: Secret}\n<<: {kind: Pod}\n" + cm},
+			{name: "two merge keys, and the name after them", input: head + "metadata: {<<: {name: b}, <<: {name: c}, name: a}\n"},
+			{name: "empty items, then the same items twice", input: list + "items: []\n" + sameA + sameA},
 		}
 
 		for _, tt := range tests {
