@@ -18,7 +18,8 @@ type Options struct {
 	DefaultNamespace string
 	// NamespaceGiven says that the user named DefaultNamespace, as with -n, so
 	// an object that omits its namespace is known to be in it. No reference or
-	// selector is then guessed across namespaces.
+	// selector is then guessed across namespaces, except a reference that a
+	// cluster-scoped object writes without one, which this says nothing about.
 	NamespaceGiven bool
 	// Rules are applied after the built-in ones. LoadRules returns them.
 	Rules []Rule

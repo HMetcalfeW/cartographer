@@ -643,6 +643,7 @@ func TestBuild_Resolve_NamespaceGiven(t *testing.T) {
 			},
 		},
 		{
+			// -n says nothing about where a cluster-scoped object looks.
 			name:     "a ClusterRoleBinding subject without a namespace",
 			manifest: serviceAccount("staging") + clusterBinding,
 			guessed: []string{
@@ -651,7 +652,7 @@ func TestBuild_Resolve_NamespaceGiven(t *testing.T) {
 			},
 			given: []string{
 				"ClusterRoleBinding/crb -roleRef-> ClusterRole/view",
-				"ClusterRoleBinding/crb -subject-> prod/ServiceAccount/bot",
+				"ClusterRoleBinding/crb -subject-> staging/ServiceAccount/bot",
 			},
 		},
 		{
@@ -723,16 +724,73 @@ func TestBuild_Resolve_NamespaceGiven(t *testing.T) {
 	})
 }
 
-// A reference of a --refs file from an object without a namespace means the
-// given one too, although a controller might look in its own.
-func TestBuild_Resolve_NamespaceGiven_RefsRule(t *testing.T) {
-	rules := loadRules(t, entry("kind: Secret", "kind: ClusterIssuer, group: cert-manager.io, path: spec/secretName"))
-	manifest := object("cert-manager.io/v1", "ClusterIssuer", "ca", "", "spec: {secretName: s}") + secret("staging")
+// kubectl apply -n gives a cluster-scoped object no namespace, so with one given
+// its reference that writes none is matched as without it. A kind is
+// cluster-scoped if it is known to be or its CRD says so.
+func TestBuild_Resolve_NamespaceGiven_ReferrerScope(t *testing.T) {
+	const crd = "apiextensions.k8s.io/v1"
+	definition := func(scope string) string {
+		return object(crd, "CustomResourceDefinition", "widgets.example.com", "",
+			"spec: {group: example.com, scope: "+scope+", names: {kind: Widget}}")
+	}
+	referrer := func(apiVersion, kind, namespace string) string {
+		return object(apiVersion, kind, "a", namespace, "spec: {secretName: s}")
+	}
+	clusterIssuer := referrer("cert-manager.io/v1", "ClusterIssuer", "")
+	widget := referrer("example.com/v1", "Widget", "")
+	rules := loadRules(t, entry("kind: Secret",
+		"kind: ClusterIssuer, group: cert-manager.io, path: spec/secretName}, "+
+			"{kind: Issuer, group: cert-manager.io, path: spec/secretName}, "+
+			"{kind: Widget, group: example.com, path: spec/secretName"))
 
-	guessed := buildYAML(t, manifest, dependency.Options{Rules: rules})
-	given := buildYAML(t, manifest, dependency.Options{Rules: rules, DefaultNamespace: "prod", NamespaceGiven: true})
+	tests := []struct {
+		name     string
+		manifest string
+		want     string // the edge with "prod" given
+	}{
+		{
+			name:     "a kind known to be cluster-scoped",
+			manifest: clusterIssuer + secret("cert-manager"),
+			want:     "ClusterIssuer.cert-manager.io/a -secretName-> cert-manager/Secret/s",
+		},
+		{
+			name:     "a kind that its CRD makes cluster-scoped",
+			manifest: definition("Cluster") + widget + secret("staging"),
+			want:     "Widget.example.com/a -secretName-> staging/Secret/s",
+		},
+		{
+			name:     "a namespaced kind",
+			manifest: referrer("cert-manager.io/v1", "Issuer", "") + secret("cert-manager"),
+			want:     "prod/Issuer.cert-manager.io/a -secretName-> prod/Secret/s",
+		},
+		{
+			name:     "a custom kind that its CRD makes namespaced",
+			manifest: definition("Namespaced") + widget + secret("staging"),
+			want:     "prod/Widget.example.com/a -secretName-> prod/Secret/s",
+		},
+		{
+			// The graph puts it in the given namespace, and so does the guess.
+			name:     "a custom kind without its CRD",
+			manifest: widget + secret("staging"),
+			want:     "prod/Widget.example.com/a -secretName-> prod/Secret/s",
+		},
+		{
+			name:     "the Secret of the given namespace comes first",
+			manifest: clusterIssuer + secret("staging") + secret("prod"),
+			want:     "ClusterIssuer.cert-manager.io/a -secretName-> prod/Secret/s",
+		},
+		{
+			name:     "two other namespaces are ambiguous",
+			manifest: clusterIssuer + secret("staging") + secret("qa"),
+			want:     "ClusterIssuer.cert-manager.io/a -secretName-> prod/Secret/s",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.manifest,
+				dependency.Options{Rules: rules, DefaultNamespace: "prod", NamespaceGiven: true})
 
-	const from = "ClusterIssuer.cert-manager.io/ca -secretName-> "
-	assert.Equal(t, []string{from + "staging/Secret/s"}, edgeList(guessed))
-	assert.Equal(t, []string{from + "prod/Secret/s"}, edgeList(given))
+			assert.Equal(t, []string{tt.want}, edgeList(g))
+		})
+	}
 }

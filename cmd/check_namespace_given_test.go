@@ -234,6 +234,46 @@ func TestCheckCommand_NamespaceGiven_Cases(t *testing.T) {
 	})
 }
 
+// kubectl apply -n gives a cluster-scoped object no namespace, so -n does not
+// say where one that writes none looks, while it does for a namespaced one.
+func TestCheckCommand_NamespaceGiven_ClusterScopedReferrer(t *testing.T) {
+	refs := writeTestInput(t, "nameReference:\n- kind: Secret\n  fieldSpecs:\n"+
+		"  - {kind: ClusterIssuer, group: cert-manager.io, path: spec/ca/secretName}\n")
+	cluster := "apiVersion: cert-manager.io/v1\nkind: ClusterIssuer\nmetadata: {name: ca}\n" +
+		"spec: {ca: {secretName: key}}\n---\n" +
+		"apiVersion: v1\nkind: Secret\nmetadata: {name: key, namespace: cert-manager}\n---\n" +
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: reader}\n---\n" +
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata: {name: read}\n" +
+		"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: reader}\n" +
+		"subjects: [{kind: ServiceAccount, name: bot}]\n---\n" +
+		"apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: bot, namespace: cert-manager}\n"
+	// Issuer is namespaced, and a known rule reads its Secret.
+	namespaced := "---\napiVersion: cert-manager.io/v1\nkind: Issuer\nmetadata: {name: ca}\n" +
+		"spec: {ca: {secretName: key}}\n"
+
+	t.Run("a cluster-scoped referrer links", func(t *testing.T) {
+		assertCheck(t, cluster, wantReport{}, "-n", "prod", "--refs", refs)
+	})
+
+	t.Run("a namespaced one stays in the given namespace", func(t *testing.T) {
+		assertCheck(t, cluster+namespaced, wantReport{
+			found:   []string{"prod/Issuer.cert-manager.io/ca -> prod/Secret/key (secretName)"},
+			summary: "1 broken reference",
+			line:    24,
+		}, "-n", "prod", "--refs", refs)
+	})
+
+	t.Run("the links are those without -n", func(t *testing.T) {
+		out := analyze(t, cluster, "json", false, "-n", "prod", "--refs", refs)
+
+		assert.ElementsMatch(t, []string{
+			"ClusterIssuer.cert-manager.io/ca -secretName-> cert-manager/Secret/key",
+			"ClusterRoleBinding/read -roleRef-> ClusterRole/reader",
+			"ClusterRoleBinding/read -subject-> cert-manager/ServiceAccount/bot",
+		}, jsonEdges(t, out))
+	})
+}
+
 func TestDiffCommand_NamespaceGiven(t *testing.T) {
 	whole := strings.NewReplacer(
 		"name: creds, namespace: staging", "name: creds, namespace: prod",
