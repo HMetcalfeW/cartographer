@@ -24,11 +24,19 @@ INTEGRATION_CLUSTER=cartographer-integration
 # context can be another cluster.
 INTEGRATION_CONTEXT=kind-$(INTEGRATION_CLUSTER)
 INTEGRATION_NS=cartographer-test
-INTEGRATION_BINARY=$(BUILD_DIR)/integration-test/$(BINARY_NAME)
+INTEGRATION_DIR=$(BUILD_DIR)/integration-test
+INTEGRATION_BINARY=$(INTEGRATION_DIR)/$(BINARY_NAME)
+# kind and kubectl read and write only this file, never the developer's kubeconfig
+INTEGRATION_KUBECONFIG=$(CURDIR)/$(INTEGRATION_DIR)/kubeconfig
+# Written when up creates the cluster, so that down deletes no other one
+INTEGRATION_MARKER=$(INTEGRATION_DIR)/created-$(INTEGRATION_CLUSTER)
+# The developer's kubectl preferences and cache are left alone too
+INTEGRATION_KUBECTL=KUBERC=off kubectl --kubeconfig "$(INTEGRATION_KUBECONFIG)" \
+	--context $(INTEGRATION_CONTEXT) --cache-dir "$(CURDIR)/$(INTEGRATION_DIR)/cache"
 
 # Targets
 .PHONY: all deps clean lint lint-ci test coverhtml build docker docker-test vuln scan-image \
-	integration-cluster-up integration-cluster-down integration-test
+	integration-cluster-up integration-cluster-down integration-cluster-test integration-test
 
 all: deps lint test build
 
@@ -78,36 +86,51 @@ build:
 
 # Integration test: spins up a kind cluster, deploys fixtures, validates --cluster mode.
 # Requires: kind, kubectl
-#   make integration-cluster-up    — build binary, create cluster, deploy fixtures
-#   make integration-cluster-down  — delete cluster, clean build artifacts
-#   make integration-test          — all-in-one: up → test → down
+#   make integration-cluster-up    — build binary, create or reuse cluster, deploy fixtures
+#   make integration-cluster-test  — run the test script against that cluster
+#   make integration-cluster-down  — delete the cluster if up created it, clean build artifacts
+#   make integration-test          — all-in-one: up → test → down, also after a failure
 integration-cluster-up:
 	@echo "Setting up integration environment..."
 	@mkdir -p $(dir $(INTEGRATION_BINARY))
 	@go build -o $(INTEGRATION_BINARY) .
 	@echo "  Binary: $(INTEGRATION_BINARY)"
-	@if kind get clusters 2>/dev/null | grep -q '^$(INTEGRATION_CLUSTER)$$'; then \
+	@clusters=$$(kind get clusters) || exit 1; \
+	if printf '%s\n' "$$clusters" | grep -qx '$(INTEGRATION_CLUSTER)'; then \
 		echo "  Cluster '$(INTEGRATION_CLUSTER)' already exists, reusing."; \
+		kind export kubeconfig --name $(INTEGRATION_CLUSTER) --kubeconfig "$(INTEGRATION_KUBECONFIG)"; \
 	else \
 		echo "  Creating kind cluster '$(INTEGRATION_CLUSTER)'..."; \
-		kind create cluster --name $(INTEGRATION_CLUSTER) --wait 60s; \
+		rm -f $(INTEGRATION_MARKER) && \
+		kind create cluster --name $(INTEGRATION_CLUSTER) --kubeconfig "$(INTEGRATION_KUBECONFIG)" --wait 60s && \
+		touch $(INTEGRATION_MARKER); \
 	fi
-	@kubectl --context $(INTEGRATION_CONTEXT) create namespace $(INTEGRATION_NS) --dry-run=client -o yaml | \
-		kubectl --context $(INTEGRATION_CONTEXT) apply -f -
-	@kubectl --context $(INTEGRATION_CONTEXT) apply -f tests/integration/crd.yaml
-	@kubectl --context $(INTEGRATION_CONTEXT) wait --for=condition=Established --timeout=60s -f tests/integration/crd.yaml
-	@kubectl --context $(INTEGRATION_CONTEXT) apply -f tests/integration/fixtures.yaml
-	@kubectl --context $(INTEGRATION_CONTEXT) -n $(INTEGRATION_NS) rollout status deployment/web --timeout=60s
+	@$(INTEGRATION_KUBECTL) create namespace $(INTEGRATION_NS) --dry-run=client -o yaml | \
+		$(INTEGRATION_KUBECTL) apply -f -
+	@$(INTEGRATION_KUBECTL) apply -f tests/integration/crd.yaml
+	@$(INTEGRATION_KUBECTL) wait --for=condition=Established --timeout=60s -f tests/integration/crd.yaml
+	@$(INTEGRATION_KUBECTL) apply -f tests/integration/fixtures.yaml
+	@$(INTEGRATION_KUBECTL) -n $(INTEGRATION_NS) rollout status deployment/web --timeout=60s
 	@echo "Integration environment ready."
 
 integration-cluster-down:
 	@echo "Tearing down integration environment..."
-	@kind delete cluster --name $(INTEGRATION_CLUSTER) 2>/dev/null || true
-	@rm -rf $(BUILD_DIR)/integration-test
-	@echo "Integration environment destroyed."
+	@if [ -e $(INTEGRATION_MARKER) ]; then \
+		kind delete cluster --name $(INTEGRATION_CLUSTER) --kubeconfig "$(INTEGRATION_KUBECONFIG)"; \
+	else \
+		echo "  integration-cluster-up did not create cluster '$(INTEGRATION_CLUSTER)', leaving it."; \
+	fi
+	@rm -rf $(INTEGRATION_DIR)
+	@echo "Integration teardown complete."
 
-integration-test: integration-cluster-up
-	@INTEGRATION_CONTEXT=$(INTEGRATION_CONTEXT) ./tests/integration/cluster_test.sh; rc=$$?; $(MAKE) integration-cluster-down; exit $$rc
+integration-cluster-test:
+	@INTEGRATION_CONTEXT=$(INTEGRATION_CONTEXT) ./tests/integration/cluster_test.sh
+
+# One sub-make each, so that teardown also follows a failed setup, and so that
+# `make -n` runs nothing.
+integration-test:
+	@rc=0; { $(MAKE) integration-cluster-up && $(MAKE) integration-cluster-test; } || rc=$$?; \
+		$(MAKE) integration-cluster-down || [ $$rc -ne 0 ] || rc=1; exit $$rc
 
 # Build Docker image for the host platform
 docker:

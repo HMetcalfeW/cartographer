@@ -57,6 +57,10 @@ jobs:
       - name: Test the pin checker
         run: ./tests/ci/pins_test.sh
 
+      # With stubs of kind and kubectl; the integration job runs the real targets.
+      - name: Test the integration targets
+        run: ./tests/integration/harness_test.sh
+
       - name: Install GraphViz
         run: sudo apt-get update && sudo apt-get install -y graphviz
 
