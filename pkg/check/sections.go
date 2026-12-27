@@ -37,11 +37,14 @@ func (c *checker) missingSections(g *dependency.Graph) []partCandidate {
 		}
 		for _, ref := range g.References(e.From, e.To, reasonParentRef) {
 			section, _ := ref["sectionName"].(string)
-			if section == "" || !inNamespace(e, ref["namespace"]) ||
-				!lacksListener(g.Objects(e.To), section, c.matches) {
+			if section == "" || !inNamespace(e, ref["namespace"]) {
 				continue
 			}
 			f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: reasonParentRef, Section: section}
+			if !lacksListener(g.Objects(e.To), section, c.matches) {
+				c.meet(f, e.To)
+				continue
+			}
 			found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
 		}
 	}

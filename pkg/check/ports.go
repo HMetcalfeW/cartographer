@@ -136,10 +136,11 @@ func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 			for _, want := range askedPorts(g, e, r.Name) {
 				// A number has no "${...}", so only a name matches another one.
 				has := func(p port) bool { return p.named == want.named && c.matches(p.value, want.value) }
+				f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
 				if slices.ContainsFunc(s.listens, has) {
+					c.meet(f, e.To)
 					continue
 				}
-				f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
 				found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
 			}
 		}
@@ -399,6 +400,9 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 			key := targetPortName{service: n.ID(), name: want.name}
 			c.asked[key] = append(c.asked[key], want.protocol)
 			lacks := func(p podPorts) bool { return !p.serves(want, c.matches) }
+			if slices.ContainsFunc(pods, func(p podPorts) bool { return !lacks(p) }) {
+				c.meet(Finding{From: n.ID(), Reason: reasonSelector, Port: want.name, Protocol: want.protocol}, sources...)
+			}
 			// When a pod has the name, only the protocol can be what is missing.
 			protocol := ""
 			if slices.ContainsFunc(pods, func(p podPorts) bool { return p.reaches(want.name, c.matches) }) {

@@ -61,10 +61,11 @@ func (c *checker) missingKeys(g *dependency.Graph) []partCandidate {
 						continue
 					}
 					missing, assumed := lacksKey(to, g.Objects(to), r.key, c.matches)
+					f := Finding{From: n.ID(), To: to.ID(), Reason: r.reason, Key: r.key}
 					if !missing {
+						c.meet(f, to)
 						continue
 					}
-					f := Finding{From: n.ID(), To: to.ID(), Reason: r.reason, Key: r.key}
 					found = append(found, partCandidate{from: n.Ref, to: to, finding: f, assumed: assumed})
 				}
 			}

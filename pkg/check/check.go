@@ -159,6 +159,11 @@ type Report struct {
 	// controller. Their objects have the reference all the same, which Changes
 	// needs.
 	copies []Finding
+	// namesLater holds the names of parts that are declared and are filled in
+	// later, and met the subjects that ask for one of those and have it. Changes
+	// needs both to see one go.
+	met        map[Finding]bool
+	namesLater map[partName]bool
 }
 
 // targetPortName is a targetPort name of the Service with an ID.
@@ -176,7 +181,8 @@ type Options struct {
 	ScopeFrom []*unstructured.Unstructured
 	// Complete says that the input holds every object of the kinds that were
 	// read, as the lists of a whole cluster do. A target that is missing from
-	// them does not exist, so none is external.
+	// them does not exist, so none is external, and every name is read as it is
+	// written, with any "${...}" in it.
 	Complete bool
 	// AssumeExists matches targets that exist although the input lacks them.
 	AssumeExists []dependency.Pattern
@@ -236,8 +242,10 @@ type checker struct {
 	clusterKinds map[schema.GroupKind]bool
 	ignores      map[dependency.Ref][]dependency.Pattern
 	baseline     map[Finding]bool
-	// asked becomes Report.asked.
-	asked map[targetPortName][]string
+	// asked, met and namesLater become those of Report.
+	asked      map[targetPortName][]string
+	met        map[Finding]bool
+	namesLater map[partName]bool
 	// made holds the objects that something in the input makes, declared or not.
 	made map[dependency.Ref]bool
 	// The links of the graph, as the rules about parts of objects look them up:
@@ -251,7 +259,7 @@ type checker struct {
 func Run(g *dependency.Graph, opts Options) Report {
 	c := newChecker(g, opts)
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
-		Sources: sourcesByID(g, opts.Sources), asked: c.asked}
+		Sources: sourcesByID(g, opts.Sources), asked: c.asked, met: c.met, namesLater: c.namesLater}
 
 	matched := make(map[Finding]bool)
 	c.addCandidates(&report, matched, c.candidates(g))
@@ -375,6 +383,7 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 		ignores:      make(map[dependency.Ref][]dependency.Pattern),
 		baseline:     make(map[Finding]bool, len(opts.Baseline)),
 		asked:        make(map[targetPortName][]string),
+		met:          make(map[Finding]bool),
 		made:         make(map[dependency.Ref]bool),
 		targets:      make(map[targetLink][]dependency.Ref),
 		selected:     make(map[dependency.Ref][]dependency.Ref),
@@ -383,6 +392,7 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 	for _, e := range g.Edges {
 		c.index(e)
 	}
+	c.namesLater = c.declaredLater(g)
 	withCRD := kindsWithCRD(g, opts.ScopeFrom)
 	for _, n := range g.Nodes {
 		// A derived graph may have left out the maker and its link.
@@ -506,7 +516,7 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
-	case slices.ContainsFunc([]string{x.finding.Key, x.finding.Port, x.finding.Section}, c.filledLater):
+	case c.partFilledLater(x.finding):
 		return whyPlaceholder
 	case x.unread:
 		return whyUnread
@@ -529,9 +539,27 @@ func isOwner(r dependency.Reason) bool { return r.Class == dependency.OwnerLink 
 func isSelector(r dependency.Reason) bool { return r.Class == dependency.SelectorLink }
 
 // filledLater reports whether name is filled in before a cluster sees it, so
-// that it cannot be judged. A cluster holds every name as it is.
+// that it cannot be judged. A cluster, or another complete input, holds every
+// name as it is.
 func (c *checker) filledLater(name string) bool {
-	return c.opts.Read == nil && isPlaceholder(name)
+	return c.opts.Read == nil && !c.opts.Complete && isPlaceholder(name)
+}
+
+// partFilledLater reports whether f is about a key, port or listener whose name
+// is filled in later.
+func (c *checker) partFilledLater(f Finding) bool {
+	return slices.ContainsFunc([]string{f.Key, f.Port, f.Section}, c.filledLater)
+}
+
+// meet notes that the input has what f asks for, when that is a part with a name
+// that is filled in later and one of holders declares that name. A part is also
+// taken to be there when it cannot be told, which has not met the name.
+func (c *checker) meet(f Finding, holders ...dependency.Ref) {
+	name := f.partValue()
+	declares := func(r dependency.Ref) bool { return c.namesLater[partName{r.ID(), name}] }
+	if slices.ContainsFunc(holders, declares) {
+		c.met[f.subject()] = true
+	}
 }
 
 // matches reports whether what is declared under the name declared may be what

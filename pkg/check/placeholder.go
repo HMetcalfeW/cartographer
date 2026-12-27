@@ -1,6 +1,57 @@
 package check
 
-import "strings"
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/HMetcalfeW/cartographer/pkg/dependency"
+)
+
+// partName is a key, port or listener name that the object with an ID declares.
+type partName struct{ object, name string }
+
+// partValue is the name of the key, port or listener that f is about, or "".
+func (f Finding) partValue() string { return cmp.Or(f.Key, f.Port, f.Section) }
+
+// declaredLater returns the names of parts that objects of g declare and that are
+// filled in later.
+func (c *checker) declaredLater(g *dependency.Graph) map[partName]bool {
+	later := make(map[partName]bool)
+	for _, n := range g.Nodes {
+		for _, obj := range g.Objects(n.Ref) {
+			for _, name := range declaredNames(n.GroupKind, obj) {
+				if c.filledLater(name) {
+					later[partName{n.ID(), name}] = true
+				}
+			}
+		}
+	}
+	return later
+}
+
+// declaredNames returns the names of the keys of obj, which is of kind gk, of
+// the ports of its containers or Service, and of its listeners.
+func declaredNames(gk schema.GroupKind, obj *unstructured.Unstructured) []string {
+	var names []string
+	for _, field := range keyFields[gk] {
+		keys, _ := obj.Object[field].(map[string]any)
+		names = slices.AppendSeq(names, maps.Keys(keys))
+	}
+	pods := podSpec(obj)
+	named := slices.Concat(
+		mappingsAt(pods, []string{"containers", "ports"}), mappingsAt(pods, []string{"initContainers", "ports"}),
+		mappingsAt(obj.Object, []string{"spec", "ports"}), mappingsAt(obj.Object, []string{"spec", "listeners"}))
+	for _, part := range named {
+		name, _ := part["name"].(string)
+		names = append(names, name)
+	}
+	return names
+}
 
 // placeholderSpans returns where each "${...}" of s starts and ends. Braces may
 // nest in one, and one that is not closed takes the rest of s.

@@ -2,6 +2,7 @@ package check_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,6 +55,7 @@ func TestRun_PlaceholderObjectNames(t *testing.T) {
 		{name: "before the baseline", manifest: envFromMap("${X}"),
 			opts: check.Options{Baseline: []check.Finding{missing("${X}")}}, to: "${X}", why: "placeholder"},
 		{name: "read from a cluster", manifest: envFromMap("${X}"), opts: fromCluster, to: "${X}"},
+		{name: "in a complete input", manifest: envFromMap("${X}"), opts: check.Options{Complete: true}, to: "${X}"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -443,6 +445,200 @@ func TestChanges_Placeholder(t *testing.T) {
 
 			assert.Equal(t, tt.broken, references(broken))
 			assert.Equal(t, tt.fixed, references(fixed))
+		})
+	}
+}
+
+// changesBetween is what Changes says of two inputs, run as diff runs them.
+func changesBetween(t *testing.T, old, changed []string) (broken, fixed []string) {
+	t.Helper()
+	before, after := build(t, old...), build(t, changed...)
+	b, f := check.Changes(check.Run(before, check.Options{}), check.Run(after, check.Options{}),
+		check.Run(after, check.Options{Complete: true}), dependency.Compare(before, after))
+	return references(b), references(f)
+}
+
+// A target that the change removes was there under the very name, so the break
+// is certain.
+func TestChanges_PlaceholderTargetRemoved(t *testing.T) {
+	const (
+		role  = "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: view}"
+		sa    = "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: \"${SA}\", namespace: ops}"
+		spare = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: spare, namespace: ops}"
+		cfg   = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: \"${APP}-cfg\", namespace: shop}"
+		bound = "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: in, namespace: shop}\n" +
+			"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}\n" +
+			"subjects: [{kind: ServiceAccount, name: \"${SA}\", namespace: ops}]"
+		ownLine   = "shop/Deployment/in -> shop/ConfigMap/${APP}-cfg (envFrom): not in input"
+		otherLine = "shop/RoleBinding/in -> ops/ServiceAccount/${SA} (subject): not in input"
+	)
+	reads := envFromMap("${APP}-cfg")
+	optional := reading(`envFrom: [{configMapRef: {name: "${APP}-cfg", optional: true}}]`)
+	annotated := replaceOnce(t, reads, "namespace: shop}",
+		`namespace: shop, annotations: {cartographer/ignore-missing: "ConfigMap/*: known"}}`)
+
+	for _, tt := range []struct {
+		name          string
+		before, after []string
+		broken        []string
+	}{
+		{"of the own namespace", []string{reads, cfg}, []string{reads}, []string{ownLine}},
+		{"read by one that comes", []string{cfg}, []string{reads}, []string{ownLine}},
+		{"the last of another namespace", []string{bound, role, sa}, []string{bound, role}, []string{otherLine}},
+		{"one of another namespace", []string{bound, role, sa, spare}, []string{bound, role, spare}, []string{otherLine}},
+		{"optional", []string{optional, cfg}, []string{optional}, nil},
+		{"annotated", []string{annotated, cfg}, []string{annotated}, nil},
+		{"never there", []string{reads, spare}, []string{reads}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := changesBetween(t, tt.before, tt.after)
+
+			assert.Equal(t, tt.broken, broken)
+			assert.Empty(t, fixed)
+		})
+	}
+}
+
+// Each row asks for the name ${P}, of something that declares a name.
+func TestChanges_PlaceholderPartRemoved(t *testing.T) {
+	const asked = `"${P}"`
+	keys := func(name string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop}\ndata: {" + name + ": x, z: x}"
+	}
+	for _, row := range []struct {
+		name      string
+		manifests func(declared string) []string
+		line      string
+	}{
+		{"a probe", func(declared string) []string {
+			return []string{reading("ports: [{name: " + declared + ", containerPort: 80}], " +
+				"readinessProbe: {httpGet: {port: " + asked + "}}")}
+		}, `shop/Deployment/in (readinessProbe): port "${P}" not in its container`},
+		{"a lifecycle hook", func(declared string) []string {
+			return []string{reading("ports: [{name: " + declared + ", containerPort: 80}], " +
+				"lifecycle: {preStop: {httpGet: {port: " + asked + "}}}")}
+		}, `shop/Deployment/in (preStop): port "${P}" not in its container`},
+		{"a targetPort", func(declared string) []string {
+			return []string{portService("{selector: {app: web}, ports: [{port: 80, targetPort: " + asked + "}]}"),
+				portPod("web", listening(declared))}
+		}, "shop/Service/web -> shop/Pod/web (selector): port ${P} not in input"},
+		{"an Ingress port name", func(declared string) []string {
+			return []string{ingress("{service: {name: web, port: {name: " + asked + "}}}"),
+				portService("{ports: [{port: 80, name: " + declared + "}]}")}
+		}, "shop/Ingress/in -> shop/Service/web (ingressBackend): port ${P} not in input"},
+		{"a ServiceMonitor", func(declared string) []string {
+			return []string{serviceMonitor(asked), scraped("web", "shop", "[{name: "+declared+", port: 80}]")}
+		}, "shop/ServiceMonitor.monitoring.coreos.com/m -> shop/Service/web (selector): port ${P} not in input"},
+		{"a PodMonitor", func(declared string) []string {
+			return []string{podMonitor(asked), app("apps/v1", "Deployment", "web", declared)}
+		}, "shop/PodMonitor.monitoring.coreos.com/m -> shop/Deployment/web (selector): port ${P} not in input"},
+		{"a listener", func(declared string) []string {
+			return []string{attached("HTTPRoute", "shop", "{name: gw, sectionName: "+asked+"}"),
+				listenerGateway("shop", "other", declared)}
+		}, `shop/HTTPRoute/in -> shop/Gateway/gw (parentRef): section "${P}" not in input`},
+		{"a key of env", func(declared string) []string {
+			return []string{reading("env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: " + asked + "}}}]"),
+				keys(declared)}
+		}, `shop/Deployment/in -> shop/ConfigMap/cfg (env): key "${P}" not in input`},
+		{"a key of a volume", func(declared string) []string {
+			return []string{inShop("v1", "Pod", "{containers: [{name: c, image: app:1}], volumes: "+
+				"[{name: v, configMap: {name: cfg, items: [{key: "+asked+", path: p}]}}]}"), keys(declared)}
+		}, `shop/Pod/in -> shop/ConfigMap/cfg (volume): key "${P}" not in input`},
+	} {
+		for _, tt := range []struct {
+			name, before, after string
+			broken              bool
+		}{
+			{"goes", asked, "gone", true},
+			{"gets another filled in name", asked, `"${Q}"`, true},
+			{"stays", asked, asked, false},
+			{"was never there", "old", "gone", false},
+			{"comes", "gone", asked, false},
+		} {
+			t.Run(row.name+" "+tt.name, func(t *testing.T) {
+				broken, fixed := changesBetween(t, row.manifests(tt.before), row.manifests(tt.after))
+
+				var want []string
+				if tt.broken {
+					want = []string{row.line}
+				}
+				assert.Equal(t, want, broken)
+				assert.Empty(t, fixed)
+			})
+		}
+	}
+}
+
+// The name may go from somewhere else than where the reference was before.
+func TestChanges_PlaceholderPartMoved(t *testing.T) {
+	const later = `"${P}"`
+	keys := func(name, data string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + ", namespace: shop}\ndata: {" + data + ": x}"
+	}
+	consumer := func(name, config string) string {
+		return inShop("v1", "Pod", "{containers: [{name: c, image: app:1, env: [{name: A, valueFrom: "+
+			"{configMapKeyRef: {name: "+config+", key: "+later+"}}}]}]}") + "\n---\n" +
+			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + ", namespace: shop}"
+	}
+	keyLine := func(config string) []string {
+		return []string{"shop/Pod/in -> shop/ConfigMap/" + config + ` (env): key "${P}" not in input`}
+	}
+	target := func(selector string) string {
+		return portService("{selector: {app: " + selector + "}, ports: [{port: 80, targetPort: " + later + "}]}")
+	}
+	targetLine := func(pod, protocol string) []string {
+		return []string{"shop/Service/web -> shop/Pod/" + pod + " (selector): " + protocol + "port ${P} not in input"}
+	}
+	other := strings.Replace(portPod("other", listening("x")), "app: web", "app: new", 1)
+	// Two containers, of which only the second asks.
+	probed := func(first string) string {
+		return deploymentWith("{name: a, image: app:1, ports: [{name: "+first+", containerPort: 80}]}",
+			"{name: b, image: app:1, readinessProbe: {httpGet: {port: "+later+"}}}")
+	}
+	udp := portPod("web", "{containers: [{name: c, ports: [{containerPort: 80, name: "+later+", protocol: UDP}]}]}")
+	const hashed, rehashed = "cfg-2456789bcd", "cfg-fghkmt2456"
+	// An operator may add any port to a custom workload that declares none.
+	custom := strings.Replace(app("apps/v1", "Deployment", "web"), "apps/v1\nkind: Deployment",
+		"argoproj.io/v1alpha1\nkind: Rollout", 1)
+	listeners := attached("HTTPRoute", "shop", "{name: gw, sectionName: "+later+"}")
+	twice := portService("{selector: {app: web}, ports: [{port: 80, targetPort: " + later + "}, " +
+		"{port: 80, protocol: UDP, targetPort: " + later + "}]}")
+
+	for _, tt := range []struct {
+		name          string
+		before, after []string
+		broken        []string
+	}{
+		{"a consumer that comes reads a key that goes",
+			[]string{keys("cfg", later)}, []string{keys("cfg", "a"), consumer("x", "cfg")}, keyLine("cfg")},
+		{"a consumer that comes reads a key that was never there",
+			[]string{keys("cfg", "a")}, []string{keys("cfg", "a"), consumer("x", "cfg")}, nil},
+		{"a ConfigMap of another hash loses the key",
+			[]string{consumer("x", hashed), keys(hashed, later)}, []string{consumer("x", rehashed), keys(rehashed, "a")},
+			keyLine(rehashed)},
+		{"the pod that has the port goes",
+			[]string{target("web"), portPod("web", listening(later)), portPod("other", listening("x"))},
+			[]string{target("web"), portPod("other", listening("x"))}, targetLine("other", "")},
+		{"the selector leaves the port",
+			[]string{target("web"), portPod("web", listening(later)), other},
+			[]string{target("new"), portPod("web", listening(later)), other}, targetLine("other", "")},
+		{"the port changes its protocol",
+			[]string{target("web"), portPod("web", listening(later))}, []string{target("web"), udp},
+			targetLine("web", "TCP ")},
+		{"a reference that was broken before", []string{probed(later)}, []string{probed("gone")}, nil},
+		{"a monitor selected only what may have any port",
+			[]string{podMonitor(later), custom},
+			[]string{podMonitor(later), app("apps/v1", "Deployment", "web", "x")}, nil},
+		{"a Gateway had no listener",
+			[]string{listeners, listenerGateway("shop")}, []string{listeners, listenerGateway("shop", "http")}, nil},
+		{"a protocol never had the port",
+			[]string{twice, portPod("web", listening(later))}, []string{twice, portPod("web", listening(later))}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := changesBetween(t, tt.before, tt.after)
+
+			assert.Equal(t, tt.broken, broken)
+			assert.Empty(t, fixed)
 		})
 	}
 }

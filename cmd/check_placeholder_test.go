@@ -405,3 +405,108 @@ data: {a: x}
 		})
 	}
 }
+
+// What the change removes was there under the very name, so diff reports it.
+func TestDiffCommand_PlaceholderRemoved(t *testing.T) {
+	const (
+		consumers = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: c
+          image: app:1
+          envFrom: [{configMapRef: {name: "${APP}-cfg"}}]
+          env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: "${KEY}"}}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: in, namespace: shop}
+spec: {rules: [{http: {paths: [{backend: {service: {name: web, port: {name: "${PORT}"}}}}]}}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: r, namespace: shop}
+spec: {parentRefs: [{name: gw, sectionName: "${SECTION}"}]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: read, namespace: shop}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects: [{kind: ServiceAccount, name: "${SA}", namespace: ops}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: view}
+`
+		parts = `---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: cfg, namespace: shop}
+data: {"${KEY}": x}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {ports: [{name: "${PORT}", port: 80}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: gw, namespace: shop}
+spec: {listeners: [{name: "${SECTION}", port: 80, protocol: HTTP}]}
+`
+		targets = `---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: "${APP}-cfg", namespace: shop}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: "${SA}", namespace: ops}
+`
+	)
+	gone := strings.NewReplacer(`data: {"${KEY}": x}`, "data: {a: x}", `name: "${PORT}", port: 80`,
+		"name: http, port: 80", `listeners: [{name: "${SECTION}"`, "listeners: [{name: http").Replace(parts)
+	before := writeTestInput(t, consumers+parts+targets)
+	after := writeTestInput(t, consumers+gone)
+	lines := []string{
+		"shop/Deployment/api -> shop/ConfigMap/${APP}-cfg (envFrom): not in input",
+		"shop/RoleBinding/read -> ops/ServiceAccount/${SA} (subject): not in input",
+		`shop/Deployment/api -> shop/ConfigMap/cfg (env): key "${KEY}" not in input`,
+		"shop/Ingress/in -> shop/Service/web (ingressBackend): port ${PORT} not in input",
+		`shop/HTTPRoute/r -> shop/Gateway/gw (parentRef): section "${SECTION}" not in input`,
+	}
+
+	t.Run(formatText, func(t *testing.T) {
+		got := referenceLines(assertDiff(t, exitFound, "", before, after))
+
+		for _, line := range lines {
+			assert.Contains(t, got, "! broken reference "+line+"\n")
+		}
+		assert.Equal(t, len(lines), strings.Count(got, "\n"), got)
+	})
+	t.Run(formatJSON, func(t *testing.T) {
+		var doc struct{ Broken, Fixed []struct{ To string } }
+		decode(t, assertDiff(t, exitFound, "", before, after, "-o", "json"), &doc)
+
+		assert.Len(t, doc.Broken, len(lines))
+		assert.Empty(t, doc.Fixed)
+	})
+	t.Run(formatMarkdown, func(t *testing.T) {
+		got := assertDiff(t, exitFound, "", before, after, "-o", "markdown")
+
+		assert.Contains(t, got, "### Broken by this change")
+		for _, name := range []string{"${APP}-cfg", "${SA}", "${KEY}", "${PORT}", "${SECTION}"} {
+			assert.Contains(t, got, name)
+		}
+		assert.NotContains(t, got, "Fixes ")
+	})
+	t.Run("nothing removed", func(t *testing.T) {
+		more := writeTestInput(t, consumers+parts+targets+configMapNamed("other"))
+
+		assert.Empty(t, referenceLines(assertDiff(t, exitFound, "", before, more)))
+	})
+}
