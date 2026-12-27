@@ -197,3 +197,77 @@ func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
 		}
 	}
 }
+
+// assertEverySource analyzes manifest in every format, and from a file, a folder
+// and stdin.
+func assertEverySource(t *testing.T, manifest string, want resources) {
+	t.Helper()
+	assertEveryFormat(t, manifest, want, want)
+
+	sources := map[string]string{
+		"file":   writeTestInput(t, manifest),
+		"folder": writeDir(t, map[string]string{"a.yaml": manifest}),
+		"stdin":  "-",
+	}
+	for source, path := range sources {
+		for _, format := range []string{graphTree, graphJSON} {
+			t.Run(source+" "+format, func(t *testing.T) {
+				code, stdout, stderr := run(t, manifest, "analyze", path, "-o", format)
+
+				assert.Equal(t, exitOK, code, stderr)
+				assertNamed(t, []byte(stdout), want)
+			})
+		}
+	}
+}
+
+// Anchors may be defined beside the `items` of a list.
+func TestAnalyzeCommand_AnchorsBesideItems(t *testing.T) {
+	const manifest = `
+x-l: &l {app: a}
+x-env: &env [{secretRef: {name: creds}}]
+apiVersion: v1
+kind: List
+items:
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata: {name: web, labels: *l}
+  spec: {template: {spec: {containers: [{name: c, envFrom: *env}]}}}
+- {apiVersion: v1, kind: Secret, metadata: {name: creds}}
+`
+
+	assertEverySource(t, manifest, resources{present: []string{"Deployment/web", "Secret/creds"}})
+}
+
+func TestAnalyzeCommand_ObjectThatWouldBeDropped(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "a misspelled items beside items",
+			input: "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: Secret, metadata: {name: a}}\nitem:\n- {apiVersion: v1, kind: Secret, metadata: {name: b}}\n",
+			want:  "List has entries outside `items`",
+		},
+	}
+
+	for _, tt := range tests {
+		sources := map[string]string{
+			"file":   writeTestInput(t, tt.input),
+			"folder": writeDir(t, map[string]string{"a.yaml": tt.input}),
+			"stdin":  "-",
+		}
+		for source, path := range sources {
+			for _, format := range drawnFormats {
+				t.Run(tt.name+" "+source+" "+format, func(t *testing.T) {
+					code, stdout, stderr := run(t, tt.input, "analyze", path, "-o", format, "--out", "-")
+
+					assert.Equal(t, exitError, code)
+					assert.Empty(t, stdout)
+					assert.Contains(t, stderr, tt.want)
+				})
+			}
+		}
+	}
+}

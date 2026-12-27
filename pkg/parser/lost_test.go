@@ -100,7 +100,7 @@ func TestParseYAML_ResourceList(t *testing.T) {
 		}{
 			{name: "a misspelled items", input: head + items + "item:\n" + itemB, wantErr: "ResourceList " + outside},
 			{name: "functionConfig of a List", input: "apiVersion: v1\nkind: List\n" + items + config, wantErr: "List " + outside},
-			{name: "results of a typed list", input: "apiVersion: v1\nkind: ConfigMapList\n" + items + results, wantErr: "ConfigMapList " + outside},
+			{name: "an object among the results of a typed list", input: "apiVersion: v1\nkind: ConfigMapList\n" + items + "results: [{metadata: {name: c}}]\n", wantErr: "ConfigMapList " + outside},
 		}
 
 		for _, tt := range tests {
@@ -687,4 +687,63 @@ func TestParseYAML_UnnamedListWithoutItems(t *testing.T) {
 
 	_, _, err = parser.ParseYAML([]byte("apiVersion: v1\nkind: Pod\nspec: {}\n"))
 	assert.EqualError(t, err, "document 1: Pod is missing metadata.name")
+}
+
+// What stands beside the `items` of a list is not read, so no object may be
+// there.
+func TestParseYAML_ValuesBesideItems(t *testing.T) {
+	const (
+		pod     = "{apiVersion: v1, kind: Pod, metadata: {name: p}}"
+		items   = "items:\n- " + pod + "\n"
+		head    = "apiVersion: v1\nkind: List\n"
+		outside = "has entries outside `items`, which would be dropped"
+	)
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "an anchor for the items", input: "x-l: &l {app: a}\n" + head + "items:\n- {apiVersion: v1, kind: Pod, metadata: {name: p, labels: *l}}\n"},
+			{name: "a list of scalars", input: head + items + "x-args: [a, b]\n"},
+			{name: "a list of mappings", input: head + items + "x-env: [{name: a, value: b}]\n"},
+			{name: "nested mappings", input: head + items + "x: {y: {z: [a, {b: c}]}}\n"},
+			{name: "references", input: head + items + "refs: [{apiVersion: v1, kind: Secret, name: a}]\n"},
+			{name: "a typed list without a name", input: "apiVersion: v1\nkind: PodList\n" + items + "x-l: {app: a}\n"},
+			{name: "results of a typed list", input: "apiVersion: v1\nkind: PodList\n" + items + "results: [{message: ok}]\n"},
+			{name: "a named v1 List", input: head + "metadata: {name: q}\n" + items + "x-l: {app: a}\n"},
+			{name: "a list in the metadata", input: head + "metadata: {finalizers: [a]}\n" + items},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, "Pod/p")
+			})
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		const other = "{apiVersion: v1, kind: Pod, metadata: {name: q}}"
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "an object", input: head + items + "x: " + other + "\n"},
+			{name: "a misspelled items", input: head + items + "item: [" + other + "]\n"},
+			{name: "metadata alone", input: head + items + "item: [{metadata: {name: q}}]\n"},
+			{name: "a nameless object", input: head + items + "item: [{apiVersion: v1, kind: Pod}]\n"},
+			{name: "an object in a mapping", input: head + items + "x: {y: " + other + "}\n"},
+			{name: "an object in a list in a list", input: head + items + "x: [[a], [" + other + "]]\n"},
+			{name: "beside empty items", input: head + "items: []\nitem: [" + other + "]\n"},
+			{name: "in the metadata", input: head + "metadata: {Items: [" + other + "]}\n" + items},
+			// A named list other than a List may be an object of its own.
+			{name: "a mapping beside a named typed list", input: "apiVersion: v1\nkind: PodList\nmetadata: {name: q}\n" + items + "x-l: {app: a}\n"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, outside)
+			})
+		}
+	})
 }

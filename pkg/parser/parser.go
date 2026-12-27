@@ -250,19 +250,39 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 }
 
 // holdsOutsideItems reports whether list holds what may be objects where they
-// are not read. ListMeta has no list fields, so a list in the metadata is an
-// `items` that was indented. A list with a name has ObjectMeta, which has such
-// fields, and checkMetadata looks for its `items`.
+// are not read. A list with a name, other than a List, may be an object of its
+// own, so no mapping or list may stand beside its `items`. ListMeta has no list
+// fields, so a list of objects in the metadata is an `items` that was indented.
+// A list with a name has ObjectMeta, which has such fields, and checkMetadata
+// looks for its `items`.
 func holdsOutsideItems(list *unstructured.Unstructured) bool {
+	lost := holdsObject
+	if isNamed(list) && list.GetKind() != listKind {
+		lost = mayHoldObjects
+	}
 	for field, value := range list.Object {
-		if !isListField(list, field) && mayHoldObjects(value) {
+		if !isListField(list, field) && lost(value) {
 			return true
 		}
 	}
 	if metadata, ok := list.Object["metadata"].(map[string]any); ok {
-		return !isNamed(list) && slices.ContainsFunc(slices.Collect(maps.Values(metadata)), isFilledList)
+		return !isNamed(list) && slices.ContainsFunc(slices.Collect(maps.Values(metadata)), isListOfObjects)
 	}
 	return isFilledList(list.Object["metadata"])
+}
+
+// holdsObject reports whether value is meant as an object, or holds one.
+func holdsObject(value any) bool {
+	mapping, ok := value.(map[string]any)
+	if !ok {
+		return isListOfObjects(value)
+	}
+	return looksLikeObject(mapping) || slices.ContainsFunc(slices.Collect(maps.Values(mapping)), holdsObject)
+}
+
+func isListOfObjects(value any) bool {
+	entries, _ := value.([]any)
+	return slices.ContainsFunc(entries, holdsObject)
 }
 
 // isListField reports whether field is one that list has beside its objects. A
