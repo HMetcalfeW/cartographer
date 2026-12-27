@@ -33,8 +33,9 @@ var (
 		podKind:        {daemonSetKind, jobKind, rcKind, replicaSetKind, statefulSetKind},
 	}
 	// customMade holds the kinds that the operator of a custom workload, such as
-	// an Argo Rollout, makes from its pod template.
-	customMade = []schema.GroupKind{replicaSetKind, podKind}
+	// an Argo Rollout or an OpenShift DeploymentConfig, makes from its pod
+	// template.
+	customMade = []schema.GroupKind{rcKind, replicaSetKind, podKind}
 )
 
 // checkImages adds to report the images that have no fixed tag or digest, one

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -55,6 +56,25 @@ kind: Pod
 metadata: {name: web-x, namespace: shop, ownerReferences: [{apiVersion: v1, kind: ReplicationController, name: web, uid: u}]}
 spec: {containers: [{name: c, image: app}]}
 `
+	imagesConfig = `
+apiVersion: apps.openshift.io/v1
+kind: DeploymentConfig
+metadata: {name: web, namespace: shop}
+spec: {template: {spec: {containers: [{name: c, image: app}]}}}
+`
+	imagesRevisionOwner = "  ownerReferences: [{apiVersion: apps.openshift.io/v1, kind: DeploymentConfig, " +
+		"name: web, uid: u}]\n"
+	imagesRevision = `---
+apiVersion: v1
+kind: ReplicationController
+metadata:
+  name: web-1
+  namespace: shop
+` + imagesRevisionOwner + `spec: {template: {spec: {containers: [{name: c, image: app}]}}}
+`
+	imageConfig     = "shop/DeploymentConfig.apps.openshift.io/web -> app (unpinnedImage)"
+	imageRevision   = "shop/ReplicationController/web-1 -> app (unpinnedImage)"
+	imageSidecar    = "shop/ReplicationController/web-1 -> other (unpinnedImage)"
 	imageController = "shop/ReplicationController/web -> app (unpinnedImage)"
 	imagePod        = "shop/Pod/web-x -> other (unpinnedImage)"
 	imageSpaced     = "shop/Pod/p -> nginx:latest  (unpinnedImage)"
@@ -115,6 +135,68 @@ func TestCheckCommand_ImagesReplicationController(t *testing.T) {
 				"0 broken references; 2 unpinned images\n",
 			"--exclude", "")
 	})
+}
+
+func TestCheckCommand_ImagesDeploymentConfig(t *testing.T) {
+	const (
+		unpinned = ": image has no fixed tag or digest"
+		config   = "shop/DeploymentConfig.apps.openshift.io/web -> app" + unpinned
+		revision = "shop/ReplicationController/web-1 -> app" + unpinned
+		sidecar  = "shop/ReplicationController/web-1 -> other" + unpinned
+	)
+	// finding is one warning and the line of the object that it is about.
+	type finding struct {
+		warn string
+		line int
+	}
+	tests := []struct {
+		name     string
+		input    string
+		ids      []string
+		findings []finding
+	}{
+		{
+			name:     "it owns a ReplicationController",
+			input:    imagesConfig + imagesRevision,
+			ids:      []string{imageConfig},
+			findings: []finding{{config, 2}},
+		},
+		{
+			name:     "nothing owns the ReplicationController",
+			input:    imagesConfig + strings.Replace(imagesRevision, imagesRevisionOwner, "", 1),
+			ids:      []string{imageConfig, imageRevision},
+			findings: []finding{{config, 2}, {revision, 7}},
+		},
+		{
+			name:     "the owner is not in the input",
+			input:    imagesRevision,
+			ids:      []string{imageRevision},
+			findings: []finding{{revision, 2}},
+		},
+		{
+			name:     "the ReplicationController has a second image",
+			input:    imagesConfig + strings.Replace(imagesRevision, "image: app}", "image: app}, {name: d, image: other}", 1),
+			ids:      []string{imageConfig, imageSidecar},
+			findings: []finding{{config, 2}, {sidecar, 7}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var text, github strings.Builder
+			for _, f := range tt.findings {
+				fmt.Fprintf(&text, "WARN %s\n  at stdin:%d\n", f.warn, f.line)
+				fmt.Fprintf(&github, "::warning title=cartographer::%s; at stdin:%d\n", f.warn, f.line)
+			}
+			summary := "0 broken references; 1 unpinned image\n"
+			if len(tt.findings) > 1 {
+				summary = "0 broken references; 2 unpinned images\n"
+			}
+
+			assertImages(t, tt.input, text.String()+summary, wantReport{found: tt.ids})
+
+			assertImagesGitHub(t, tt.input, github.String()+summary)
+		})
+	}
 }
 
 func TestCheckCommand_ImagesExcludedOwner(t *testing.T) {
