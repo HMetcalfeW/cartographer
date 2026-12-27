@@ -60,7 +60,7 @@ func (c *checker) missingKeys(g *dependency.Graph) []partCandidate {
 					if to.Namespace != n.Namespace || !c.declared[to] {
 						continue
 					}
-					missing, assumed := lacksKey(to, g.Objects(to), r.key, c.filledLater)
+					missing, assumed := lacksKey(to, g.Objects(to), r.key, c.matches)
 					if !missing {
 						continue
 					}
@@ -74,10 +74,10 @@ func (c *checker) missingKeys(g *dependency.Graph) []partCandidate {
 }
 
 // lacksKey reports whether key is missing from objs, the declarations of to,
-// and if so whether something else is assumed to fill it in. A key that is
-// filled in later may turn out to be key.
+// and if so whether something else is assumed to fill it in. matches says
+// whether a declared key may be key.
 func lacksKey(
-	to dependency.Ref, objs []*unstructured.Unstructured, key string, later func(string) bool,
+	to dependency.Ref, objs []*unstructured.Unstructured, key string, matches func(declared, asked string) bool,
 ) (missing, assumed bool) {
 	empty, token := true, false
 	for _, obj := range objs {
@@ -91,7 +91,8 @@ func lacksKey(
 			if !ok {
 				return false, false
 			}
-			if _, has := keys[key]; has || slices.ContainsFunc(slices.Collect(maps.Keys(keys)), later) {
+			has := func(declared string) bool { return matches(declared, key) }
+			if slices.ContainsFunc(slices.Collect(maps.Keys(keys)), has) {
 				return false, false
 			}
 			empty = empty && len(keys) == 0

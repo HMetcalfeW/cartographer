@@ -26,6 +26,20 @@ func placeholderSpans(s string) [][2]int {
 	}
 }
 
+// couldBecome reports whether declared can turn into asked when each "${...}" of
+// it is filled in, with any text or none. A name without one cannot.
+func couldBecome(declared, asked string) bool {
+	spans := placeholderSpans(declared)
+	if len(spans) == 0 {
+		return false
+	}
+	rest, fits := strings.CutPrefix(asked, declared[:spans[0][0]])
+	for i := 1; fits && i < len(spans); i++ {
+		_, rest, fits = strings.Cut(rest, declared[spans[i-1][1]:spans[i][0]])
+	}
+	return fits && strings.HasSuffix(rest, declared[spans[len(spans)-1][1]:])
+}
+
 // maskPlaceholders returns s with each "${...}" written over, byte for byte, so
 // that nothing inside one is taken for a separator.
 func maskPlaceholders(s string) string {

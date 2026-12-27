@@ -534,6 +534,13 @@ func (c *checker) filledLater(name string) bool {
 	return c.opts.Read == nil && isPlaceholder(name)
 }
 
+// matches reports whether what is declared under the name declared may be what
+// asked names. A name that is asked for with a "${...}" is matched as it is
+// written.
+func (c *checker) matches(declared, asked string) bool {
+	return declared == asked || c.filledLater(declared) && !isPlaceholder(asked) && couldBecome(declared, asked)
+}
+
 // created reports whether something in the input makes r. That says nothing of a
 // cluster: what it lacks is missing, whatever was meant to make it.
 func (c *checker) created(r dependency.Ref) bool {

@@ -38,7 +38,7 @@ func (c *checker) missingSections(g *dependency.Graph) []partCandidate {
 		for _, ref := range g.References(e.From, e.To, reasonParentRef) {
 			section, _ := ref["sectionName"].(string)
 			if section == "" || !inNamespace(e, ref["namespace"]) ||
-				!lacksListener(g.Objects(e.To), section, c.filledLater) {
+				!lacksListener(g.Objects(e.To), section, c.matches) {
 				continue
 			}
 			f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: reasonParentRef, Section: section}
@@ -51,7 +51,9 @@ func (c *checker) missingSections(g *dependency.Graph) []partCandidate {
 // lacksListener reports whether a Gateway or ListenerSet surely has no listener
 // name. Any of its declarations may have it: several files often declare one of
 // one name. Without any listener it was not read whole, as a patch is not.
-func lacksListener(objs []*unstructured.Unstructured, name string, later func(string) bool) bool {
+func lacksListener(
+	objs []*unstructured.Unstructured, name string, matches func(declared, asked string) bool,
+) bool {
 	listeners := 0
 	for _, obj := range objs {
 		spec, _ := obj.Object["spec"].(map[string]any)
@@ -61,7 +63,7 @@ func lacksListener(objs []*unstructured.Unstructured, name string, later func(st
 		}
 		for _, l := range list {
 			has, isString := l["name"].(string)
-			if !isString || has == name || later(has) {
+			if !isString || matches(has, name) {
 				return false
 			}
 			listeners++

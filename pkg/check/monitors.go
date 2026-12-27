@@ -119,14 +119,14 @@ func (c *checker) readTooFew(own string, monitors []*unstructured.Unstructured) 
 func (c *checker) blameServices(g *dependency.Graph, linked []dependency.Ref) func(string) []dependency.Ref {
 	var has []port
 	for _, ref := range linked {
-		s, ok := readService(g.Objects(ref), c.filledLater)
-		if !ok || s.namedLater {
+		s, ok := readService(g.Objects(ref))
+		if !ok {
 			return blameNothing
 		}
 		has = append(has, s.listens...)
 	}
 	return func(name string) []dependency.Ref {
-		if slices.Contains(has, port{value: name, named: true}) {
+		if slices.ContainsFunc(has, func(p port) bool { return p.named && c.matches(p.value, name) }) {
 			return nil
 		}
 		return linked
@@ -136,11 +136,11 @@ func (c *checker) blameServices(g *dependency.Graph, linked []dependency.Ref) fu
 // blameSources is blameServices for the container ports of pod sources, and
 // blames those that a targetPort would.
 func (c *checker) blameSources(g *dependency.Graph, linked []dependency.Ref) func(string) []dependency.Ref {
-	pods, ok := readSources(g, linked, c.owners, c.filledLater)
-	if !ok || slices.ContainsFunc(pods, func(p podPorts) bool { return p.anyNamedLater }) {
+	pods, ok := readSources(g, linked, c.owners)
+	if !ok {
 		return blameNothing
 	}
-	return func(name string) []dependency.Ref { return sourcesWithout(linked, pods, name) }
+	return func(name string) []dependency.Ref { return sourcesWithout(linked, pods, name, c.matches) }
 }
 
 func blameNothing(string) []dependency.Ref { return nil }

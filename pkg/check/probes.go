@@ -47,12 +47,13 @@ type declaredContainer struct {
 func (c *checker) missingProbePorts(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, n := range g.Nodes {
-		containers, asked := readContainers(g.Objects(n.Ref), c.filledLater)
+		containers, asked := readContainers(g.Objects(n.Ref))
 		for _, a := range asked {
 			declared := containers[a.container]
 			// The operator of a custom kind may add the port, as for a targetPort.
 			added := len(declared.ports) == 0 && isCustom(n.GroupKind)
-			if !declared.whole || declared.unread || added || slices.Contains(declared.ports, a.port) {
+			has := func(name string) bool { return c.matches(name, a.port) }
+			if !declared.whole || declared.unread || added || slices.ContainsFunc(declared.ports, has) {
 				continue
 			}
 			f := Finding{From: n.ID(), To: n.ID(), Reason: a.reason, Port: a.port}
@@ -64,9 +65,7 @@ func (c *checker) missingProbePorts(g *dependency.Graph) []partCandidate {
 
 // readContainers merges the containers of every declaration of an object, so
 // that a patch is read with the ports of what it patches.
-func readContainers(
-	objs []*unstructured.Unstructured, later func(string) bool,
-) (map[containerKey]declaredContainer, []namedPort) {
+func readContainers(objs []*unstructured.Unstructured) (map[containerKey]declaredContainer, []namedPort) {
 	containers := make(map[containerKey]declaredContainer)
 	var asked []namedPort
 	for _, obj := range objs {
@@ -76,7 +75,7 @@ func readContainers(
 				name, _ := container["name"].(string)
 				key := containerKey{list, name}
 				c := containers[key]
-				c.add(container, later)
+				c.add(container)
 				containers[key] = c
 				asked = append(asked, namedPorts(key, container)...)
 			}
@@ -85,14 +84,14 @@ func readContainers(
 	return containers, asked
 }
 
-func (c *declaredContainer) add(container map[string]any, later func(string) bool) {
+func (c *declaredContainer) add(container map[string]any) {
 	image, _ := container["image"].(string)
 	c.whole = c.whole || image != ""
 	ports, ok := entries(container["ports"])
 	c.unread = c.unread || !ok
 	for _, p := range ports {
 		name, isString := p["name"].(string)
-		c.unread = c.unread || !isString && p["name"] != nil || later(name)
+		c.unread = c.unread || !isString && p["name"] != nil
 		c.ports = append(c.ports, name)
 	}
 }

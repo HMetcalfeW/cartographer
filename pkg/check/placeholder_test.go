@@ -191,9 +191,36 @@ func TestRun_PlaceholderAskedNames(t *testing.T) {
 }
 
 // What declares a name that is filled in later may declare the one that is asked
-// for, so nothing is said.
+// for, so nothing is said, but only if the text around the "${...}" fits.
 func TestRun_PlaceholderDeclaredNames(t *testing.T) {
+	for _, tt := range []struct{ later, kind string }{
+		{later: `"${N}"`, kind: "may become it"},
+		{later: `"app-${N}"`, kind: "can never become it"},
+	} {
+		t.Run(tt.kind, func(t *testing.T) {
+			assertDeclaredNames(t, tt.later, tt.kind == "may become it")
+		})
+	}
+
+	// Only a name may turn out to be the one that is filled in.
 	const later = `"${N}"`
+	service := portService("{selector: {app: web}, ports: [{port: 80, name: " + later + ", targetPort: htp}]}")
+	t.Run("a number asked of a Service with such a port name", func(t *testing.T) {
+		report := check.Run(build(t, ingress("{service: {name: web, port: {number: 81}}}"), service), check.Options{})
+
+		assertFindings(t, report, portFinding("shop/Ingress/in", "ingressBackend", "81"))
+	})
+	t.Run("a targetPort of a Service with such a port name", func(t *testing.T) {
+		report := check.Run(build(t, service, portPod("web", listening("http"))), check.Options{})
+
+		assertFindings(t, report, targetFinding("web", "htp"))
+	})
+}
+
+// assertDeclaredNames declares the name later where each rule looks for another.
+// silent says that later may become that one.
+func assertDeclaredNames(t *testing.T, later string, silent bool) {
+	t.Helper()
 	keyed := func(kind, field string) []string {
 		ref := map[string]string{"ConfigMap": "configMapKeyRef", "Secret": "secretKeyRef"}[kind]
 		return []string{reading("env: [{name: A, valueFrom: {" + ref + ": {name: cfg, key: a}}}]"),
@@ -232,24 +259,67 @@ func TestRun_PlaceholderDeclaredNames(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := build(t, tt.manifests...)
 
-			assertNothing(t, check.Run(g, check.Options{}))
+			report := check.Run(g, check.Options{})
 
+			if silent {
+				assertNothing(t, report)
+			} else {
+				assert.Len(t, report.Findings, tt.inCluster)
+				assert.Empty(t, report.Skipped)
+			}
 			assert.Len(t, check.Run(g, fromCluster).Findings, tt.inCluster)
 		})
 	}
+}
 
-	// Only a name may turn out to be the one that is filled in.
-	service := portService("{selector: {app: web}, ports: [{port: 80, name: " + later + ", targetPort: htp}]}")
-	t.Run("a number asked of a Service with such a port name", func(t *testing.T) {
-		report := check.Run(build(t, ingress("{service: {name: web, port: {number: 81}}}"), service), check.Options{})
+// A "${...}" may be filled in with any text, or none, and the rest stays.
+func TestRun_PlaceholderCouldBecome(t *testing.T) {
+	tests := []struct {
+		declared, asked string
+		// why is "" for a finding, and "none" when nothing is said.
+		why string
+	}{
+		{"${N}", "b", "none"},
+		{"app-${ENV}.yaml", "b", ""},
+		{"app-${ENV}.yaml", "app-prod.yaml", "none"},
+		{"app-${ENV}.yaml", "app-.yaml", "none"},
+		{"app-${ENV}.yaml", "app-prod.yml", ""},
+		{"app-${ENV}.yaml", "my-app-prod.yaml", ""},
+		{"x${N}x", "xx", "none"},
+		{"x${N}x", "x", ""},
+		{"${A}-${B}", "a-b", "none"},
+		{"${A}-${B}", "ab", ""},
+		{"${A}${B}", "ab", "none"},
+		{"a${X}b${Y}c", "a1b2c", "none"},
+		{"a${X}b${Y}c", "acb", ""},
+		{"a${X}bb${Y}c", "abc", ""},
+		{"app-${E:-a-${F}}.yaml", "app-z.yaml", "none"},
+		{"app-${E:-a-${F}}.yaml", "app-z}.yaml.bak", ""},
+		{"app-${E:={x}}", "app-z", "none"},
+		{"k-${N", "k-anything", "none"},
+		{"k-${N", "other", ""},
+		{"$N", "b", ""},
+		// A name that is asked for with a "${...}" is matched as it is written.
+		{"${K}", "${K}", "none"},
+		{"app-${K}", "app-${K}", "none"},
+		{"${OTHER}", "${K}", "placeholder"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.declared+" for "+tt.asked, func(t *testing.T) {
+			workload := reading(fmt.Sprintf("env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: %q}}}]", tt.asked))
+			cfg := fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop}\ndata: {%q: x}",
+				tt.declared)
+			want := check.Finding{From: "shop/Deployment/in", To: "shop/ConfigMap/cfg", Reason: "env", Key: tt.asked}
 
-		assertFindings(t, report, portFinding("shop/Ingress/in", "ingressBackend", "81"))
-	})
-	t.Run("a targetPort of a Service with such a port name", func(t *testing.T) {
-		report := check.Run(build(t, service, portPod("web", listening("http"))), check.Options{})
+			report := check.Run(build(t, workload, cfg), check.Options{})
 
-		assertFindings(t, report, targetFinding("web", "htp"))
-	})
+			if tt.why == "none" {
+				assertNothing(t, report)
+				return
+			}
+			assertOutcome(t, report, want, tt.why)
+		})
+	}
 }
 
 // A Service cannot reach an init container that is not a sidecar, so its names

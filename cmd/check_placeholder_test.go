@@ -240,6 +240,112 @@ spec: {selector: {app: web}, ports: [{port: 80, targetPort: ` + target + `}]}
 	})
 }
 
+// A declared name counts only as far as it could become the one that is asked
+// for.
+func TestCheckCommand_PlaceholderDeclaredName(t *testing.T) {
+	const manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: c
+          image: app:1
+          ports: [{name: "metrics-${N}", containerPort: 80}]
+          readinessProbe: {httpGet: {port: http}}
+          env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: b}}}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: cfg, namespace: shop}
+data: {"app-${ENV}.yaml": x}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: web}, ports: [{name: "web-${N}", port: 80, targetPort: http}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: in, namespace: shop}
+spec: {rules: [{http: {paths: [{backend: {service: {name: web, port: {name: http}}}}]}}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: gw, namespace: shop}
+spec: {listeners: [{name: "tls-${N}", port: 443, protocol: HTTPS}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: r, namespace: shop}
+spec: {parentRefs: [{name: gw, sectionName: https}]}
+`
+	lines := map[string]string{
+		"shop/Deployment/api -> shop/ConfigMap/cfg (env)":      `key "b" not in input`,
+		"shop/Deployment/api (readinessProbe)":                 `port "http" not in its container`,
+		"shop/Service/web -> shop/Deployment/api (selector)":   "port http not in input",
+		"shop/Ingress/in -> shop/Service/web (ingressBackend)": "port http not in input",
+		"shop/HTTPRoute/r -> shop/Gateway/gw (parentRef)":      `section "https" not in input`,
+	}
+
+	for _, format := range []string{formatText, formatGitHub, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, manifest, "check", "-o", format)
+
+			assert.Equal(t, exitFound, code, stderr)
+			if format == formatJSON {
+				assertJSONReport(t, []byte(stdout), wantReport{found: []string{
+					"shop/Deployment/api -> shop/ConfigMap/cfg (env)",
+					"shop/Deployment/api -> shop/Deployment/api (readinessProbe)",
+					"shop/Service/web -> shop/Deployment/api (selector)",
+					"shop/Ingress/in -> shop/Service/web (ingressBackend)",
+					"shop/HTTPRoute/r -> shop/Gateway/gw (parentRef)",
+				}})
+				return
+			}
+			for id, problem := range lines {
+				assert.Contains(t, stdout, id+": "+problem)
+			}
+			assert.Contains(t, stdout, "5 broken references\n")
+		})
+	}
+
+	// A key that can never be the missing one does not fix it when it comes.
+	const before = `apiVersion: v1
+kind: Pod
+metadata: {name: p, namespace: shop}
+spec:
+  containers: [{name: c, image: app:1, env: [{name: A, valueFrom: {configMapKeyRef: {name: cfg, key: b}}}]}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: cfg, namespace: shop}
+data: {a: x}
+`
+	for _, tt := range []struct {
+		name, added, want string
+	}{
+		{"diff of a key that cannot be it", `"app-${ENV}.yaml"`, ""},
+		{"diff of a key that may be it", `"${KEY}"`,
+			"* fixed reference shop/Pod/p -> shop/ConfigMap/cfg (env): key \"b\" not in input\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			after := strings.Replace(before, "data: {a: x}", "data: {a: x, "+tt.added+": y}", 1)
+			old, changed := writeTestInput(t, before), writeTestInput(t, after)
+
+			assert.Equal(t, tt.want, referenceLines(assertDiff(t, exitFound, "", old, changed)))
+			var doc struct{ Broken, Fixed []struct{ Key string } }
+			decode(t, assertDiff(t, exitFound, "", old, changed, "-o", "json"), &doc)
+			assert.Empty(t, doc.Broken)
+			assert.Len(t, doc.Fixed, strings.Count(tt.want, "\n"))
+			markdown := assertDiff(t, exitFound, "", old, changed, "-o", "markdown")
+			assert.Equal(t, tt.want != "", strings.Contains(markdown, "Fixes 1 broken reference"))
+		})
+	}
+}
+
 // A cluster holds a name as it is, and nothing fills it in later.
 func TestCheckCommand_PlaceholderFromCluster(t *testing.T) {
 	const id = "default/Deployment/web -> default/ConfigMap/${CONFIG} (envFrom)"
