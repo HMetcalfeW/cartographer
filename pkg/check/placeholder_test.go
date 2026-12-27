@@ -283,6 +283,25 @@ func TestRun_PlaceholderImages(t *testing.T) {
 		{image: "${IMAGE}", opts: check.Options{Images: true, Baseline: []check.Finding{found("${IMAGE}")}},
 			why: "placeholder"},
 		{image: "${IMAGE}", opts: check.Options{Images: true, Read: fromCluster.Read, Complete: true}},
+		// What is written inside a placeholder splits nothing.
+		{image: "${IMAGE:-reg.io/nginx}", opts: images, why: "placeholder"},
+		{image: "${IMAGE:-nginx}", opts: images, why: "placeholder"},
+		{image: "${IMAGE:=nginx:latest}", opts: images, why: "placeholder"},
+		{image: "${IMAGE:-app@sha256:abc}", opts: images, why: "placeholder"},
+		{image: "${IMAGE:-${DEFAULT}}", opts: images, why: "placeholder"},
+		{image: "${IMAGE:-${DEFAULT:-reg.io/nginx}}", opts: images, why: "placeholder"},
+		{image: "${IMAGE:-{{x}/y}}", opts: images, why: "placeholder"},
+		{image: "registry/app-${V:-a/b}", opts: images, why: "placeholder"},
+		{image: "${IMAGE:-reg.io/nginx", opts: images, why: "placeholder"},
+		{image: "${IMAGE:-${DEFAULT:-a:1}}:latest", opts: images},
+		{image: "${REGISTRY:-reg.io:5000}/app", opts: images},
+		{image: "${REGISTRY:-reg.io/a}/app:latest", opts: images},
+		{image: "app:${TAG:-latest}", opts: images, why: "none"},
+		{image: "${REGISTRY:-reg.io}/app:${TAG:=a/b}", opts: images, why: "none"},
+		{image: "${IMAGE:-nginx}@sha256:abc", opts: images, why: "none"},
+		// A cluster holds an image as it is written, braces and all.
+		{image: "${IMAGE:-reg.io/nginx}", opts: check.Options{Images: true, Read: fromCluster.Read, Complete: true}},
+		{image: "${IMAGE:-nginx}", opts: check.Options{Images: true, Read: fromCluster.Read, Complete: true}, why: "none"},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%q %s", tt.image, tt.why), func(t *testing.T) {

@@ -152,6 +152,42 @@ func TestCheckCommand_PlaceholderNotOne(t *testing.T) {
 	}
 }
 
+func TestCheckCommand_PlaceholderImageDefaults(t *testing.T) {
+	const manifest = `apiVersion: v1
+kind: Pod
+metadata: {name: p, namespace: shop}
+spec:
+  containers:
+    - {name: a, image: "${A:-reg.io/nginx}"}
+    - {name: b, image: "${B:-nginx}"}
+    - {name: c, image: "${C:=nginx:latest}"}
+    - {name: d, image: "${D:-a/b}:latest"}
+    - {name: e, image: "${E:-reg.io:5000}/app"}
+    - {name: f, image: "app:${F:-latest}"}
+`
+	const from = "shop/Pod/p -> "
+	found := []string{from + "${D:-a/b}:latest (unpinnedImage)", from + "${E:-reg.io:5000}/app (unpinnedImage)"}
+	skipped := []string{
+		from + "${A:-reg.io/nginx} (unpinnedImage) placeholder",
+		from + "${B:-nginx} (unpinnedImage) placeholder",
+		from + "${C:=nginx:latest} (unpinnedImage) placeholder",
+	}
+
+	for format, warn := range map[string]string{formatText: "WARN ", formatGitHub: "::warning ", formatJSON: ""} {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, manifest, "check", "--images", "-o", format)
+
+			assert.Equal(t, exitFound, code, stderr)
+			if format == formatJSON {
+				assertJSONReport(t, []byte(stdout), wantReport{found: found, skipped: skipped})
+				return
+			}
+			assert.Equal(t, 2, strings.Count(stdout, warn), stdout)
+			assert.Contains(t, stdout, "2 unpinned images; 3 skipped (3 placeholder)\n")
+		})
+	}
+}
+
 // A cluster holds a name as it is, and nothing fills it in later.
 func TestCheckCommand_PlaceholderFromCluster(t *testing.T) {
 	const id = "default/Deployment/web -> default/ConfigMap/${CONFIG} (envFrom)"

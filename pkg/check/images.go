@@ -44,7 +44,7 @@ var (
 func (c *checker) checkImages(g *dependency.Graph, report *Report, matched map[Finding]bool) {
 	images := make(map[dependency.Ref][]string)
 	for _, n := range g.Nodes {
-		images[n.Ref] = unpinnedImages(g.Objects(n.Ref))
+		images[n.Ref] = c.unpinnedImages(g.Objects(n.Ref))
 	}
 	copied := c.copiedImages(images)
 	for _, n := range g.Nodes {
@@ -111,7 +111,7 @@ func (c *checker) imageEscape(from dependency.Ref, f Finding) string {
 		return whyExcluded
 	// With a tag, or a placeholder before the last "/", the fault is not in what
 	// is filled in later.
-	case c.filledLater(untaggedName(f.To)):
+	case c.filledLater(c.untaggedName(f.To)):
 		return whyPlaceholder
 	case c.baseline[f]:
 		return whyBaselined
@@ -120,12 +120,12 @@ func (c *checker) imageEscape(from dependency.Ref, f Finding) string {
 }
 
 // unpinnedImages returns the unpinned images of objs, sorted and each once.
-func unpinnedImages(objs []*unstructured.Unstructured) []string {
+func (c *checker) unpinnedImages(objs []*unstructured.Unstructured) []string {
 	var images []string
 	for _, obj := range objs {
 		images = append(images, containerImages(obj)...)
 	}
-	images = slices.DeleteFunc(images, func(image string) bool { return !unpinned(image) })
+	images = slices.DeleteFunc(images, func(image string) bool { return !c.unpinned(image) })
 	slices.Sort(images)
 	return slices.Compact(images)
 }
@@ -144,18 +144,18 @@ func containerImages(obj *unstructured.Unstructured) []string {
 // unpinned reports whether image has no digest and either no tag or the tag
 // "latest". White space around it is no part of the tag. An empty string is no
 // image.
-func unpinned(image string) bool {
-	if image == "" || strings.Contains(image, "@") {
+func (c *checker) unpinned(image string) bool {
+	if image == "" || strings.Contains(c.splittable(image), "@") {
 		return false
 	}
-	_, tag := lastPart(image)
+	_, tag := c.lastPart(image)
 	return tag == "" || tag == "latest"
 }
 
 // untaggedName returns the name in the last part of image, and "" when it has a
 // tag.
-func untaggedName(image string) string {
-	name, tag := lastPart(image)
+func (c *checker) untaggedName(image string) string {
+	name, tag := c.lastPart(image)
 	if tag != "" {
 		return ""
 	}
@@ -164,8 +164,22 @@ func untaggedName(image string) string {
 
 // lastPart splits what follows the last "/" of image into name and tag. Only
 // there, because a registry may have a port.
-func lastPart(image string) (name, tag string) {
+func (c *checker) lastPart(image string) (name, tag string) {
 	image = strings.TrimSpace(image)
-	name, tag, _ = strings.Cut(image[strings.LastIndex(image, "/")+1:], ":")
-	return name, tag
+	split := c.splittable(image)
+	start := strings.LastIndex(split, "/") + 1
+	if colon := strings.Index(split[start:], ":"); colon >= 0 {
+		return image[start : start+colon], image[start+colon+1:]
+	}
+	return image[start:], ""
+}
+
+// splittable is image as it is split into its parts, which keeps each byte in
+// its place. What is written inside a "${...}" that is filled in later, such as a
+// default, is not one of those parts.
+func (c *checker) splittable(image string) string {
+	if c.filledLater(image) {
+		return maskPlaceholders(image)
+	}
+	return image
 }
