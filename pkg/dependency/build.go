@@ -53,8 +53,8 @@ type builder struct {
 	// of its reasons is required. The rules of refs files mostly do not repeat
 	// them.
 	builtIn map[idPair]bool
-	// grouped holds what rulesByPath has worked out, by the kind of the source.
-	grouped map[schema.GroupKind][]pathRules
+	// byKind holds what rulesFor has worked out, by the kind of the source.
+	byKind map[schema.GroupKind][]rule
 }
 
 // idPair is a link by the IDs of its ends, which are what tell nodes apart.
@@ -123,7 +123,7 @@ func newBuilder(opts Options) *builder {
 		edges:            make(map[edgeKey][]Reason),
 		made:             make(map[Ref]bool),
 		fromCluster:      opts.FromCluster,
-		grouped:          make(map[schema.GroupKind][]pathRules),
+		byKind:           make(map[schema.GroupKind][]rule),
 	}
 }
 

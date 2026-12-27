@@ -658,6 +658,194 @@ spec:
 	}, refsEdges(t, manifest, config("spec/template/spec/serviceAccountName")))
 }
 
+// Where X ends in "name", as "spec/name" does, the rules for X and "X/name" can
+// read one string. It links once, by the first rule that agrees.
+func TestRefs_NameOfAName(t *testing.T) {
+	const (
+		short = "kind: Widget, path: spec/name"
+		long  = "kind: Widget, path: spec/name/name"
+		from  = "shop/Widget.example.com/w "
+	)
+	secret, configMap := entry("kind: Secret", short), entry("kind: ConfigMap", long)
+	toSecret := []string{from + "-spec-> shop/Secret/a"}
+	toConfigMap := []string{from + "-name-> shop/ConfigMap/a"}
+	tests := []struct {
+		name    string
+		spec    string
+		configs []string
+		want    []string
+	}{
+		{name: "X first", spec: "{name: {name: a}}", configs: []string{secret, configMap}, want: toSecret},
+		{name: "X/name first", spec: "{name: {name: a}}", configs: []string{configMap, secret}, want: toConfigMap},
+		{name: "a list of mappings", spec: "{name: [{name: a}]}", configs: []string{secret, configMap}, want: toSecret},
+		{
+			name: "the first disagrees", spec: "{name: {name: a, kind: ConfigMap}}",
+			configs: []string{secret, configMap}, want: toConfigMap,
+		},
+		{name: "a string at X", spec: "{name: a}", configs: []string{secret, configMap}, want: toSecret},
+		{
+			name: "the same name in two mappings", spec: "{a: {name: a}, b: {name: a}}",
+			configs: []string{
+				entry("kind: Secret", "kind: Widget, path: spec/a/name"),
+				entry("kind: ConfigMap", "kind: Widget, path: spec/b/name"),
+			},
+			want: []string{from + "-b-> shop/ConfigMap/a", from + "-a-> shop/Secret/a"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, refsEdges(t, widget(tt.spec), tt.configs...))
+		})
+	}
+}
+
+// A rule for "X" takes nothing from one for "X/name" that reaches a name the
+// first cannot, in a mapping or a list.
+func TestRefs_NameInAName(t *testing.T) {
+	const from = "shop/Widget.example.com/w -ref-> "
+	secret := entry("kind: Secret", "kind: Widget, path: spec/ref")
+	configMap := entry("kind: ConfigMap", "kind: Widget, path: spec/ref/name")
+	tests := []struct {
+		name    string
+		spec    string
+		configs []string
+		want    []string
+	}{
+		{
+			name: "X first", spec: "{ref: {name: {name: a}}}",
+			configs: []string{secret, configMap}, want: []string{from + "shop/ConfigMap/a"},
+		},
+		{
+			name: "X/name first", spec: "{ref: {name: {name: a}}}",
+			configs: []string{configMap, secret}, want: []string{from + "shop/ConfigMap/a"},
+		},
+		{
+			name: "a list of strings under name", spec: "{ref: {name: [a, b]}}",
+			configs: []string{secret, configMap}, want: []string{from + "shop/ConfigMap/a", from + "shop/ConfigMap/b"},
+		},
+		{
+			name: "a list of mappings under name", spec: "{ref: {name: [{name: a}]}}",
+			configs: []string{secret, configMap}, want: []string{from + "shop/ConfigMap/a"},
+		},
+		{name: "X alone does not reach it", spec: "{ref: {name: {name: a}}}", configs: []string{secret}},
+		{
+			name: "no rule agrees", spec: "{ref: {name: {name: a, kind: Vault}}}",
+			configs: []string{secret, configMap},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, refsEdges(t, widget(tt.spec), tt.configs...))
+		})
+	}
+}
+
+// The order of the rules decides between those that read one name, also where
+// their paths differ by a "name" or two.
+func TestRefs_FileOrderAcrossPaths(t *testing.T) {
+	const (
+		short = "kind: Widget, path: spec/ref/name"
+		long  = "kind: Widget, path: spec/ref/name/name"
+		from  = "shop/Widget.example.com/w "
+	)
+	bar := entry("kind: Bar", short)
+	early := entry("kind: Foo, group: a.io", long)
+	late := entry("kind: Foo, group: b.io", short)
+	oneFile := func(configs ...string) string {
+		for i := 1; i < len(configs); i++ {
+			configs[i] = strings.TrimPrefix(configs[i], "nameReference:\n")
+		}
+		return strings.Join(configs, "")
+	}
+	const spec = "{ref: {name: {name: a, kind: Foo}}}"
+	tests := []struct {
+		name    string
+		spec    string
+		configs []string
+		want    []string
+	}{
+		{
+			name: "the longer path is earlier", spec: spec,
+			configs: []string{oneFile(bar, early, late)}, want: []string{from + "-name-> shop/Foo.a.io/a"},
+		},
+		{
+			name: "in files of their own", spec: spec,
+			configs: []string{bar, early, late}, want: []string{from + "-name-> shop/Foo.a.io/a"},
+		},
+		{
+			name: "the shorter path is earlier", spec: spec,
+			configs: []string{oneFile(bar, late, early)}, want: []string{from + "-ref-> shop/Foo.b.io/a"},
+		},
+		{
+			name: "no rule agrees", spec: "{ref: {name: {name: a, kind: Vault}}}",
+			configs: []string{bar, early, late},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, refsEdges(t, widget(tt.spec), tt.configs...))
+		})
+	}
+}
+
+// A name that is not in a "name" field is told apart by its place, so that each
+// element of a list goes to the first rule, and a name written twice still does.
+func TestRefs_FirstRuleWinsOutsideName(t *testing.T) {
+	const from = "shop/Widget.example.com/w "
+	tests := []struct {
+		name string
+		path string
+		spec string
+		want []string
+	}{
+		{
+			name: "a field", path: "spec/secretName", spec: "{secretName: a}",
+			want: []string{from + "-secretName-> shop/Secret/a"},
+		},
+		{
+			name: "a list of strings", path: "spec/secrets", spec: "{secrets: [a, b, a]}",
+			want: []string{from + "-secrets-> shop/Secret/a", from + "-secrets-> shop/Secret/b"},
+		},
+		{
+			name: "lists in a list", path: "spec/sets/secrets", spec: "{sets: [{secrets: [a]}, {secrets: [b]}]}",
+			want: []string{from + "-secrets-> shop/Secret/a", from + "-secrets-> shop/Secret/b"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			edges := refsEdges(t, widget(tt.spec),
+				entry("kind: Secret", "kind: Widget, path: "+tt.path),
+				entry("kind: ConfigMap", "kind: Widget, path: "+tt.path))
+
+			assert.Equal(t, tt.want, edges)
+		})
+	}
+}
+
+// The lines of a TypeError are the layout of its message, so they stay, and the
+// line numbers are those of the file.
+func TestRefs_DuplicateKeyLines(t *testing.T) {
+	const twice = "nameReference: []\nnameReference: []\n"
+	tests := []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{name: "on its own", config: twice, want: "line 2: mapping key \"nameReference\" already defined at line 1"},
+		{
+			name: "after empty documents", config: "---\n---\n" + twice,
+			want: "line 4: mapping key \"nameReference\" already defined at line 3",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := dependency.LoadRules(strings.NewReader(tt.config))
+
+			assert.EqualError(t, err, "yaml: unmarshal errors:\n  "+tt.want)
+		})
+	}
+}
+
 // The reason is a part of a path in a file, so no output may let it break its
 // syntax or reach a terminal as it is.
 func TestRefs_ReasonInEveryFormat(t *testing.T) {

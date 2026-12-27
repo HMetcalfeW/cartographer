@@ -217,66 +217,51 @@ func SourcesOutside(rules []Rule, kinds []schema.GroupKind) []string {
 	return slices.Compact(outside)
 }
 
-// pathRules are the rules that read the names at one field.
-type pathRules struct {
-	path  []string
-	rules []rule // in file order
-}
-
 // addFileReferences links src to everything that the rules of refs files and the
-// known rules find in obj. A name means what the first rule for its path that
+// known rules find in obj. A name means what the first rule that reads it and
 // agrees with what is written next to it says.
 func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) {
-	for _, group := range b.rulesByPath(obj.GroupVersionKind().GroupKind()) {
-		walkNames(obj.Object, group.path, func(holder map[string]any, name string) {
-			// Only a mapping has a "name", so without one the string is at the
-			// walked path itself, where a rule written as "X/name" reads nothing.
-			_, inMapping := holder["name"]
-			for _, r := range group.rules {
-				if !inMapping && len(r.path) > len(group.path) {
-					continue
-				}
-				if ref, ok := r.reference(src, holder, name); ok {
-					b.linkReference(src, r, holder, ref)
-					return
-				}
+	// The names that have made a link, so that a later rule makes no second one.
+	// Rules with different paths meet only in a mapping's "name", which the
+	// mapping tells apart. A string elsewhere is read by the rules of one path,
+	// and its place among what that path reads tells it apart.
+	claimed := make(map[string]bool)
+	for _, r := range b.rulesFor(obj.GroupVersionKind().GroupKind()) {
+		read := 0
+		walkNames(obj.Object, r.path, func(holder map[string]any, name string) {
+			read++
+			var at string
+			if holder["name"] == name {
+				at = fmt.Sprintf("%p", holder)
+			} else {
+				// Quoted, because a segment may hold a slash.
+				at = fmt.Sprintf("%q %d", r.path, read)
+			}
+			if claimed[at] {
+				return
+			}
+			if ref, ok := r.reference(src, holder, name); ok {
+				b.linkReference(src, r, holder, ref)
+				claimed[at] = true
 			}
 		})
 	}
 }
 
-// rulesByPath groups the rules for gk by their path. "X" and "X/name" are one
-// path, because both reach the name in X, and then "X" is the one to walk: it
-// finds a string there as well as a mapping. The rules of refs files come before
-// the known ones, so that a file can correct one of those.
-func (b *builder) rulesByPath(gk schema.GroupKind) []pathRules {
-	if groups, ok := b.grouped[gk]; ok {
-		return groups
+// rulesFor returns the rules for gk: those of refs files in file order, then the
+// known ones, so that a file can correct one of those.
+func (b *builder) rulesFor(gk schema.GroupKind) []rule {
+	if rules, ok := b.byKind[gk]; ok {
+		return rules
 	}
-	var groups []pathRules
-	index := make(map[string]int)
+	var rules []rule
 	for _, r := range slices.Concat(b.rules, knownRules()) {
-		if !r.appliesTo(gk) {
-			continue
+		if r.appliesTo(gk) {
+			rules = append(rules, r.field)
 		}
-		path := r.field.path
-		if len(path) > 1 && path[len(path)-1] == "name" {
-			path = path[:len(path)-1]
-		}
-		// Quoted, because a segment may hold a slash.
-		key := fmt.Sprintf("%q", path)
-		i, ok := index[key]
-		if !ok {
-			i, groups = len(groups), append(groups, pathRules{path: r.field.path})
-			index[key] = i
-		}
-		if len(r.field.path) < len(groups[i].path) {
-			groups[i].path = r.field.path
-		}
-		groups[i].rules = append(groups[i].rules, r.field)
 	}
-	b.grouped[gk] = groups
-	return groups
+	b.byKind[gk] = rules
+	return rules
 }
 
 // agreedKind is referredKind for a rule of a refs file, which fixes the kind:
