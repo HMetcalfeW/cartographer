@@ -132,6 +132,13 @@ func TestRuleRows_ServiceAccountOfAPatchedObject(t *testing.T) {
 			[]string{from + "old"}},
 		{"the name of another object", web("{serviceAccount: old}") + other,
 			[]string{ofOther, from + "old"}},
+		{"the name of this name in another namespace", web("{serviceAccount: old}") +
+			object("apps/v1", "Deployment", "web", "shop", "spec: {template: {spec: {serviceAccountName: new}}}"),
+			[]string{from + "old", "shop/Deployment/web -serviceAccount-> shop/ServiceAccount/new"}},
+		{"the old field twice", web("{serviceAccount: a}") + web("{serviceAccount: b}"),
+			[]string{from + "a", from + "b"}},
+		{"a patch after two bases", web("{serviceAccount: a}") + web("{serviceAccount: b}") +
+			web("{serviceAccountName: new}"), []string{from + "new"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -180,6 +187,11 @@ func TestRuleRows_OptionalStorageClass(t *testing.T) {
 			[]string{ofClaim + required}},
 		{"the volumeName of another claim", claim("{storageClassName: x}") + "---\n" +
 			object("v1", "PersistentVolumeClaim", "d", "", "spec: {volumeName: v}"),
+			[]string{ofClaim + required}},
+		{"a volumeName that a second patch adds", claim("{storageClassName: x}") + "---\n" +
+			claim("{storageClassName: x}") + "---\n" + claim("{volumeName: v}"), []string{ofClaim + optional}},
+		{"the volumeName of this name in another namespace", claim("{storageClassName: x}") + "---\n" +
+			object("v1", "PersistentVolumeClaim", "c", "shop", "spec: {volumeName: v}"),
 			[]string{ofClaim + required}},
 		{"a claim template that nothing explains", set("{storageClassName: x}"), []string{ofSet + required}},
 		{"a volume of another class", claim("{storageClassName: x}") + volume("{storageClassName: other}"),

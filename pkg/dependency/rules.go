@@ -318,7 +318,7 @@ func (b *builder) applyRules(src source, root any, rules []rule) {
 
 // linkReference records that src depends on ref, which r found in holder.
 func (b *builder) linkReference(src source, r rule, holder map[string]any, ref reference) {
-	if r.yieldsTo != "" && b.podSpecSets(src.ref, r.yieldsTo) {
+	if r.yieldsTo != "" && b.podSpecSets(src.ref, holder, r.yieldsTo) {
 		return
 	}
 	to := b.resolve(ref)
@@ -340,19 +340,34 @@ func (b *builder) linkReference(src source, r rule, holder map[string]any, ref r
 	}
 }
 
-// podSpecSets reports whether a declaration of the object ref writes the string
-// field in its pod spec.
-func (b *builder) podSpecSets(ref Ref, field string) bool {
-	return slices.ContainsFunc(b.declarations, func(d declaration) bool {
-		if d.ref != ref {
-			return false
-		}
+// podSpecSets reports whether holder, or the pod spec of any declaration of the
+// object ref, writes the string field.
+func (b *builder) podSpecSets(ref Ref, holder map[string]any, field string) bool {
+	if value, _ := holder[field].(string); value != "" {
+		return true
+	}
+	return b.anyWrites(ref, field, func(obj *unstructured.Unstructured) any {
 		// addReferences reports the error of a declaration that has one.
-		spec, _ := PodSpec(d.obj)
-		fields, _ := spec.(map[string]any)
-		value, _ := fields[field].(string)
-		return value != ""
+		spec, _ := PodSpec(obj)
+		return spec
 	})
+}
+
+// anyWrites reports whether a declaration of the object ref writes a string at
+// field of the mapping that in returns. The answer is kept, because reading every
+// declaration for each reference of an object would make Build quadratic.
+func (b *builder) anyWrites(ref Ref, field string, in func(*unstructured.Unstructured) any) bool {
+	key := refField{ref, field}
+	written, known := b.written[key]
+	if !known {
+		written = slices.ContainsFunc(b.byRef[ref], func(obj *unstructured.Unstructured) bool {
+			fields, _ := in(obj).(map[string]any)
+			value, _ := fields[field].(string)
+			return value != ""
+		})
+		b.written[key] = written
+	}
+	return written
 }
 
 // needsNoClass reports whether the storage class in holder works without a
@@ -363,15 +378,11 @@ func (b *builder) needsNoClass(src source, holder map[string]any, class string) 
 	if src.ref.GroupKind == pvKind {
 		return true
 	}
-	if volume, _ := holder["volumeName"].(string); volume != "" {
+	if volume, _ := holder["volumeName"].(string); volume != "" || b.volumeClasses[class] {
 		return true
 	}
-	return slices.ContainsFunc(b.declarations, func(d declaration) bool {
-		if d.ref == src.ref && d.ref.GroupKind == pvcKind {
-			return text(d.obj.Object, "spec", "volumeName") != ""
-		}
-		return d.ref.GroupKind == pvKind && text(d.obj.Object, "spec", "storageClassName") == class
-	})
+	spec := func(obj *unstructured.Unstructured) any { return obj.Object["spec"] }
+	return src.ref.GroupKind == pvcKind && b.anyWrites(src.ref, "volumeName", spec)
 }
 
 // reference returns what the name in holder means under r, and false if it
