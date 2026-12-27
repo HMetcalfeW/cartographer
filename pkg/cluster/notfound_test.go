@@ -97,6 +97,33 @@ func TestFetch_NotFound(t *testing.T) {
 				deploymentsPath: notFound(),
 				"/apis":         status(http.StatusServiceUnavailable, "down"),
 			},
+			skipped:   []string{"Deployment 404"},
+			discovery: asked,
+		},
+		{
+			name: "discovery answers without items",
+			replies: map[string]http.HandlerFunc{
+				deploymentsPath: notFound(),
+				"/apis":         writeRaw(`{"kind":"APIGroupDiscoveryList"}`),
+			},
+			skipped:   []string{"Deployment 404"},
+			discovery: asked,
+		},
+		{
+			name: "discovery is not found",
+			replies: map[string]http.HandlerFunc{
+				deploymentsPath: notFound(),
+				"/apis":         notFound(),
+			},
+			skipped:   []string{"Deployment 404"},
+			discovery: asked,
+		},
+		{
+			name: "discovery is refused",
+			replies: map[string]http.HandlerFunc{
+				deploymentsPath: notFound(),
+				"/apis":         status(http.StatusForbidden, "Refused"),
+			},
 			discovery: asked,
 		},
 		{
@@ -129,6 +156,7 @@ func TestFetch_NotFound(t *testing.T) {
 				deploymentsPath: notFound(),
 				"/apis":         status(http.StatusServiceUnavailable, "down"),
 			},
+			skipped:   []string{"Deployment 404"},
 			discovery: asked,
 			failed:    true,
 		},
@@ -204,6 +232,156 @@ func TestFetch_NotFoundAfterAPage(t *testing.T) {
 	}
 }
 
+// The server authorizes before it routes, so a user without a grant is refused
+// also what the server does not have.
+func TestFetch_Refused(t *testing.T) {
+	const (
+		claims    = "/apis/resource.k8s.io/v1/namespaces/default/resourceclaims"
+		templates = "/apis/resource.k8s.io/v1/namespaces/default/resourceclaimtemplates"
+		bindings  = "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings"
+	)
+	asked := []string{"/api", "/apis"}
+	refused := func() http.HandlerFunc { return status(http.StatusForbidden, "Forbidden") }
+	networking := func(version string) http.HandlerFunc {
+		return apiGroups([2]string{"networking.k8s.io", version})
+	}
+
+	tests := []struct {
+		name    string
+		kinds   []schema.GroupKind
+		replies map[string]http.HandlerFunc
+		// unlisted are the kinds whose list is refused, and skipped is empty
+		// where that is dropped.
+		unlisted  []schema.GroupKind
+		skipped   []string
+		discovery []string
+	}{
+		{
+			name:      "groups that discovery does not list",
+			unlisted:  []schema.GroupKind{kind(resourceAPI, "ResourceClaim"), kind(resourceAPI, "ResourceClaimTemplate")},
+			replies:   map[string]http.HandlerFunc{claims: refused(), templates: refused()},
+			discovery: asked,
+		},
+		{
+			name:      "a kind that its group does not list",
+			unlisted:  []schema.GroupKind{kind("apps", "DaemonSet")},
+			replies:   map[string]http.HandlerFunc{daemonSetsPath: refused()},
+			discovery: asked,
+		},
+		{
+			name:      "discovery was asked for Options.Kinds",
+			unlisted:  []schema.GroupKind{kind("networking.k8s.io", "Ingress")},
+			kinds:     []schema.GroupKind{kind(gatewayAPI, "Gateway")},
+			replies:   map[string]http.HandlerFunc{ingressesPath: refused()},
+			discovery: asked,
+		},
+		{
+			name:     "another group is stale",
+			unlisted: []schema.GroupKind{kind("networking.k8s.io", "Ingress")},
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: refused(), "/apis": apiGroups([2]string{"metrics.k8s.io", staleV1}),
+			},
+			discovery: asked,
+		},
+		{
+			name:      "a kind that discovery lists",
+			unlisted:  []schema.GroupKind{kind("apps", "Deployment")},
+			replies:   map[string]http.HandlerFunc{deploymentsPath: refused()},
+			skipped:   []string{"Deployment forbidden"},
+			discovery: asked,
+		},
+		{
+			name:     "a kind that discovery lists at another version only",
+			unlisted: []schema.GroupKind{kind(resourceAPI, "ResourceClaim")},
+			replies: map[string]http.HandlerFunc{
+				claims: refused(),
+				"/apis": apiGroups([2]string{resourceAPI,
+					versionsOf("resourceclaims", "ResourceClaim", `"list"`, "v1beta1")}),
+			},
+			skipped:   []string{"ResourceClaim forbidden"},
+			discovery: asked,
+		},
+		{
+			name:     "the group of the kind is stale",
+			unlisted: []schema.GroupKind{kind("networking.k8s.io", "Ingress")},
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: refused(), "/apis": networking(staleV1),
+			},
+			skipped:   []string{"Ingress forbidden"},
+			discovery: asked,
+		},
+		{
+			name:     "discovery fails",
+			unlisted: []schema.GroupKind{kind("networking.k8s.io", "Ingress")},
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: refused(), "/apis": status(http.StatusInternalServerError, "down"),
+			},
+			skipped:   []string{"Ingress forbidden"},
+			discovery: asked,
+		},
+		{
+			name:     "discovery is refused",
+			unlisted: []schema.GroupKind{kind("networking.k8s.io", "Ingress")},
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: refused(), "/apis": refused(),
+			},
+			skipped:   []string{"Ingress forbidden"},
+			discovery: asked,
+		},
+		{
+			name:     "no aggregated discovery",
+			unlisted: []schema.GroupKind{kind("networking.k8s.io", "Ingress")},
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: refused(), "/api": writeRaw(`{"kind":"APIVersions","versions":["v1"]}`),
+			},
+			skipped:   []string{"Ingress forbidden"},
+			discovery: []string{"/api"},
+		},
+		{
+			name:     "a kind of the core group",
+			unlisted: []schema.GroupKind{kind("", "Pod")},
+			replies:  map[string]http.HandlerFunc{podsPath: refused()},
+			skipped:  []string{"Pod forbidden"},
+		},
+		{
+			name:     "a kind that is refused after an answered page",
+			unlisted: []schema.GroupKind{kind("networking.k8s.io", "Ingress")},
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("continue") != "" {
+						refused()(w, r)
+						return
+					}
+					writeList(w, "page-2", "first")
+				},
+			},
+			skipped: []string{"Ingress forbidden"},
+		},
+		{
+			// It is quiet whatever discovery says, so it is not asked.
+			name:     "cluster role bindings in one namespace",
+			unlisted: []schema.GroupKind{kind("rbac.authorization.k8s.io", "ClusterRoleBinding")},
+			replies:  map[string]http.HandlerFunc{bindings: refused()},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			api, conn := newAPIServer(t, tc.replies)
+
+			result, err := Fetch(context.Background(), conn, Options{Namespace: "default", Kinds: tc.kinds})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.skipped, skippedReasons(result.Skipped))
+			assert.Equal(t, tc.discovery, discoveryRequests(api))
+			for _, gk := range tc.unlisted {
+				assert.NotContains(t, result.Listed, gk)
+			}
+			assert.Len(t, result.Listed, len(namespaceLists)+len(tc.kinds)-len(tc.unlisted))
+			assert.Contains(t, result.Listed, kind("", "Service"), "the rest is read")
+		})
+	}
+}
+
 // Every path answers 404, as behind a server URL with a wrong path.
 func TestFetch_EveryAnswerIsNotFound(t *testing.T) {
 	replies := map[string]http.HandlerFunc{"/api": notFound(), "/apis": notFound()}
@@ -214,6 +392,6 @@ func TestFetch_EveryAnswerIsNotFound(t *testing.T) {
 
 	result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
 
-	require.ErrorContains(t, err, "failed to list any resource type (6 failed): failed to list pods")
+	require.ErrorContains(t, err, "failed to list any resource type (21 failed): failed to list deployments")
 	assert.Zero(t, result)
 }

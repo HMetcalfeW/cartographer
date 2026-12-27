@@ -169,7 +169,7 @@ func TestFetch_Kinds_DiscoveryWithoutItems(t *testing.T) {
 	}
 }
 
-// A 404 is confirmed by discovery only when it can be read.
+// A 404 that an unreadable discovery cannot confirm is a failed read.
 func TestFetch_NotFound_DiscoveryWithoutItems(t *testing.T) {
 	logs := logtest.Capture(t, slog.LevelDebug)
 	_, conn := newAPIServer(t, map[string]http.HandlerFunc{
@@ -180,8 +180,8 @@ func TestFetch_NotFound_DiscoveryWithoutItems(t *testing.T) {
 	result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
 	require.NoError(t, err)
 
-	assert.Nil(t, result.Skipped)
-	require.Len(t, logs.At(slog.LevelDebug), 2)
+	assert.Equal(t, []string{"HorizontalPodAutoscaler 404"}, skippedReasons(result.Skipped))
+	require.Len(t, logs.At(slog.LevelDebug), 1)
 	assert.Equal(t, "unreadable", logs.At(slog.LevelDebug)[0].Attrs["reason"])
 }
 

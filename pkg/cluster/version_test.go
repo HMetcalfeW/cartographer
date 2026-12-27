@@ -91,6 +91,16 @@ func TestFetch_ServedVersion(t *testing.T) {
 			read: at(claimsAt, "v1beta1"), kind: claim,
 		},
 		{
+			name: "a kind of that name at the asked version in another group",
+			replies: map[string]http.HandlerFunc{
+				at(claimsAt, "v1"): notFound(),
+				"/apis": apiGroups(
+					[2]string{resourceAPI, versionsOf("resourceclaims", "ResourceClaim", list, "v1beta1")},
+					[2]string{"example.com", versionsOf("resourceclaims", "ResourceClaim", list, "v1")}),
+			},
+			read: at(claimsAt, "v1beta1"), kind: claim,
+		},
+		{
 			name: "the served version fails",
 			replies: map[string]http.HandlerFunc{
 				at(claimsAt, "v1"): notFound(), "/apis": claims("v1beta1"),
@@ -141,11 +151,11 @@ func TestFetch_ServedVersion(t *testing.T) {
 			kind: claim, notAsked: []string{at(claimsAt, "v1beta1")},
 		},
 		{
-			name: "a failed discovery leaves the 404 quiet",
+			name: "a failed discovery cannot confirm the 404",
 			replies: map[string]http.HandlerFunc{
-				at(claimsAt, "v1"): notFound(), "/apis": status(http.StatusServiceUnavailable, "down"),
+				at(claimsAt, "v1"): notFound(), "/apis": status(http.StatusInternalServerError, "down"),
 			},
-			kind: claim,
+			kind: claim, skipped: []string{"ResourceClaim 404"},
 		},
 	}
 	for _, tc := range tests {

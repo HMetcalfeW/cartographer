@@ -481,10 +481,12 @@ func applyDefaultTimeout(config *rest.Config) {
 // A type that cannot be listed in full is left out, so that the rest of the
 // graph is still built, and is returned in Skipped, where Skipped.Forbidden
 // tells a refusal from a failure. A 404 is such a failure for a kind of the core
-// group, for a kind that discovery lists and after an answered page. Any other
-// 404 is of a type that the server does not serve, which is left out without a
-// Skipped, as is a refusal of the first page of ClusterRoleBindings with one
-// namespace. An error is returned when the context ends, or when types failed and none could
+// group, for a kind that discovery lists, after an answered page, and when
+// discovery fails other than by refusal on a server that has the aggregated
+// format. Any other 404 is of a type that the server does not serve, which is
+// left out without a Skipped. So is a refusal of a type that discovery, answering
+// in full, does not list at any version, and one of the first page of
+// ClusterRoleBindings with one namespace. An error is returned when the context ends, or when types failed and none could
 // be listed. A failed or stale discovery is no error: the kinds of Options.Kinds
 // that it left unread are in NotLookedUp, and the cause is in Discovery.
 func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
@@ -530,9 +532,19 @@ type listOutcome struct {
 	err   error
 	// answered is set when the server answered a page.
 	answered bool
-	// served is set when something shows that the server has the type, so that
-	// a 404 is a failure.
+	// served is set when a 404 is a failure: something shows that the server has
+	// the type, or discovery could not say.
 	served bool
+	// absent is set when discovery shows that the server does not have the type
+	// that it refused.
+	absent bool
+}
+
+// expectedRefusal reports whether o is the refusal that a user limited to a
+// namespace meets: such a user cannot list at cluster scope. After an answered
+// page it is not expected, because what that page held is lost.
+func (o listOutcome) expectedRefusal(namespace string) bool {
+	return apierrors.IsForbidden(o.err) && o.rt.namespaceSubjects && namespace != "" && !o.answered
 }
 
 // listTypes lists the types that apply to the mode, the first of the table
@@ -563,18 +575,24 @@ func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcom
 		wg.Go(func() { list(o) })
 	}
 	wg.Wait()
-	settleNotFound(ctx, conn.discovery, found, outcomes, list)
+	settleUnserved(ctx, conn.discovery, opts.Namespace, found, outcomes, list)
 	return outcomes, found
 }
 
-// settleNotFound looks into the types that answered 404. One whose kind
-// discovery lists is served, so the 404 is a failure, unless it is listed only at
-// other versions than the one that was asked for: that type is listed again, at
-// the version that the server prefers. Discovery is asked here only for such an
-// answer, and only when Options.Kinds did not have it asked already.
-func settleNotFound(
+// settleUnserved looks into the types that answered 404, or 403: the server
+// authorizes before it routes, so a user without a grant is refused what it does
+// not have. Discovery is asked only for such an answer, and only when
+// Options.Kinds did not have it asked already.
+//
+// A 404 of a kind that discovery lists is a failure, unless the kind is listed
+// only at other versions than the one that was asked for: that type is listed
+// again, at the version that the server prefers. A 404 that a failed discovery
+// cannot confirm is a failure too. A refusal is dropped only when discovery
+// shows that the kind is not there.
+func settleUnserved(
 	ctx context.Context,
 	client rest.Interface,
+	namespace string,
 	found lookup,
 	outcomes []listOutcome,
 	list func(*listOutcome),
@@ -582,14 +600,26 @@ func settleNotFound(
 	var wg sync.WaitGroup
 	for i := range outcomes {
 		o := &outcomes[i]
-		if o.served || !apierrors.IsNotFound(o.err) {
+		notFound := apierrors.IsNotFound(o.err)
+		refused := apierrors.IsForbidden(o.err) && !o.expectedRefusal(namespace)
+		if o.served || !notFound && !refused {
 			continue
 		}
 		if !found.asked {
-			found.asked, found.groups = true, groupsToCheck(ctx, client)
+			found.asked = true
+			found.groups, found.err = groupsToCheck(ctx, client)
+		}
+		if found.err != nil {
+			o.served = notFound && !saysNothing(found.err)
+			continue
 		}
 		served := servedTypes(found.groups, []schema.GroupKind{o.rt.groupKind()})
 		if len(served) == 0 {
+			// A stale group may hold what it does not list.
+			o.absent = refused && len(staleVersions(found.groups, o.rt.gvr.Group)) == 0
+			continue
+		}
+		if refused {
 			continue
 		}
 		o.served = true
@@ -647,11 +677,9 @@ type listFailure struct {
 func (s *listSummary) record(o listOutcome, namespace string) {
 	rt, err := o.rt, o.err
 	switch {
-	case apierrors.IsNotFound(err) && !o.served:
+	case o.absent || apierrors.IsNotFound(err) && !o.served:
 		slog.Debug("Resource type not served", "gvr", rt.gvr.String())
-	case apierrors.IsForbidden(err) && rt.namespaceSubjects && namespace != "" && !o.answered:
-		// Namespace-limited users cannot list at cluster scope; that is expected.
-		// After an answered page it is not: what that page held is lost.
+	case o.expectedRefusal(namespace):
 		slog.Debug(fmt.Sprintf(
 			"Cannot list %s at cluster scope; cluster-level grants to this namespace's ServiceAccounts are not shown",
 			rt.gvr.Resource,

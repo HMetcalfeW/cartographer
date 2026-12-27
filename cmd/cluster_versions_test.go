@@ -122,6 +122,79 @@ func TestCheckCommand_Cluster_BetaOnlyKinds(t *testing.T) {
 	})
 }
 
+// The server authorizes before it routes, so a user without a grant is refused
+// the kinds of allocation also where the server has no such group.
+func TestCheckCommand_Cluster_RefusedKinds(t *testing.T) {
+	refused := map[string]http.HandlerFunc{
+		"/apis/resource.k8s.io/v1/resourceclaims":         forbidden(),
+		"/apis/resource.k8s.io/v1/resourceclaimtemplates": forbidden(),
+		"/apis/storage.k8s.io/v1/volumeattributesclasses": forbidden(),
+	}
+
+	t.Run("of kinds that the server does not have", func(t *testing.T) {
+		isolate(t)
+		absent := maps.Clone(refused)
+		absent["/apis"] = answer(http.StatusOK, noDiscovery)
+		serveBetaOnly(t, allocation(), absent)
+
+		code, stdout, stderr := call("", "check", "--cluster", "-A")
+
+		require.Equal(t, 0, code, stdout+stderr)
+		assert.Empty(t, stderr)
+		assert.Contains(t, stdout, "3 skipped (3 unread)")
+	})
+
+	t.Run("of kinds that the server has", func(t *testing.T) {
+		isolate(t)
+		serveBetaOnly(t, allocation(), refused)
+
+		code, _, stderr := call("", "check", "--cluster", "-A")
+
+		require.Equal(t, 0, code, stderr)
+		assert.Equal(t, "warning: volumeattributesclasses.storage.k8s.io: forbidden\n"+
+			"warning: resourceclaims.resource.k8s.io: forbidden\n"+
+			"warning: resourceclaimtemplates.resource.k8s.io: forbidden\n", stderr)
+	})
+}
+
+func TestCheckCommand_Cluster_UnconfirmedNotFound(t *testing.T) {
+	down := answer(http.StatusInternalServerError,
+		`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"down","code":500}`)
+	const excluded = "VolumeAttributesClass.storage.k8s.io,ResourceClaim.resource.k8s.io," +
+		"ResourceClaimTemplate.resource.k8s.io"
+
+	t.Run("discovery fails", func(t *testing.T) {
+		isolate(t)
+		serveBetaOnly(t, allocation(), map[string]http.HandlerFunc{"/apis": down})
+
+		code, stdout, stderr := call("", "check", "--cluster", "-A")
+
+		assert.Equal(t, exitError, code)
+		assert.Empty(t, stdout)
+		assert.Equal(t, partialError+
+			"\tvolumeattributesclasses.storage.k8s.io: 404: no\n"+
+			"\tresourceclaims.resource.k8s.io: 404: no\n"+
+			"\tresourceclaimtemplates.resource.k8s.io: 404: no\n"+
+			excludeHint+excluded+"\n", stderr)
+
+		code, _, stderr = call("", "check", "--cluster", "-A", "--exclude", excluded)
+
+		assert.Equal(t, 0, code, stderr)
+	})
+
+	t.Run("a server before 1.27", func(t *testing.T) {
+		isolate(t)
+		serveBetaOnly(t, allocation(), map[string]http.HandlerFunc{
+			"/api": answer(http.StatusOK, `{"kind":"APIVersions","versions":["v1"]}`),
+		})
+
+		code, stdout, stderr := call("", "check", "--cluster", "-A")
+
+		require.Equal(t, 0, code, stdout+stderr)
+		assert.Empty(t, stderr)
+	})
+}
+
 // onlyV2beta1 answers discovery as Kubernetes 1.27 to 1.29 do: in the older
 // format unless the aggregated one is asked for as v2beta1.
 func onlyV2beta1(aggregated http.HandlerFunc, without string) http.HandlerFunc {

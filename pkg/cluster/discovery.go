@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
@@ -76,10 +77,11 @@ type lookup struct {
 	// notLookedUp and failed are Result.NotLookedUp and Result.Discovery.
 	notLookedUp []schema.GroupKind
 	failed      *Skipped
-	// asked is set when discovery was tried, and groups holds its answer, which
-	// is nil when it failed.
+	// asked is set when discovery was tried. groups holds its whole answer, and
+	// err why there is none.
 	asked  bool
 	groups []discoveryGroup
+	err    error
 }
 
 // lookUp finds the resources that serve those of kinds that the table does not
@@ -92,7 +94,8 @@ func lookUp(ctx context.Context, client rest.Interface, kinds []schema.GroupKind
 	groups, err := discover(ctx, client)
 	if err != nil {
 		f := listFailure{err: err}
-		return lookup{asked: true, notLookedUp: wanted, failed: &Skipped{Reason: f.reason(), Err: f.cause()}}
+		skipped := &Skipped{Reason: f.reason(), Err: f.cause()}
+		return lookup{asked: true, err: err, notLookedUp: wanted, failed: skipped}
 	}
 	found := lookup{asked: true, groups: groups, types: servedTypes(groups, wanted)}
 	found.notLookedUp, found.failed = behindStale(groups, wanted, found.types)
@@ -146,18 +149,25 @@ func staleVersions(groups []discoveryGroup, name string) []string {
 	return versions
 }
 
-// groupsToCheck is discovery for a 404 when no kind of Options.Kinds asked for
-// it. A failure leaves the 404 unconfirmed, and so quiet.
-func groupsToCheck(ctx context.Context, client rest.Interface) []discoveryGroup {
+// groupsToCheck is discovery for a refused or missing type when no kind of
+// Options.Kinds asked for it.
+func groupsToCheck(ctx context.Context, client rest.Interface) ([]discoveryGroup, error) {
 	// A Connection that Connect did not make has no discovery client.
 	if client == nil {
-		return nil
+		return nil, errNoAggregatedDiscovery
 	}
 	groups, err := discover(ctx, client)
 	if err != nil {
-		slog.Debug("Cannot check a 404, discovery failed", "reason", listFailure{err: err}.reason())
+		slog.Debug("Cannot check a refused or missing type, discovery failed", "reason", listFailure{err: err}.reason())
 	}
-	return groups
+	return groups, err
+}
+
+// saysNothing reports whether discovery failed as it does on a server that
+// cannot be asked: one that refuses it, or that lacks the aggregated format.
+// Such a server's 404 is taken at its word.
+func saysNothing(err error) bool {
+	return errors.Is(err, errNoAggregatedDiscovery) || apierrors.IsForbidden(err)
 }
 
 // outsideTable returns the kinds that name nothing in supportedResources.
