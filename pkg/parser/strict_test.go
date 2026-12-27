@@ -499,11 +499,12 @@ func TestParseFiles_LostObject(t *testing.T) {
 // of them or an error.
 func TestParseYAML_SeparatorCombinations(t *testing.T) {
 	forms := map[string]string{
-		"block":    "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s}\n",
-		"indented": "  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: %s}\n",
-		"JSON":     `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"%s"}}` + "\n",
-		"flow":     "{apiVersion: v1, kind: ConfigMap, metadata: {name: %s}}\n",
-		"CR":       "apiVersion: v1\rkind: ConfigMap\rmetadata: {name: %s}\r",
+		"block":          "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s}\n",
+		"block metadata": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n",
+		"indented":       "  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: %s}\n",
+		"JSON":           `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"%s"}}` + "\n",
+		"flow":           "{apiVersion: v1, kind: ConfigMap, metadata: {name: %s}}\n",
+		"CR":             "apiVersion: v1\rkind: ConfigMap\rmetadata: {name: %s}\r",
 	}
 	lines := []string{
 		"---\n", "--- # c\n", "---\r\n", "---\t\n", " ---\n", "--- # c\r", "---\r# c\n", "--- # c\u2028",

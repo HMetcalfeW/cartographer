@@ -16,6 +16,8 @@ import (
 const (
 	bufferBytes = 4096
 	listKind    = "List"
+	// resourceListKind is the list that Kustomize and kpt functions exchange.
+	resourceListKind = "ResourceList"
 )
 
 // ParseYAML parses raw YAML or JSON bytes (potentially multi-document) and
@@ -98,6 +100,11 @@ func appendObject(objs []*unstructured.Unstructured, obj map[string]any, where s
 	if err := checkObject(u); err != nil {
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
+	// Here and not in checkObject, whose failures a folder skips over: a values
+	// file may have such keys, but in an object they are another one.
+	if err := checkMetadata(u); err != nil {
+		return nil, fmt.Errorf("%s: %w", where, err)
+	}
 
 	if isList(u) {
 		return appendListItems(objs, u, where)
@@ -139,9 +146,38 @@ func checkObject(u *unstructured.Unstructured) error {
 		return fmt.Errorf("%s has a metadata.%s that is not a string; quote it", shownKind(u, "the object"), field)
 	}
 	if u.GetName() == "" && u.GetGenerateName() == "" {
-		return fmt.Errorf("%s is missing metadata.name", shownKind(u, "the object"))
+		return missingName(u)
 	}
 	return nil
+}
+
+func missingName(u *unstructured.Unstructured) error {
+	err := fmt.Errorf("%s is missing metadata.name", shownKind(u, "the object"))
+	if _, items := u.Object["items"]; !items && strings.HasSuffix(u.GetKind(), listKind) {
+		return fmt.Errorf("%w and has no `items`", err)
+	}
+	return err
+}
+
+// checkMetadata reports an object whose metadata holds what only an object has,
+// as when the next one is indented below it, and a list whose `items` are there.
+// Neither ObjectMeta nor ListMeta has such a field.
+func checkMetadata(u *unstructured.Unstructured) error {
+	metadata, _ := u.Object["metadata"].(map[string]any)
+	for _, field := range []string{"apiVersion", "kind", "metadata"} {
+		if _, ok := metadata[field]; ok {
+			return fmt.Errorf("%s has `kind`, `apiVersion` or `metadata` inside its metadata: is an object indented, or a `---` missing?",
+				shownKind(u, "the object"))
+		}
+	}
+	if strings.HasSuffix(u.GetKind(), listKind) && mayHoldObjects(metadata["items"]) {
+		return outsideItems(u)
+	}
+	return nil
+}
+
+func outsideItems(list *unstructured.Unstructured) error {
+	return fmt.Errorf("%s has entries outside `items`, which would be dropped", shownKind(list, "list"))
 }
 
 // nonStringField returns the first of fields that the metadata of u sets to
@@ -163,7 +199,7 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 		return nil, fmt.Errorf("%s: %s has no `items`, so what it holds would be dropped", where, shownKind(list, "list"))
 	}
 	if holdsOutsideItems(list) {
-		return nil, fmt.Errorf("%s: %s has entries outside `items`, which would be dropped", where, shownKind(list, "list"))
+		return nil, fmt.Errorf("%s: %w", where, outsideItems(list))
 	}
 	if list.Object["items"] == nil {
 		return objs, nil
@@ -192,25 +228,60 @@ func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstr
 
 // holdsOutsideItems reports whether list holds what may be objects where they
 // are not read. ListMeta has no list fields, so a list in the metadata is an
-// `items` that was indented.
+// `items` that was indented. A list with a name has ObjectMeta, which has such
+// fields, and checkMetadata looks for its `items`.
 func holdsOutsideItems(list *unstructured.Unstructured) bool {
 	for field, value := range list.Object {
-		if field == "metadata" || field == "items" {
-			continue
-		}
-		if mapping, ok := value.(map[string]any); ok && len(mapping) > 0 || isFilledList(value) {
+		if !isListField(list, field) && mayHoldObjects(value) {
 			return true
 		}
 	}
 	if metadata, ok := list.Object["metadata"].(map[string]any); ok {
-		return slices.ContainsFunc(slices.Collect(maps.Values(metadata)), isFilledList)
+		return !isNamed(list) && slices.ContainsFunc(slices.Collect(maps.Values(metadata)), isFilledList)
 	}
 	return isFilledList(list.Object["metadata"])
+}
+
+// isListField reports whether field is one that list has beside its objects. A
+// ResourceList also carries the configuration and the findings of a function.
+func isListField(list *unstructured.Unstructured, field string) bool {
+	switch field {
+	case "apiVersion", "kind", "metadata", "items":
+		return true
+	case "functionConfig", "results":
+		return list.GetKind() == resourceListKind
+	}
+	return false
+}
+
+func mayHoldObjects(value any) bool {
+	mapping, ok := value.(map[string]any)
+	return ok && len(mapping) > 0 || isFilledList(value)
 }
 
 func isFilledList(value any) bool {
 	entries, ok := value.([]any)
 	return ok && len(entries) > 0
+}
+
+// holdsObjects reports whether items has an entry that is meant as an object.
+// One is enough: an entry beside it that is none is then an error, and the
+// object is not lost.
+func holdsObjects(items any) bool {
+	entries, _ := items.([]any)
+	return slices.ContainsFunc(entries, func(entry any) bool {
+		fields, _ := entry.(map[string]any)
+		return looksLikeObject(fields)
+	})
+}
+
+// looksLikeObject reports whether fields are those of an object, or of an item
+// of a typed list, which may have metadata alone.
+func looksLikeObject(fields map[string]any) bool {
+	_, metadata := fields["metadata"]
+	_, kind := fields["kind"]
+	_, apiVersion := fields["apiVersion"]
+	return metadata || kind && apiVersion
 }
 
 // fillFromList gives an item of a typed list, such as DeploymentList, the kind
@@ -229,27 +300,33 @@ func fillFromList(item map[string]any, list *unstructured.Unstructured) {
 }
 
 // isList reports whether u is a list to flatten. List metadata has no name or
-// generateName, so a *List kind with either is an ordinary custom resource, as
-// is one that has fields of its own and no `items`. A plain List is always one.
+// generateName, so a *List kind with either is an ordinary custom resource
+// unless its `items` hold objects, as is one that has fields of its own and no
+// `items`. A plain List is always one.
 func isList(u *unstructured.Unstructured) bool {
 	kind := u.GetKind()
 	if kind == listKind {
 		return true
 	}
-	if !strings.HasSuffix(kind, listKind) || u.GetName() != "" || u.GetGenerateName() != "" ||
-		nonStringField(u, "name", "generateName") != "" {
+	if !strings.HasSuffix(kind, listKind) {
 		return false
+	}
+	if isNamed(u) {
+		return holdsObjects(u.Object["items"])
 	}
 	_, items := u.Object["items"]
 	return items || !hasOwnFields(u)
 }
 
+// isNamed reports whether u sets a name or a generateName, be it no string.
+func isNamed(u *unstructured.Unstructured) bool {
+	return u.GetName() != "" || u.GetGenerateName() != "" || nonStringField(u, "name", "generateName") != ""
+}
+
 // hasOwnFields reports whether u sets anything that an empty list does not.
 func hasOwnFields(u *unstructured.Unstructured) bool {
 	for field := range u.Object {
-		switch field {
-		case "apiVersion", "kind", "metadata":
-		default:
+		if !isListField(u, field) {
 			return true
 		}
 	}

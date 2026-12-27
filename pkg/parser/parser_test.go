@@ -410,12 +410,12 @@ func TestParseYAML_ListWithoutItems(t *testing.T) {
 			{
 				name:    "custom kind with a spec",
 				input:   "apiVersion: example.com/v1\nkind: IPAllowList\nmetadata: {}\nspec: {sourceRange: [10.0.0.0/8]}\n",
-				wantErr: "document 2: IPAllowList is missing metadata.name",
+				wantErr: "document 2: IPAllowList is missing metadata.name and has no `items`",
 			},
 			{
 				name:    "typed list with a misspelled items",
 				input:   "apiVersion: v1\nkind: PodList\nitem:\n- metadata: {name: a}\n",
-				wantErr: "document 2: PodList is missing metadata.name",
+				wantErr: "document 2: PodList is missing metadata.name and has no `items`",
 			},
 			{
 				name:    "List with a misspelled items",
@@ -435,7 +435,7 @@ func TestParseYAML_ListWithoutItems(t *testing.T) {
 			{
 				name:    "typed list in a List",
 				input:   listHead + "- apiVersion: v1\n  kind: PodList\n  item:\n  - metadata: {name: a}\n",
-				wantErr: "document 2: List item 1: PodList is missing metadata.name",
+				wantErr: "document 2: List item 1: PodList is missing metadata.name and has no `items`",
 			},
 		}
 
@@ -460,7 +460,7 @@ func TestParseYAML_ListWithoutItems(t *testing.T) {
 		objs, skipped, _, err := parser.ParseFile(path)
 		require.NoError(t, err)
 		require.Len(t, objs, 1)
-		assert.Equal(t, []parser.Skipped{{Path: path, Reason: "document 2: PodList is missing metadata.name"}}, skipped)
+		assert.Equal(t, []parser.Skipped{{Path: path, Reason: "document 2: PodList is missing metadata.name and has no `items`"}}, skipped)
 
 		path = write(t, "apiVersion: v1\nkind: List\nitem: []\n")
 		_, _, _, err = parser.ParseFile(path)
@@ -599,13 +599,13 @@ spec: {a: 1}
 			want: []kindName{{"WhiteList", "w-*"}},
 		},
 		{
-			name: "named typed list is one object",
+			name: "named typed list is flattened",
 			input: `apiVersion: apps/v1
 kind: DeploymentList
 metadata: {name: d}
 items: [{metadata: {name: a}}]
 `,
-			want: []kindName{{"DeploymentList", "d"}},
+			want: []kindName{{"Deployment", "a"}},
 		},
 		{
 			name: "typed list with list metadata is flattened",

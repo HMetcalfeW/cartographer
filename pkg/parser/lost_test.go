@@ -1,0 +1,329 @@
+package parser_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/HMetcalfeW/cartographer/pkg/parser"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+func namesOf(objs []*unstructured.Unstructured) []string {
+	var names []string
+	for _, o := range objs {
+		names = append(names, o.GetKind()+"/"+o.GetName())
+	}
+	return names
+}
+
+// readEveryWay reads content as input, as a file and as the only file of a
+// folder.
+func readEveryWay(t *testing.T, content string) map[string]func() ([]*unstructured.Unstructured, error) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "in.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return map[string]func() ([]*unstructured.Unstructured, error){
+		"input": func() ([]*unstructured.Unstructured, error) {
+			objs, _, err := parser.ParseYAML([]byte(content))
+			return objs, err
+		},
+		"file": func() ([]*unstructured.Unstructured, error) {
+			objs, _, _, err := parser.ParseFile(path)
+			return objs, err
+		},
+		"folder": func() ([]*unstructured.Unstructured, error) {
+			objs, _, _, err := parser.ParseDir(dir)
+			return objs, err
+		},
+	}
+}
+
+func assertReads(t *testing.T, content string, want ...string) {
+	t.Helper()
+	for way, read := range readEveryWay(t, content) {
+		t.Run(way, func(t *testing.T) {
+			objs, err := read()
+			require.NoError(t, err)
+			assert.Equal(t, want, namesOf(objs))
+		})
+	}
+}
+
+func assertRefuses(t *testing.T, content, wantErr string) {
+	t.Helper()
+	for way, read := range readEveryWay(t, content) {
+		t.Run(way, func(t *testing.T) {
+			objs, err := read()
+			require.ErrorContains(t, err, wantErr)
+			assert.Nil(t, objs)
+		})
+	}
+}
+
+func TestParseYAML_ResourceList(t *testing.T) {
+	const (
+		head    = "apiVersion: config.kubernetes.io/v1\nkind: ResourceList\n"
+		items   = "items:\n" + itemA
+		config  = "functionConfig: {apiVersion: v1, kind: ConfigMap, metadata: {name: fn}, data: {a: b}}\n"
+		results = "results:\n- {message: ok, severity: info}\n"
+		outside = "has entries outside `items`, which would be dropped"
+	)
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "functionConfig", input: head + items + config},
+			{name: "results", input: head + items + results},
+			{name: "both", input: head + config + items + results},
+			{name: "functionConfig and no items", input: cmA + "---\n" + head + config},
+			{name: "results and no items", input: cmA + "---\n" + head + results},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, "ConfigMap/a")
+			})
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "a misspelled items", input: head + items + "item:\n" + itemB, wantErr: "ResourceList " + outside},
+			{name: "functionConfig of a List", input: "apiVersion: v1\nkind: List\n" + items + config, wantErr: "List " + outside},
+			{name: "results of a typed list", input: "apiVersion: v1\nkind: ConfigMapList\n" + items + results, wantErr: "ConfigMapList " + outside},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+}
+
+func TestParseYAML_NamedListOfObjects(t *testing.T) {
+	const (
+		head = "apiVersion: apps/v1\nkind: DeploymentList\nmetadata: {name: all}\nitems:\n"
+		web  = "- {apiVersion: apps/v1, kind: Deployment, metadata: {name: web}}\n"
+		own  = "apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: all}\n"
+	)
+
+	t.Run("flattened", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  []string
+		}{
+			{name: "a whole object", input: head + web, want: []string{"Deployment/web"}},
+			{name: "metadata only", input: head + "- metadata: {name: web}\n", want: []string{"Deployment/web"}},
+			{
+				name:  "a generateName",
+				input: "apiVersion: apps/v1\nkind: DeploymentList\nmetadata: {generateName: all-}\nitems:\n" + web,
+				want:  []string{"Deployment/web"},
+			},
+			{
+				name:  "a name that is not a string",
+				input: "apiVersion: v1\nkind: ConfigMapList\nmetadata: {name: 1}\nitems:\n- metadata: {name: a}\n",
+				want:  []string{"ConfigMap/a"},
+			},
+			{
+				name:  "a custom kind",
+				input: own + "items:\n" + itemA + itemB,
+				want:  []string{"ConfigMap/a", "ConfigMap/b"},
+			},
+			{
+				name: "metadata with lists of its own",
+				input: "apiVersion: apps/v1\nkind: DeploymentList\nmetadata: {name: all, finalizers: [x], ownerReferences: [{name: o}]}\n" +
+					"items:\n" + web,
+				want: []string{"Deployment/web"},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, tt.want...)
+			})
+		}
+	})
+
+	t.Run("one object", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			extra string
+		}{
+			{name: "scalar items", extra: "items: [a, b]\n"},
+			{name: "mappings without metadata", extra: "items: [{cidr: a}, {name: b}]\n"},
+			{name: "a kind without an apiVersion", extra: "items: [{kind: Secret, name: a}]\n"},
+			{name: "an apiVersion without a kind", extra: "items: [{apiVersion: v1}]\n"},
+			{name: "lists and nulls", extra: "items: [[a], null]\n"},
+			{name: "empty items", extra: "items: []\n"},
+			{name: "items that are a mapping", extra: "items: {a: b}\n"},
+			{name: "other fields", extra: "spec: {ranges: [a]}\n"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, own+tt.extra, "AllowList/all")
+			})
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "an item without a name", input: head + web + "- {apiVersion: v1, kind: Secret}\n", wantErr: "DeploymentList item 2: Secret is missing metadata.name"},
+			{name: "a scalar among objects", input: head + web + "- x\n", wantErr: "DeploymentList item 2: expected a mapping, got a single value"},
+			{name: "a null among objects", input: head + web + "-\n", wantErr: "DeploymentList item 2: expected a mapping"},
+			{name: "a misspelled items too", input: head + web + "item:\n" + web, wantErr: "DeploymentList has entries outside `items`"},
+			{name: "a missing dash", input: head + "- metadata: {name: a}\n  metadata: {name: b}\n", wantErr: lostMessage},
+			{name: "items, then empty items", input: head + web + "items: []\n", wantErr: lostMessage},
+			{name: "items, then scalar items", input: head + web + "items: [x]\n", wantErr: lostMessage},
+			{name: "scalar items, then items", input: head + "- x\nitems:\n" + web, wantErr: lostMessage},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+}
+
+func TestParseYAML_ItemsUnderListMetadata(t *testing.T) {
+	const (
+		pod     = "{apiVersion: v1, kind: Pod, metadata: {name: a}}"
+		outside = "has entries outside `items`, which would be dropped"
+	)
+	list := func(kind, metadata string) string {
+		return "apiVersion: v1\nkind: " + kind + "\nmetadata:\n" + metadata
+	}
+	indented := "  name: x\n  items:\n  - " + pod + "\n"
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "named typed list", input: list("PodList", indented), wantErr: "PodList " + outside},
+			{name: "named custom list", input: list("AllowList", indented), wantErr: "AllowList " + outside},
+			{name: "named List", input: list("List", indented), wantErr: "List " + outside},
+			{name: "named list with items too", input: list("PodList", indented) + "items: []\n", wantErr: "PodList " + outside},
+			{name: "a mapping", input: list("PodList", "  name: x\n  items: "+pod+"\n"), wantErr: "PodList " + outside},
+			{name: "a mapping of an unnamed list", input: list("PodList", "  items: "+pod+"\n"), wantErr: "PodList " + outside},
+			{
+				name:    "in a List",
+				input:   "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: PodList, metadata: {name: x, items: [" + pod + "]}}\n",
+				wantErr: "List item 1: PodList " + outside,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  string
+		}{
+			{name: "empty list", input: list("AllowList", "  name: x\n  items: []\n"), want: "AllowList/x"},
+			{name: "no value", input: list("AllowList", "  name: x\n  items:\n"), want: "AllowList/x"},
+			{name: "not a list kind", input: list("ConfigMap", "  name: x\n  items: [a]\n"), want: "ConfigMap/x"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, tt.want)
+			})
+		}
+	})
+}
+
+func TestParseYAML_ObjectInMetadata(t *testing.T) {
+	const (
+		head    = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n"
+		refusal = "has `kind`, `apiVersion` or `metadata` inside its metadata"
+	)
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "an indented object", input: head + indentedTwice, wantErr: "document 1: ConfigMap " + refusal},
+			{name: "kind alone", input: head + "  kind: Secret\n", wantErr: "ConfigMap " + refusal},
+			{name: "apiVersion alone", input: head + "  apiVersion: v1\n", wantErr: "ConfigMap " + refusal},
+			{name: "metadata alone", input: head + "  metadata: {name: b}\n", wantErr: "ConfigMap " + refusal},
+			{name: "a null", input: head + "  kind:\n", wantErr: "ConfigMap " + refusal},
+			{name: "JSON", input: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a","kind":"x"}}`, wantErr: "ConfigMap " + refusal},
+			{name: "a later document", input: cmA + "---\n" + head + "  kind: Secret\n", wantErr: "document 2: ConfigMap " + refusal},
+			{
+				name:    "a List item",
+				input:   "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: Pod, metadata: {name: a, kind: x}}\n",
+				wantErr: "List item 1: Pod " + refusal,
+			},
+			{
+				name:    "the metadata of a List",
+				input:   "apiVersion: v1\nkind: List\nitems:\n" + itemA + "metadata:\n  apiVersion: v1\n  kind: ConfigMap\n",
+				wantErr: "List " + refusal,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		assertReads(t, head+"  labels: {kind: x, apiVersion: y, metadata: z}\n  annotations: {kind: x}\ndata: {kind: x, metadata: y}\n", "ConfigMap/a")
+	})
+
+	// A document that is not an object is skipped as before, whatever its
+	// metadata holds.
+	t.Run("other documents of a folder", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"a.yaml": cmA,
+			"b.yaml": "metadata: {kind: x, apiVersion: y, metadata: z}\n",
+			"c.yaml": "apiVersion: v1\nmetadata: {kind: x}\n",
+			"d.yaml": "apiVersion: v1\nkind: Config\nmetadata: {kind: x}\n",
+		})
+
+		objs, skipped, _, err := parser.ParseDir(dir)
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ConfigMap/a"}, namesOf(objs))
+		assert.Len(t, skipped, 3)
+	})
+}
+
+func TestParseYAML_UnnamedListWithoutItems(t *testing.T) {
+	const want = "document 1: PodList is missing metadata.name and has no `items`"
+
+	_, _, err := parser.ParseYAML([]byte("apiVersion: v1\nkind: PodList\nitem:\n- metadata: {name: a}\n"))
+	require.EqualError(t, err, want)
+
+	_, _, err = parser.ParseYAML([]byte("apiVersion: v1\nkind: Pod\nspec: {}\n"))
+	assert.EqualError(t, err, "document 1: Pod is missing metadata.name")
+}

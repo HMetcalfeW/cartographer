@@ -3,6 +3,8 @@ package parser
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"strings"
 
 	yamlv2 "go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -18,7 +20,9 @@ func repeatsObjectKey(written, read any) bool {
 		return false
 	}
 	object, _ := read.(map[string]any)
-	list := isList(&unstructured.Unstructured{Object: object})
+	u := &unstructured.Unstructured{Object: object}
+	list := isList(u)
+	listSuffix := strings.HasSuffix(u.GetKind(), listKind)
 
 	seen := map[string]bool{}
 	var items any
@@ -27,7 +31,8 @@ func repeatsObjectKey(written, read any) bool {
 		if key != "kind" && key != "metadata" && key != "items" {
 			continue
 		}
-		if seen[key] && (key != "items" || list && holdsEntries(items)) {
+		// read has the last `items`, which may hold no object where an earlier one does.
+		if seen[key] && (key != "items" || holdsEntries(items) && (list || listSuffix && writtenObjects(items))) {
 			return true
 		}
 		seen[key] = true
@@ -47,6 +52,21 @@ func itemRepeatsObjectKey(written, read any) bool {
 		}
 	}
 	return false
+}
+
+// writtenObjects is holdsObjects for `items` as written.
+func writtenObjects(items any) bool {
+	entries, _ := items.([]any)
+	return slices.ContainsFunc(entries, func(entry any) bool {
+		pairs, _ := entry.(yamlv2.MapSlice)
+		fields := map[string]any{}
+		for _, pair := range pairs {
+			if key, ok := pair.Key.(string); ok {
+				fields[key] = pair.Value
+			}
+		}
+		return looksLikeObject(fields)
+	})
 }
 
 // holdsEntries reports whether a value of `items` can hold an object.
