@@ -535,6 +535,10 @@ subjects:
 			{"snapshot.storage.k8s.io/v1", "VolumeSnapshot", ""},
 			// A listed kind is listed for its group only.
 			{"other.storage.k8s.io/v1", "VolumeSnapshotClass", ""},
+			{"other.storage.k8s.io/v1", "Bucket", ""},
+			// A custom kind of any other group says nothing of a namespace, as
+			// ever.
+			{"source.toolkit.fluxcd.io/v1", "Bucket", "external"},
 		} {
 			t.Run(tt.kind+" "+tt.apiVersion, func(t *testing.T) {
 				report := check.Run(build(t, custom(tt.apiVersion, tt.kind, "name: c"), prod), check.Options{})

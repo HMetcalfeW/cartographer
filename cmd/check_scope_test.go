@@ -101,18 +101,25 @@ func TestCheckCommand_ScopeClusterScopedCustomKind(t *testing.T) {
 		assert.Equal(t, "0 broken references; 1 skipped (1 external)\n", stdout)
 	})
 
-	t.Run("a namespaced one", func(t *testing.T) {
-		input := strings.Replace(scopeSnapshotClass, "kind: VolumeSnapshotClass", "kind: VolumeSnapshot", 1) + subjects
+	for name, object := range map[string]string{
+		"a namespaced one": strings.Replace(scopeSnapshotClass, "kind: VolumeSnapshotClass", "kind: VolumeSnapshot", 1),
+		// A Bucket of objectstorage.k8s.io is cluster-scoped.
+		"a listed kind of another group": strings.NewReplacer("snapshot.storage.k8s.io", "other.storage.k8s.io",
+			"kind: VolumeSnapshotClass", "kind: Bucket").Replace(scopeSnapshotClass),
+	} {
+		t.Run(name, func(t *testing.T) {
+			input := object + subjects
 
-		assertCheck(t, input, wantReport{
-			found: []string{scopeSubject}, summary: "1 broken reference", line: 10,
+			assertCheck(t, input, wantReport{
+				found: []string{scopeSubject}, summary: "1 broken reference", line: 10,
+			})
+
+			code, stdout, stderr := run(t, input, "check", "-o", "github")
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Equal(t, "::error title=cartographer::"+scopeSubject+": not in input; at stdin:10\n"+
+				"1 broken reference\n", stdout)
 		})
-
-		code, stdout, stderr := run(t, input, "check", "-o", "github")
-		assert.Equal(t, exitFound, code, stderr)
-		assert.Equal(t, "::error title=cartographer::"+scopeSubject+": not in input; at stdin:10\n"+
-			"1 broken reference\n", stdout)
-	})
+	}
 }
 
 func TestCheckCommand_BuiltInService(t *testing.T) {
