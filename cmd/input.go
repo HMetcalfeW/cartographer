@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/cluster"
@@ -122,6 +123,7 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 
 	switch {
 	case o.cluster:
+		in.files = append(in.files, kubeconfigFiles(cfg.Cluster.Kubeconfig)...)
 		err = o.readCluster(ctx, cfg.Cluster, in)
 	case path == "" && isTerminal(stdin):
 		err = usagef(noInput)
@@ -287,6 +289,21 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 	return nil
 }
 
+// kubeconfigFiles are those that cluster.Connect loads for kubeconfig, the
+// cluster.kubeconfig of the config: that file, or else those of $KUBECONFIG or
+// the one in the home directory.
+func kubeconfigFiles(kubeconfig string) []string {
+	if rest, ok := strings.CutPrefix(kubeconfig, "~/"); ok {
+		if home, ok := homeDir(); ok {
+			kubeconfig = filepath.Join(home, rest)
+		}
+	}
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	rules.ExplicitPath = kubeconfig
+	// An empty entry of $KUBECONFIG is no file, and "" stands for stdin.
+	return slices.DeleteFunc(slices.Clone(rules.GetLoadingPrecedence()), func(file string) bool { return file == "" })
+}
+
 // unlistedKinds returns the kinds that the server has and whose objects were not
 // all listed: those that failed, and the cluster-scoped ones that the mode leaves
 // out.
@@ -322,7 +339,8 @@ type input struct {
 	// sources says where each of objs is declared. A cluster read has none.
 	sources parser.Sources
 	// files are what the run read for this input besides the files of sources:
-	// the config, the --refs files and the PATH, "" for stdin. Some of them may
+	// the config, the --refs files and the PATH, "" for stdin, or the kubeconfig
+	// files. Some of them may
 	// have held no object.
 	files []string
 	// title is the file or directory base name, "stdin", or the context name,

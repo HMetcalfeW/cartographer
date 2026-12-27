@@ -944,3 +944,94 @@ func TestMain_OutIsAKustomizationFile(t *testing.T) {
 		assert.FileExists(t, out)
 	})
 }
+
+// --cluster reads the kubeconfig, which holds the user's credentials.
+func TestMain_OutIsTheKubeconfig(t *testing.T) {
+	// Each makes the run read a kubeconfig, made from the one that useCluster
+	// wrote, and returns it with the flags that do so.
+	files := []struct {
+		name  string
+		place func(t *testing.T, s sandbox, written string) (file string, flags []string)
+	}{
+		{name: "$KUBECONFIG", place: func(_ *testing.T, _ sandbox, written string) (string, []string) {
+			return written, nil
+		}},
+		{name: "a later file of $KUBECONFIG", place: func(t *testing.T, s sandbox, written string) (string, []string) {
+			t.Helper()
+			t.Setenv("KUBECONFIG", strings.Join([]string{filepath.Join(s.work, "absent"), "", written},
+				string(filepath.ListSeparator)))
+			return written, nil
+		}},
+		{name: "cluster.kubeconfig", place: func(t *testing.T, s sandbox, written string) (string, []string) {
+			t.Helper()
+			given := filepath.Join(s.work, "given.yaml")
+			writeFile(t, given, fmt.Sprintf("cluster: {kubeconfig: %q}\n", written))
+			t.Setenv("KUBECONFIG", filepath.Join(s.work, "absent"))
+			return written, []string{"--config", given}
+		}},
+		{name: "cluster.kubeconfig under ~/", place: func(t *testing.T, s sandbox, written string) (string, []string) {
+			t.Helper()
+			file := filepath.Join(s.home, "kube")
+			require.NoError(t, os.Rename(written, file))
+			writeFile(t, filepath.Join(s.home, configName), "cluster: {kubeconfig: ~/kube}\n")
+			return file, nil
+		}},
+	}
+	configMaps := func(w http.ResponseWriter, r *http.Request) {
+		items := ""
+		if filepath.Base(r.URL.Path) == "configmaps" {
+			items = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"flags","namespace":"default"}}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"List","items":[%s]}`, items)
+	}
+
+	for _, command := range []string{"analyze", "check"} {
+		for _, f := range files {
+			t.Run(command+" "+f.name, func(t *testing.T) {
+				s := isolate(t)
+				useCluster(t, "", configMaps)
+				file, flags := f.place(t, s, os.Getenv("KUBECONFIG"))
+				content, err := os.ReadFile(file)
+				require.NoError(t, err)
+
+				code, stdout, stderr := call("", append([]string{command, "--cluster", "-o", "json", "--out", file}, flags...)...)
+
+				assert.Equal(t, exitError, code)
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr, refusedOut(file))
+				assertContent(t, file, string(content))
+			})
+		}
+
+		t.Run(command+" $KUBECONFIG that cluster.kubeconfig replaces", func(t *testing.T) {
+			s := isolate(t)
+			useCluster(t, "", configMaps)
+			writeFile(t, filepath.Join(s.home, configName),
+				fmt.Sprintf("cluster: {kubeconfig: %q}\n", os.Getenv("KUBECONFIG")))
+			unused := filepath.Join(s.work, "unused.json")
+			writeFile(t, unused, "left from an earlier run")
+			t.Setenv("KUBECONFIG", unused)
+
+			code, _, stderr := call("", command, "--cluster", "--out", unused)
+
+			require.Equal(t, exitOK, code, stderr)
+			data, err := os.ReadFile(unused)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "earlier run")
+		})
+
+		t.Run(command+" the kubeconfig without --cluster", func(t *testing.T) {
+			app := writeTestInput(t, multiResourceYAML)
+			isolate(t)
+			file := os.Getenv("KUBECONFIG")
+
+			code, _, stderr := call("", command, app, "--out", file, "-o", "json")
+
+			require.NotEqual(t, exitError, code, stderr)
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(string(data), "{"), "not replaced: %.40q", data)
+		})
+	}
+}
