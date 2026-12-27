@@ -2,6 +2,7 @@ package dependency_test
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -438,20 +439,23 @@ func largeGraph(nodes, fanOut int) *dependency.Graph {
 	return g
 }
 
-// The bound is far above what linear work takes, and far below quadratic.
+// Each operation is timed once on a large graph and ten times over on a graph a
+// tenth of the size. Linear work takes about as long either way, and quadratic
+// work ten times longer on the large graph. A busy machine can stall either
+// side, so a ratio over the limit is measured again for as long as patience
+// lasts, and only the fastest of each side counts.
 func TestPath_LargeGraph(t *testing.T) {
-	const nodes, fanOut = 20000, 5
-	g := largeGraph(nodes, fanOut)
-	require.Len(t, g.Edges, 100000)
-	first, last := g.Nodes[0].Ref, g.Nodes[nodes-1].Ref
-	pattern, err := dependency.ParsePattern("default/n/n0*")
+	const nodes, fanOut, scale, limit, patience = 5000, 5, 10, 4, time.Minute
+	small, large := largeGraph(nodes/scale, fanOut), largeGraph(nodes, fanOut)
+	require.Len(t, large.Edges, nodes*fanOut)
+	pattern, err := dependency.ParsePattern("default/n/*[02468]")
 	require.NoError(t, err)
 
 	for _, tt := range []struct {
 		name string
-		run  func(t *testing.T)
+		run  func(t *testing.T, g *dependency.Graph)
 	}{
-		{"Pattern", func(t *testing.T) {
+		{"Pattern", func(t *testing.T, g *dependency.Graph) {
 			t.Helper()
 			matched := 0
 			for _, n := range g.Nodes {
@@ -459,32 +463,44 @@ func TestPath_LargeGraph(t *testing.T) {
 					matched++
 				}
 			}
-			assert.Equal(t, 10000, matched)
+			assert.Equal(t, len(g.Nodes)/2, matched)
 		}},
-		{"Without", func(t *testing.T) {
+		{"Without", func(t *testing.T, g *dependency.Graph) {
 			t.Helper()
 			sub := g.Without(func(n dependency.Node) bool { return pattern.Matches(n.Ref) })
-			assert.Len(t, sub.Nodes, 10000)
+			assert.Len(t, sub.Nodes, len(g.Nodes)/2)
 		}},
-		{"Neighborhood", func(t *testing.T) {
+		{"Neighborhood", func(t *testing.T, g *dependency.Graph) {
 			t.Helper()
-			assert.Len(t, g.Neighborhood([]dependency.Ref{first}, nodes).Edges, nodes*fanOut)
+			sub := g.Neighborhood([]dependency.Ref{g.Nodes[0].Ref}, len(g.Nodes))
+			assert.Len(t, sub.Edges, len(g.Edges))
 		}},
-		{"Path", func(t *testing.T) {
+		{"Path", func(t *testing.T, g *dependency.Graph) {
 			t.Helper()
-			assert.Len(t, g.Path(first, last), (nodes-1+fanOut-1)/fanOut)
+			last := len(g.Nodes) - 1
+			assert.Len(t, g.Path(g.Nodes[0].Ref, g.Nodes[last].Ref), (last+fanOut-1)/fanOut)
 		}},
-		{"Connected", func(t *testing.T) {
+		{"Connected", func(t *testing.T, g *dependency.Graph) {
 			t.Helper()
-			assert.Len(t, g.Connected(), nodes)
+			assert.Len(t, g.Connected(), len(g.Nodes))
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			start := time.Now()
-			tt.run(t)
-			took := time.Since(start)
-			t.Logf("%s took %s", tt.name, took)
-			assert.Less(t, took, 5*time.Second)
+			timed := func(g *dependency.Graph, times int) time.Duration {
+				runtime.GC()
+				start := time.Now()
+				for range times {
+					tt.run(t, g)
+				}
+				return time.Since(start)
+			}
+			begin := time.Now()
+			base, took := timed(small, scale), timed(large, 1)
+			for took > limit*base && time.Since(begin) < patience {
+				base, took = min(base, timed(small, scale)), min(took, timed(large, 1))
+			}
+			t.Logf("%s took %s, ten small runs %s, ratio %.2f", tt.name, took, base, float64(took)/float64(base))
+			assert.LessOrEqual(t, took, limit*base)
 		})
 	}
 }
