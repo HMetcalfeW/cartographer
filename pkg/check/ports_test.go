@@ -885,51 +885,171 @@ func TestRun_TargetPortProtocolAndSidecars(t *testing.T) {
 		sctp = ", protocol: SCTP"
 	)
 	both := dns(tcp) + ", " + dns(udp)
+	absent := []check.Finding{targetFinding("web", "dns")}
+	noTCP, noUDP, noSCTP := lacking("TCP"), lacking("UDP"), lacking("SCTP")
 
 	tests := []struct {
 		name, service, pod string
-		found              bool
+		want               []check.Finding
 	}{
-		{"UDP asked, the protocol of the port not written", target(udp), container(dns("")), true},
-		{"UDP asked of a TCP port", target(udp), container(dns(tcp)), true},
-		{"no protocol asked of a UDP port", target(""), container(dns(udp)), true},
-		{"SCTP asked of a UDP port", target(sctp), container(dns(udp)), true},
-		{"UDP asked of a UDP port", target(udp), container(dns(udp)), false},
-		{"SCTP asked of an SCTP port", target(sctp), container(dns(sctp)), false},
-		{"TCP written on the Service only", target(tcp), container(dns("")), false},
-		{"TCP written on the container only", target(""), container(dns(tcp)), false},
-		{"an empty protocol, which is TCP", target(`, protocol: ""`), container(dns(tcp)), false},
-		{"both protocols, UDP asked", target(udp), container(both), false},
-		{"both protocols, TCP asked", target(""), container(both), false},
-		{"the protocol of the container port is not a string", target(udp), container(dns(", protocol: 7")), false},
-		{"the protocol of the Service port is not a string", target(", protocol: 7"), container(dns("")), false},
-		{"the protocol of the container port is a placeholder", target(udp), container(dns(", protocol: \"${P}\"")), false},
-		{"the protocol of the Service port is a placeholder", target(", protocol: \"${P}\""), container(dns(udp)), false},
+		{"UDP asked, the protocol of the port not written", target(udp), container(dns("")), noUDP},
+		{"UDP asked of a TCP port", target(udp), container(dns(tcp)), noUDP},
+		{"no protocol asked of a UDP port", target(""), container(dns(udp)), noTCP},
+		{"SCTP asked of a UDP port", target(sctp), container(dns(udp)), noSCTP},
+		{"UDP asked of a UDP port", target(udp), container(dns(udp)), nil},
+		{"SCTP asked of an SCTP port", target(sctp), container(dns(sctp)), nil},
+		{"TCP written on the Service only", target(tcp), container(dns("")), nil},
+		{"TCP written on the container only", target(""), container(dns(tcp)), nil},
+		{"an empty protocol, which is TCP", target(`, protocol: ""`), container(dns(tcp)), nil},
+		{"both protocols, UDP asked", target(udp), container(both), nil},
+		{"both protocols, TCP asked", target(""), container(both), nil},
+		{"the protocol of the container port is not a string", target(udp), container(dns(", protocol: 7")), nil},
+		{"the protocol of the Service port is not a string", target(", protocol: 7"), container(dns("")), nil},
+		{"the protocol of the container port is a placeholder", target(udp), container(dns(", protocol: \"${P}\"")), nil},
+		{"the protocol of the Service port is a placeholder", target(", protocol: \"${P}\""), container(dns(udp)), nil},
 		{"a port of another name, the protocol not a string", target(""),
-			container("{containerPort: 53, name: other, protocol: 7}"), true},
-		{"an init container", target(""), init(""), true},
-		{"an init container that restarts on failure", target(""), init(", restartPolicy: OnFailure"), true},
-		{"a sidecar", target(""), init(", restartPolicy: Always"), false},
-		{"a sidecar of another protocol", target(udp), init(", restartPolicy: Always"), true},
-		{"an init container whose restartPolicy is a placeholder", target(""), init(", restartPolicy: \"${R}\""), false},
+			container("{containerPort: 53, name: other, protocol: 7}"), absent},
+		{"an init container", target(""), init(""), absent},
+		{"an init container that restarts on failure", target(""), init(", restartPolicy: OnFailure"), absent},
+		{"a sidecar", target(""), init(", restartPolicy: Always"), nil},
+		{"a sidecar of another protocol", target(udp), init(", restartPolicy: Always"), noUDP},
+		{"an init container whose restartPolicy is a placeholder", target(""), init(", restartPolicy: \"${R}\""), nil},
 		{"two Service ports of one name, one served",
 			service("{name: a, port: 53, targetPort: dns}, {name: b, port: 53, targetPort: dns" + udp + "}"),
-			container(dns(tcp)), true},
+			container(dns(tcp)), noUDP},
 		{"two Service ports of one name, both served",
 			service("{name: a, port: 53, targetPort: dns}, {name: b, port: 53, targetPort: dns" + udp + "}"),
-			container(both), false},
+			container(both), nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			report := check.Run(build(t, tt.service, portPod("web", tt.pod)), check.Options{})
 
-			if tt.found {
-				assertFindings(t, report, targetFinding("web", "dns"))
-				return
-			}
-			assertNothing(t, report)
+			assertFindings(t, report, tt.want...)
+			assertSkips(t, report)
 		})
 	}
+}
+
+// lacking is the finding that no pod has the port dns under protocol, though one
+// has the name.
+func lacking(protocol string) []check.Finding {
+	f := targetFinding("web", "dns")
+	f.Protocol = protocol
+	return []check.Finding{f}
+}
+
+// A patch leaves out what it does not change. Kubernetes merges the ports of a
+// Service by number, those of a container by number too, and containers by name.
+func TestRun_TargetPortsOfAPatchedObject(t *testing.T) {
+	service := func(ports string) string {
+		return portService("{selector: {app: web}, ports: [" + ports + "]}")
+	}
+	pod := func(spec string) string { return portPod("web", spec) }
+	container := func(name, ports string) string {
+		return pod("{containers: [{name: " + name + ", ports: [" + ports + "]}]}")
+	}
+	sidecar := func(name, fields string) string {
+		return pod("{containers: [{name: c}], initContainers: [{name: " + name + fields + "}]}")
+	}
+	const (
+		asked  = "{port: 53, targetPort: dns}"
+		asUDP  = "{port: 53, protocol: UDP, targetPort: dns}"
+		onUDP  = "{containerPort: 53, name: dns, protocol: UDP}"
+		onTCP  = "{containerPort: 53, name: dns}"
+		ported = ", ports: [" + onTCP + "]"
+		always = ", restartPolicy: Always"
+	)
+	absent := []check.Finding{targetFinding("web", "dns")}
+
+	tests := []struct {
+		name      string
+		manifests []string
+		want      []check.Finding
+	}{
+		{"a Service patch without the protocol",
+			[]string{service(asUDP), service(asked), container("c", onUDP)}, nil},
+		{"the patch read first",
+			[]string{service(asked), service(asUDP), container("c", onUDP)}, nil},
+		{"the base still asks for its protocol",
+			[]string{service(asUDP), service(asked), container("c", onTCP)}, lacking("UDP")},
+		{"a Service patch that writes only the protocol",
+			[]string{service(asked), service("{port: 53, protocol: UDP}"), container("c", onUDP)}, nil},
+		{"one declaration with the number twice",
+			[]string{service(asUDP + ", " + asked), container("c", onUDP)}, lacking("TCP")},
+		{"and a patch without ports",
+			[]string{service(asUDP + ", " + asked), portService("{selector: {app: web}}"), container("c", onUDP)},
+			lacking("TCP")},
+		{"another number patched",
+			[]string{service(asked), service("{port: 54, protocol: UDP}"), container("c", onUDP)}, lacking("TCP")},
+		{"a patch that writes TCP",
+			[]string{service(asked), service("{port: 53, protocol: TCP}"), container("c", onUDP)}, lacking("TCP")},
+		{"a container patch that names the port",
+			[]string{service(asUDP), container("c", "{containerPort: 53, protocol: UDP}"), container("c", onTCP)}, nil},
+		{"a container patch that writes only the protocol",
+			[]string{service(asUDP), container("c", onTCP), container("c", "{containerPort: 53, protocol: UDP}")}, nil},
+		{"another container patched",
+			[]string{service(asUDP), container("c", onTCP), container("d", "{containerPort: 53, protocol: UDP}")},
+			lacking("UDP")},
+		{"another container port patched",
+			[]string{service(asUDP), container("c", onTCP), container("c", "{containerPort: 54, protocol: UDP}")},
+			lacking("UDP")},
+		{"a sidecar patch that adds the port",
+			[]string{service(asked), sidecar("i", always), sidecar("i", ported)}, nil},
+		{"a patch that makes a sidecar of it",
+			[]string{service(asked), sidecar("i", ported), sidecar("i", always)}, nil},
+		{"another init container is the sidecar",
+			[]string{service(asked), sidecar("i", ported), sidecar("j", always)}, absent},
+		{"no declaration says it is a sidecar",
+			[]string{service(asked), sidecar("i", ported), sidecar("i", "")}, absent},
+		{"the sidecar is of another pod",
+			[]string{service(asked), sidecar("i", ported),
+				portPod("other", "{containers: [{name: c}], initContainers: [{name: i"+always+"}]}")},
+			absent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, tt.manifests...), check.Options{})
+
+			assertFindings(t, report, tt.want...)
+			assertSkips(t, report)
+		})
+	}
+}
+
+// Only a finding about a name that a pod has under another protocol says which
+// one was asked for, so that the others still match their baseline entries.
+func TestRun_TargetPortProtocolInOutputs(t *testing.T) {
+	service := portService("{selector: {app: web}, ports: [" +
+		"{name: a, port: 53, protocol: UDP, targetPort: dns}, {name: b, port: 53, targetPort: dns}]}")
+	named := func(name, protocol string) string {
+		return portPod("web", "{containers: [{name: c, ports: [{containerPort: 53, name: "+name+
+			", protocol: "+protocol+"}]}]}")
+	}
+
+	t.Run("another protocol", func(t *testing.T) {
+		report := check.Run(build(t, service, named("dns", "SCTP")), check.Options{})
+
+		assertFindings(t, report, append(lacking("TCP"), lacking("UDP")...)...)
+		const udp = "shop/Service/web -> shop/Pod/web (selector): UDP port dns not in input"
+		assert.Contains(t, report.Text(), "ERROR "+udp+"\n")
+		assert.Contains(t, report.GitHub(), "::"+udp+"\n")
+		assert.Contains(t, report.JSON(), "\"port\": \"dns\",\n      \"protocol\": \"UDP\"")
+
+		known, err := check.ReadBaseline(strings.NewReader(report.JSON()))
+		require.NoError(t, err)
+		again := check.Run(build(t, service, named("dns", "SCTP")), check.Options{Baseline: known})
+		assert.Empty(t, again.Findings)
+		assert.Zero(t, again.Stale)
+	})
+
+	t.Run("no port of the name", func(t *testing.T) {
+		report := check.Run(build(t, service, named("other", "SCTP")), check.Options{})
+
+		assertFindings(t, report, targetFinding("web", "dns"))
+		assert.Contains(t, report.Text(), "(selector): port dns not in input\n")
+		assert.NotContains(t, report.JSON(), "protocol")
+	})
 }
 
 // A mirror backend asks for a port as any backend does.

@@ -116,7 +116,7 @@ func removedExternals(after, complete Report, gone map[string]bool) []Finding {
 
 // whole is f without the part that it names: the finding that To is missing.
 func (f Finding) whole() Finding {
-	f.Key, f.Port, f.Section = "", "", ""
+	f.Key, f.Port, f.Protocol, f.Section = "", "", "", ""
 	return f
 }
 
@@ -125,8 +125,10 @@ func (f Finding) bySelector() bool { return f.Reason == reasonSelector && f.Port
 
 // subject is what two findings are compared by. check reports a port that a
 // selector leads to only when nothing selected has it, so To is just the object
-// that the message names.
+// that the message names. Nor is the protocol compared: a port that has its name
+// under another one is as broken as a port without it.
 func (f Finding) subject() Finding {
+	f.Protocol = ""
 	if f.bySelector() {
 		f.To = ""
 	}

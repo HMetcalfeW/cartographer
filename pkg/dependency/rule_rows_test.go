@@ -163,6 +163,32 @@ func TestRuleRows_OptionalStorageClass(t *testing.T) {
 	}
 }
 
+// A declared volume explains the class of a claim, not one that a rule of a
+// refs file reads.
+func TestRuleRows_StorageClassOfARefsFile(t *testing.T) {
+	config := entry("kind: StorageClass, group: storage.k8s.io", "kind: Widget, path: spec/storageClassName")
+	volume := "---\n" + object("v1", "PersistentVolume", "v", "", "spec: {storageClassName: x}")
+	const (
+		ofVolume = "PersistentVolume/v -storageClass?-> StorageClass/x"
+		ofWidget = "shop/Widget.example.com/w -storageClassName"
+	)
+
+	t.Run("required beside a volume of the class", func(t *testing.T) {
+		assert.ElementsMatch(t, []string{ofVolume, ofWidget + "-> StorageClass/x"},
+			refsEdges(t, widget("{storageClassName: x}")+volume, config))
+	})
+
+	t.Run("required beside a volumeName", func(t *testing.T) {
+		assert.Equal(t, []string{ofWidget + "-> StorageClass/x"},
+			refsEdges(t, widget("{storageClassName: x, volumeName: v}"), config))
+	})
+
+	t.Run("optional when the field says so", func(t *testing.T) {
+		assert.Equal(t, []string{ofWidget + "?-> StorageClass/x"},
+			refsEdges(t, widget("{storageClassName: x, optional: true}"), config))
+	})
+}
+
 func TestRuleRows_Mirror(t *testing.T) {
 	const mirror = "filters: [{type: RequestMirror, requestMirror: {backendRef: {name: x, port: 80}}}]"
 	service := object("v1", "Service", "x", "")

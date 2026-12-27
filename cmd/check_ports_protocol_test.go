@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -56,7 +57,7 @@ spec:
 var (
 	protocolFindings = []string{
 		"shop/HTTPRoute/web -> shop/Service/dns (backendRef): port 81",
-		"shop/Service/dns -> shop/Deployment/dns (selector): port dns",
+		"shop/Service/dns -> shop/Deployment/dns (selector): UDP port dns",
 		"shop/Service/dns -> shop/Deployment/dns (selector): port metrics",
 		`shop/HTTPRoute/web -> shop/ListenerSet/web (parentRef): section "https"`,
 	}
@@ -90,7 +91,7 @@ func TestCheckCommand_PortProtocols(t *testing.T) {
 		}
 		assertEntries(t, `[
 			{"from":"shop/HTTPRoute/web","to":"shop/Service/dns","reason":"backendRef","port":"81"},
-			{"from":"shop/Service/dns","to":"shop/Deployment/dns","reason":"selector","port":"dns"},
+			{"from":"shop/Service/dns","to":"shop/Deployment/dns","reason":"selector","port":"dns","protocol":"UDP"},
 			{"from":"shop/Service/dns","to":"shop/Deployment/dns","reason":"selector","port":"metrics"},
 			{"from":"shop/HTTPRoute/web","to":"shop/ListenerSet/web","reason":"parentRef","section":"https"}
 		]`, doc.Findings)
@@ -141,8 +142,44 @@ func TestDiffCommand_PortProtocols(t *testing.T) {
 		out := assertDiff(t, exitFound, "", good, bad, "-o", "markdown")
 
 		assert.Contains(t, out, "### Broken by this change")
-		assert.Contains(t, out, "| `shop/Service/dns -> shop/Deployment/dns (selector)` | `port dns not in input` |\n")
+		assert.Contains(t, out, "| `shop/Service/dns -> shop/Deployment/dns (selector)` | `UDP port dns not in input` |\n")
 		assert.Contains(t, out, "| `shop/HTTPRoute/web -> shop/ListenerSet/web (parentRef)` | "+
 			"`section \"https\" not in input` |\n")
 	})
+}
+
+// A port that had the name under another protocol and now does not have it at
+// all, or the other way round, is neither newly broken nor fixed. Nor is one
+// fixed because the selector no longer leads to the pods.
+func TestDiffCommand_PortProtocolStillBroken(t *testing.T) {
+	mismatched := writeTestInput(t, protocolShop)
+	absent := writeTestInput(t, strings.Replace(protocolShop, "name: dns, containerPort", "name: other, containerPort", 1))
+	const port = "port dns not in input"
+
+	t.Run("mismatched then absent", func(t *testing.T) {
+		out := assertDiff(t, exitFound, "", mismatched, absent)
+
+		assert.NotContains(t, out, "broken reference")
+		assert.NotContains(t, out, "fixed reference")
+	})
+
+	t.Run("absent then mismatched", func(t *testing.T) {
+		assert.NotContains(t, assertDiff(t, exitFound, "", absent, mismatched), port)
+	})
+
+	t.Run("no longer selected", func(t *testing.T) {
+		moved := writeTestInput(t, strings.Replace(protocolShop, "labels: {app: dns}", "labels: {app: other}", 1))
+
+		assert.NotContains(t, assertDiff(t, exitFound, "", mismatched, moved), "fixed reference")
+	})
+}
+
+// A ListenerSet has listeners of its own, and the help says so.
+func TestCheckCommand_SectionNameHelp(t *testing.T) {
+	code, stdout, stderr := run(t, "", "check", "--help")
+
+	require.Equal(t, exitOK, code, stderr)
+	assert.Contains(t, strings.Join(strings.Fields(stdout), " "),
+		"A route's sectionName is reported when its Gateway or ListenerSet is in the input "+
+			"and has no listener of that name.")
 }
