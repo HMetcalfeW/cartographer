@@ -7,9 +7,12 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -22,6 +25,9 @@ const (
 
 	scopeCluster = "Cluster"
 	verbList     = "list"
+	// freshnessStale marks a group version that the aggregated discovery could
+	// not read from the server that has it.
+	freshnessStale = "Stale"
 )
 
 var (
@@ -48,6 +54,7 @@ type discoveryGroup struct {
 
 type discoveryVersion struct {
 	Version   string              `json:"version"`
+	Freshness string              `json:"freshness"`
 	Resources []discoveryResource `json:"resources"`
 }
 
@@ -62,8 +69,10 @@ type discoveryResource struct {
 
 // lookup is what discovery made of the kinds that the table does not have.
 type lookup struct {
-	types  []resourceType
-	failed *Skipped
+	types []resourceType
+	// notLookedUp and failed are Result.NotLookedUp and Result.Discovery.
+	notLookedUp []schema.GroupKind
+	failed      *Skipped
 	// asked is set when discovery was tried, and groups holds its answer, which
 	// is nil when it failed.
 	asked  bool
@@ -80,9 +89,58 @@ func lookUp(ctx context.Context, client rest.Interface, kinds []schema.GroupKind
 	groups, err := discover(ctx, client)
 	if err != nil {
 		f := listFailure{err: err}
-		return lookup{asked: true, failed: &Skipped{Reason: f.reason(), Err: f.cause()}}
+		return lookup{asked: true, notLookedUp: wanted, failed: &Skipped{Reason: f.reason(), Err: f.cause()}}
 	}
-	return lookup{asked: true, groups: groups, types: servedTypes(groups, wanted)}
+	found := lookup{asked: true, groups: groups, types: servedTypes(groups, wanted)}
+	found.notLookedUp, found.failed = behindStale(groups, wanted, found.types)
+	return found
+}
+
+// behindStale returns those of wanted that types does not serve and that a stale
+// group version may hold, with a Skipped that names those versions. Such a
+// version can come without its resources, so a kind that is missing from it
+// cannot be told from one that the server does not have.
+func behindStale(
+	groups []discoveryGroup,
+	wanted []schema.GroupKind,
+	types []resourceType,
+) ([]schema.GroupKind, *Skipped) {
+	var (
+		kinds    []schema.GroupKind
+		versions []string
+	)
+	for _, want := range wanted {
+		if slices.ContainsFunc(types, func(rt resourceType) bool { return namesKind(want, rt.groupKind()) }) {
+			continue
+		}
+		if stale := staleVersions(groups, want.Group); len(stale) > 0 {
+			kinds, versions = append(kinds, want), append(versions, stale...)
+		}
+	}
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	slices.Sort(versions)
+	names := printable.Text(strings.Join(slices.Compact(versions), ", "))
+	err := errors.New("the server has no current discovery of " + names)
+	return kinds, &Skipped{Reason: reasonStale, Err: err}
+}
+
+// staleVersions returns the stale versions of the group of that name, or of
+// every group without a name.
+func staleVersions(groups []discoveryGroup, name string) []string {
+	var versions []string
+	for _, group := range groups {
+		if name != "" && group.Metadata.Name != name {
+			continue
+		}
+		for _, v := range group.Versions {
+			if v.Freshness == freshnessStale {
+				versions = append(versions, group.Metadata.Name+"/"+v.Version)
+			}
+		}
+	}
+	return versions
 }
 
 // groupsToCheck is discovery for a 404 when no kind of Options.Kinds asked for
@@ -131,6 +189,10 @@ func discover(ctx context.Context, client rest.Interface) ([]discoveryGroup, err
 		}
 		if list.Kind != discoveryListKind {
 			return nil, errNoAggregatedDiscovery
+		}
+		// Without items the document would pass for a server with no groups.
+		if list.Items == nil {
+			return nil, errUndecodable
 		}
 		groups = append(groups, list.Items...)
 	}

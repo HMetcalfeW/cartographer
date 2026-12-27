@@ -292,7 +292,7 @@ func TestFetch_ResourceNameIsOneLine(t *testing.T) {
 	})
 
 	require.EqualError(t, err,
-		"failed to list any resource type (20 failed): failed to list "+widgets+": boom")
+		"failed to list any resource type (22 failed): failed to list "+widgets+": boom")
 }
 
 // client-go lays out what it says of a credential plugin that is not installed,

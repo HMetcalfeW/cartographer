@@ -153,7 +153,7 @@ func TestFetch_FailedAnswers(t *testing.T) {
 				_, err := Fetch(context.Background(), connectTo(t, server.URL), Options{AllNamespaces: true})
 
 				require.Error(t, err)
-				assert.Equal(t, "failed to list any resource type (24 failed): failed to list deployments: "+tc.total,
+				assert.Equal(t, "failed to list any resource type (27 failed): failed to list deployments: "+tc.total,
 					err.Error())
 			})
 		})
@@ -251,7 +251,7 @@ func TestFetch_UndecodableAnswers(t *testing.T) {
 				_, err := Fetch(context.Background(), connectTo(t, server.URL), Options{AllNamespaces: true})
 
 				require.ErrorIs(t, err, errUndecodable)
-				assert.Equal(t, "failed to list any resource type (24 failed): failed to list deployments: "+fixed,
+				assert.Equal(t, "failed to list any resource type (27 failed): failed to list deployments: "+fixed,
 					err.Error())
 			})
 		})

@@ -323,7 +323,7 @@ func TestFetch_UnauthorizedEverywhere(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.True(t, apierrors.IsUnauthorized(err))
-	assert.Contains(t, err.Error(), "failed to list any resource type (19 failed): failed to list deployments")
+	assert.Contains(t, err.Error(), "failed to list any resource type (21 failed): failed to list deployments")
 	assert.Empty(t, logs.At(slog.LevelWarn))
 }
 
@@ -428,7 +428,7 @@ func TestFetch_CredentialPlugin(t *testing.T) {
 		wantRequests int32
 	}{
 		{name: "a failing plugin runs once", exitCode: 1, wantRequests: 0},
-		{name: "a working plugin runs once", exitCode: 0, wantRequests: 19},
+		{name: "a working plugin runs once", exitCode: 0, wantRequests: 21},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

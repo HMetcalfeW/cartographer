@@ -49,6 +49,7 @@ const (
 	reasonUnreachable = "unreachable"
 	reasonUnsupported = "unsupported"
 	reasonUnreadable  = "unreadable"
+	reasonStale       = "stale"
 
 	// installAdvice starts what client-go adds to the error of a credential
 	// plugin that is not installed, which pluginError starts.
@@ -126,9 +127,13 @@ type Result struct {
 	// ClusterScoped holds the kinds of Options.Kinds that the server has
 	// without a namespace, listed or not.
 	ClusterScoped []schema.GroupKind
-	// Discovery is set when the kinds could not be looked up, so that none of
-	// Options.Kinds was read. Its Kind and Resource are empty.
+	// Discovery is set when kinds of Options.Kinds could not be looked up: the
+	// request failed, or the server's answer for a group version that may hold
+	// them is stale. Its Kind and Resource are empty.
 	Discovery *Skipped
+	// NotLookedUp holds those kinds, so that none of them was read. A kind
+	// without a group may stand for any.
+	NotLookedUp []schema.GroupKind
 }
 
 // resourceType describes one GroupVersionResource the dependency engine understands.
@@ -189,6 +194,11 @@ var supportedResources = []resourceType{
 		kind:          "PriorityClass",
 		clusterScoped: true,
 	},
+	{
+		gvr:           schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "volumeattributesclasses"},
+		kind:          "VolumeAttributesClass",
+		clusterScoped: true,
+	},
 
 	// RBAC
 	{gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, kind: "Role"},
@@ -209,6 +219,13 @@ var supportedResources = []resourceType{
 	// Autoscaling & Policy
 	{gvr: schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, kind: "HorizontalPodAutoscaler"},
 	{gvr: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, kind: "PodDisruptionBudget"},
+
+	// Device allocation
+	{gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaims"}, kind: "ResourceClaim"},
+	{
+		gvr:  schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaimtemplates"},
+		kind: "ResourceClaimTemplate",
+	},
 }
 
 // ListsBuiltIn reports whether Fetch lists a built-in kind of this name.
@@ -465,8 +482,8 @@ func applyDefaultTimeout(config *rest.Config) {
 // 404 is of a type that the server does not serve, which is left out without a
 // Skipped, as is a refusal of the first page of ClusterRoleBindings with one
 // namespace. An error is returned when the context ends, or when types failed and none could
-// be listed. A failed discovery is no error: it is reported in Discovery when it
-// left Options.Kinds unread.
+// be listed. A failed or stale discovery is no error: the kinds of Options.Kinds
+// that it left unread are in NotLookedUp, and the cause is in Discovery.
 func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
 	if opts.AllNamespaces && opts.Namespace != "" {
 		return Result{}, errors.New("a namespace and all namespaces are mutually exclusive")
@@ -480,7 +497,11 @@ func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	result := Result{ClusterScoped: clusterScopedKinds(found.types), Discovery: found.failed}
+	result := Result{
+		ClusterScoped: clusterScopedKinds(found.types),
+		Discovery:     found.failed,
+		NotLookedUp:   found.notLookedUp,
+	}
 	var sum listSummary
 	for _, o := range outcomes {
 		if o.err != nil {

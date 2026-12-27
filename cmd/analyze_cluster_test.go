@@ -85,10 +85,8 @@ func serveObjects(t *testing.T, items map[string]string) (asked func() []string)
 func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 	refuse := func(resource string) int {
 		switch resource {
-		case "secrets":
+		case "secrets", "horizontalpodautoscalers":
 			return http.StatusForbidden
-		case "horizontalpodautoscalers":
-			return http.StatusServiceUnavailable
 		default:
 			return http.StatusOK
 		}
@@ -97,7 +95,7 @@ func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 	const (
 		noLinksWarning = "warning: no links found among 1 resource\n"
 		warnings       = "warning: secrets: forbidden\n" +
-			"warning: horizontalpodautoscalers.autoscaling: 503: the backend is down\n" + noLinksWarning
+			"warning: horizontalpodautoscalers.autoscaling: forbidden\n" + noLinksWarning
 	)
 
 	for name, args := range map[string][]string{"one namespace": {"-n", "prod"}, "all namespaces": {"-A"}} {
@@ -135,7 +133,7 @@ func TestAnalyzeCommand_Cluster_SkippedTypesAreWarned(t *testing.T) {
 	})
 }
 
-func TestAnalyzeCommand_Cluster_ConnectionErrorIsWarnedWithoutTheUsername(t *testing.T) {
+func TestAnalyzeCommand_Cluster_ConnectionErrorNamesNoUsername(t *testing.T) {
 	isolate(t)
 	serveCluster(t, func(resource string) int {
 		if resource == "secrets" {
@@ -146,8 +144,8 @@ func TestAnalyzeCommand_Cluster_ConnectionErrorIsWarnedWithoutTheUsername(t *tes
 
 	code, stderr := runAnalyzeCluster()
 
-	require.Equal(t, 0, code, stderr)
-	assert.Regexp(t, `(?m)^warning: secrets: unreachable: .*malformed HTTP`, stderr)
+	require.Equal(t, 2, code, stderr)
+	assert.Regexp(t, `(?m)^\tsecrets: unreachable: .*malformed HTTP`, stderr)
 	assert.NotContains(t, stderr, urlUser)
 }
 
@@ -267,9 +265,8 @@ func TestAnalyzeCommand_Cluster_ObjectsReachTheGraph(t *testing.T) {
 	}
 }
 
-// The resource names in the warnings are derived from kinds, so each must come
-// out as the one that was asked for.
-func TestAnalyzeCommand_Cluster_WarningsNameEveryType(t *testing.T) {
+// Each resource name in the error must come out as the one that was asked for.
+func TestAnalyzeCommand_Cluster_ErrorNamesEveryType(t *testing.T) {
 	isolate(t)
 	var (
 		mu      sync.Mutex
@@ -287,11 +284,11 @@ func TestAnalyzeCommand_Cluster_WarningsNameEveryType(t *testing.T) {
 
 	code, stderr := runAnalyzeCluster("-A")
 
-	require.Equal(t, 0, code, stderr)
+	require.Equal(t, 2, code, stderr)
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, refused, 23)
+	require.Len(t, refused, 26)
 	for _, resource := range refused {
-		assert.Regexp(t, `(?m)^warning: `+resource+`(\.[a-z0-9.]+)?: 503: `, stderr)
+		assert.Regexp(t, `(?m)^\t`+resource+`(\.[a-z0-9.]+)?: 503: `, stderr)
 	}
 }

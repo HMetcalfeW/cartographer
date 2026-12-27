@@ -122,6 +122,8 @@ var (
 		"/api/v1/namespaces/default/serviceaccounts",
 		"/apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers",
 		"/apis/policy/v1/namespaces/default/poddisruptionbudgets",
+		"/apis/resource.k8s.io/v1/namespaces/default/resourceclaims",
+		"/apis/resource.k8s.io/v1/namespaces/default/resourceclaimtemplates",
 	}
 	clusterLists = []string{
 		"/apis/apps/v1/deployments",
@@ -141,6 +143,7 @@ var (
 		"/apis/storage.k8s.io/v1/storageclasses",
 		"/apis/networking.k8s.io/v1/ingressclasses",
 		"/apis/scheduling.k8s.io/v1/priorityclasses",
+		"/apis/storage.k8s.io/v1/volumeattributesclasses",
 		"/apis/rbac.authorization.k8s.io/v1/roles",
 		"/apis/rbac.authorization.k8s.io/v1/clusterroles",
 		"/apis/rbac.authorization.k8s.io/v1/rolebindings",
@@ -148,6 +151,8 @@ var (
 		"/api/v1/serviceaccounts",
 		"/apis/autoscaling/v2/horizontalpodautoscalers",
 		"/apis/policy/v1/poddisruptionbudgets",
+		"/apis/resource.k8s.io/v1/resourceclaims",
+		"/apis/resource.k8s.io/v1/resourceclaimtemplates",
 	}
 )
 
@@ -663,6 +668,7 @@ func TestFetch_Kinds_DiscoveryFails(t *testing.T) {
 				assert.Empty(t, logs.At(slog.LevelWarn), "the caller reports it")
 
 				require.NotNil(t, result.Discovery)
+				assert.Equal(t, kinds, result.NotLookedUp)
 				assert.Zero(t, result.Discovery.Kind)
 				assert.Zero(t, result.Discovery.Resource)
 				assert.Equal(t, tc.reason, result.Discovery.Reason)
@@ -794,7 +800,7 @@ func TestFetch_Kinds_CountWhenNoneCanBeListed(t *testing.T) {
 
 		result, err := Fetch(context.Background(), conn, opts)
 
-		require.ErrorContains(t, err, "failed to list any resource type (20 failed): failed to list deployments")
+		require.ErrorContains(t, err, "failed to list any resource type (22 failed): failed to list deployments")
 		assert.Zero(t, result)
 	})
 	t.Run("the found kind is listed", func(t *testing.T) {
