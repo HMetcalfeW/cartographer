@@ -117,7 +117,7 @@ func (s *Source) read(line []byte, number int) {
 		s.Template = string(template)
 		return
 	}
-	if !bytes.HasPrefix(text, documentMarker) && holdsContent(string(text)) {
+	if !bytes.HasPrefix(text, documentMarker) && holdsContent(text) {
 		s.Line = number
 	}
 }

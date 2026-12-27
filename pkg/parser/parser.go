@@ -40,6 +40,7 @@ func (e decodeError) Unwrap() error { return e.error }
 // error to stop there or nil to carry on without the document. Items of a List
 // never go to reject.
 func parseDocuments(data []byte, file string, reject func(why error) error) ([]*unstructured.Unstructured, Sources, error) {
+	data = commentPreludes(data)
 	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), bufferBytes)
 
 	var objs []*unstructured.Unstructured
@@ -48,11 +49,11 @@ func parseDocuments(data []byte, file string, reject func(why error) error) ([]*
 		var doc any
 		if err := decoder.Decode(&doc); err != nil {
 			if !errors.Is(err, io.EOF) {
-				return nil, nil, decodeError{fmt.Errorf("document %d: %w", n, withoutInput(err))}
+				return nil, nil, decodeError{fmt.Errorf("document %d: %w", n, explain(withoutInput(err)))}
 			}
 			// Checked last, so that input the decoder rejects keeps its own error.
 			rest, starts := yamlPart(data)
-			if err := checkLostObjects(rest, len(starts)); err != nil {
+			if err := checkLostObjects(data, rest, starts); err != nil {
 				return nil, nil, err
 			}
 			return objs, sourcesOf(objs, spans, newLocator(data, rest, starts), file), nil
