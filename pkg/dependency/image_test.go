@@ -135,6 +135,45 @@ func TestRenderImage_Failure(t *testing.T) {
 	assert.Nil(t, data)
 }
 
+// What dot wrote may quote the input, so no line of it may start at the margin,
+// as the lines of cartographer do.
+func TestRenderImage_FailureIndentsStderr(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{
+			name:   "a line that looks like an error",
+			script: `printf 'syntax error\nError: forged\n' >&2; exit 1`,
+			want:   "exit status 1\nstderr: syntax error\n\tError: forged",
+		},
+		{
+			name:   "no output, spaces and a blank line",
+			script: `printf '\none\n  two\n\n::error::three\n\n' >&2`,
+			want:   "dot wrote no output\nstderr: one\n\t  two\n\t\n\t::error::three",
+		},
+		{
+			name:   "a line that starts with a tab",
+			script: `printf 'one\n\ttwo\n' >&2; exit 1`,
+			want:   "exit status 1\nstderr: one\n\ttwo",
+		},
+		{name: "nothing on stderr", script: "exit 1", want: "exit status 1\nstderr: "},
+	}
+	for _, tt := range tests {
+		for _, format := range []string{"png", "svg"} {
+			t.Run(tt.name+" "+format, func(t *testing.T) {
+				stubDot(t, tt.script)
+
+				data, err := dependency.RenderImage(t.Context(), &dependency.Graph{}, format)
+
+				require.EqualError(t, err, "graphviz rendering failed: "+tt.want)
+				assert.Nil(t, data)
+			})
+		}
+	}
+}
+
 func TestRenderImage_CancelledContext(t *testing.T) {
 	requireGraphviz(t)
 	ctx, cancel := context.WithCancel(t.Context())

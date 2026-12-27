@@ -49,7 +49,8 @@ func RenderImage(ctx context.Context, g *Graph, format string) ([]byte, error) {
 		err = errors.New("dot wrote no output")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("graphviz rendering failed: %w\nstderr: %s", err, stderr.String())
+		return nil, fmt.Errorf("graphviz rendering failed: %w\nstderr: %s", err,
+			indented(strings.TrimSpace(stderr.String())))
 	}
 	if warning := strings.TrimSpace(stderr.String()); warning != "" {
 		logger.Warn("GraphViz wrote a warning", "stderr", printable.Text(warning))
@@ -57,4 +58,16 @@ func RenderImage(ctx context.Context, g *Graph, format string) ([]byte, error) {
 
 	logger.Debug("GraphViz render complete", "bytes", stdout.Len())
 	return stdout.Bytes(), nil
+}
+
+// indented is text with a tab before each line after the first that starts with
+// none, so that no line of another program passes for one of cartographer.
+func indented(text string) string {
+	lines := strings.Split(text, "\n")
+	for i := 1; i < len(lines); i++ {
+		if !strings.HasPrefix(lines[i], "\t") {
+			lines[i] = "\t" + lines[i]
+		}
+	}
+	return strings.Join(lines, "\n")
 }
