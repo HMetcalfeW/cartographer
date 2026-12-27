@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests the integration targets of the Makefile and cluster_test.sh with stubs of
-# kind, kubectl, docker, go and the cartographer binary. No real cluster is in
+# Tests the integration targets of the Makefile, cluster.sh, cluster_test.sh and
+# the targets that delete, with stubs of kind, kubectl, docker, go and the
+# cartographer binary. No real cluster is in
 # reach: every case runs in a scratch copy of the repository, in an empty
 # environment, with the stubs first on PATH.
 # Usage: ./tests/integration/harness_test.sh
@@ -24,10 +25,13 @@ TMP_DIR=$(cd "$TMP_DIR" && pwd -P)
 STUBS="$TMP_DIR/stubs"
 STATE="$TMP_DIR/state"
 REPO="$TMP_DIR/repo"
+# A second worktree of the repository.
+REPO2="$TMP_DIR/repo2"
 DEV_HOME="$TMP_DIR/home"
 DEV_CONFIG="$DEV_HOME/.kube/config"
 PRIVATE_CONFIG="$REPO/build/integration-test/kubeconfig"
 CLUSTER=cartographer-integration
+RECORD="$REPO/build/integration-test/created-$CLUSTER"
 MISSING_CLASS="cartographer-test/Widget.example.com/loose -> WidgetClass.example.com/missing (className): not in input"
 RC=0
 OUT=""
@@ -38,7 +42,8 @@ FAIL=0
 mkdir -p "$STUBS" "$TMP_DIR/tmp" "$REPO/tests/integration"
 
 # The kind stub does to a kubeconfig what kind does: without --kubeconfig, it
-# writes to the one of the environment.
+# writes to the one of the environment, and every cluster that it creates gets a
+# certificate authority of its own.
 cat >"$STUBS/kind" <<'EOF'
 #!/bin/sh
 verb="$1 $2"
@@ -53,6 +58,15 @@ while [ $# -gt 0 ]; do
     shift
 done
 echo "kind $config | $args" >>"$STATE/calls"
+new_ca() {
+    n=$(($(cat "$STATE/serial" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$STATE/serial"
+    echo "authority-$n" >"$STATE/ca-$name"
+}
+write_config() {
+    echo "context: kind-$name" >"$config"
+    [ -e "$STATE/no-ca" ] || echo "    certificate-authority-data: $(cat "$STATE/ca-$name")" >>"$config"
+}
 case "$verb" in
     "get clusters")
         [ ! -e "$STATE/fail-get" ] || exit 1
@@ -61,13 +75,20 @@ case "$verb" in
     "create cluster")
         [ ! -e "$STATE/fail-create" ] || exit 1
         echo "$name" >>"$STATE/clusters"
-        echo "context: kind-$name" >"$config"
+        new_ca
+        write_config
         ;;
-    "export kubeconfig") echo "context: kind-$name" >"$config" ;;
+    "export kubeconfig")
+        [ ! -e "$STATE/fail-export" ] || exit 1
+        grep -qx -- "$name" "$STATE/clusters" || exit 1
+        [ -e "$STATE/ca-$name" ] || new_ca
+        write_config
+        ;;
     "delete cluster")
         [ ! -e "$STATE/fail-delete" ] || exit 1
         grep -vx -- "$name" "$STATE/clusters" >"$STATE/left"
         mv "$STATE/left" "$STATE/clusters"
+        rm -f "$STATE/ca-$name"
         echo "deleted: kind-$name" >"$config"
         ;;
     *) exit 2 ;;
@@ -98,7 +119,7 @@ EOF
 cat >"$STUBS/docker" <<'EOF'
 #!/bin/sh
 echo "docker | $*" >>"$STATE/calls"
-exit 1
+[ "$1" = build ]
 EOF
 
 cat >"$STUBS/cartographer" <<'EOF'
@@ -113,9 +134,13 @@ case " $* " in
 esac
 EOF
 
-cat >"$STUBS/go" <<EOF
+# Writes the stub binary wherever -o of the last `go build` says.
+cat >"$STUBS/go" <<'EOF'
 #!/bin/sh
-[ "\$1 \$2" = "build -o" ] && cp "$STUBS/cartographer" "\$3"
+[ "$1" != env ] || { echo arm64; exit 0; }
+[ "$1" = build ] || exit 1
+while [ $# -gt 1 ] && [ "$1" != -o ]; do shift; done
+[ "$1" = -o ] && cp "$(dirname "$0")/cartographer" "$2"
 EOF
 chmod +x "$STUBS"/*
 
@@ -135,8 +160,8 @@ for tool in kind kubectl docker go; do
     fi
 done
 
-cp "$SRC_DIR/Makefile" "$REPO/Makefile"
-cp "$SRC_DIR"/tests/integration/*.yaml "$REPO/tests/integration/"
+cp "$SRC_DIR/Makefile" "$SRC_DIR/LICENSE" "$SRC_DIR/NOTICE" "$REPO/"
+cp "$SRC_DIR"/tests/integration/*.yaml "$SRC_DIR"/tests/integration/*.sh "$REPO/tests/integration/"
 cp "$SRC_DIR/tests/integration/cluster_test.sh" "$REPO/tests/integration/script.sh"
 # The Makefile cases run this in the place of cluster_test.sh.
 cat >"$REPO/tests/integration/cluster_test.sh" <<'EOF'
@@ -145,6 +170,7 @@ echo "tests | context=$INTEGRATION_CONTEXT" >>"$STATE/calls"
 [ ! -e "$STATE/fail-test" ]
 EOF
 chmod +x "$REPO/tests/integration"/*.sh
+cp -R "$REPO" "$REPO2"
 
 # ---------- helpers ----------
 
@@ -152,7 +178,7 @@ chmod +x "$REPO/tests/integration"/*.sh
 start() {
     echo "$1"
     shift
-    rm -rf "$STATE" "$REPO/build" "$DEV_HOME"
+    rm -rf "$STATE" "$REPO/build" "$REPO2/build" "$DEV_HOME"
     mkdir -p "$STATE" "$(dirname "$DEV_CONFIG")"
     echo "context: developer" >"$DEV_CONFIG"
     : >"$STATE/calls"
@@ -166,6 +192,30 @@ run() {
 }
 
 mk() { run make -C "$REPO" "$@"; }
+
+# given HOW NAME=VALUE ARG... runs make with the variable on its command line, or
+# in its environment with -e.
+given() {
+    local how="$1" setting="$2"
+    shift 2
+    if [ "$how" = "on the command line" ]; then
+        mk "$@" "$setting"
+    else
+        run env "$setting" make -e -C "$REPO" "$@"
+    fi
+}
+
+# outside VERB... is someone else's kind, outside make. It leaves no calls behind.
+outside() {
+    sandbox kind "$@" --name "$CLUSTER" --kubeconfig "$TMP_DIR/outside-kubeconfig"
+    : >"$STATE/calls"
+}
+
+# replace_cluster deletes the cluster and creates another of its name.
+replace_cluster() {
+    outside delete cluster
+    outside create cluster
+}
 
 # is LABEL COMMAND... passes when the command does.
 is() {
@@ -304,7 +354,7 @@ start "down names another cluster than up did" other
 mk integration-cluster-up
 mk integration-cluster-down INTEGRATION_CLUSTER=other
 is "keeps the other cluster" cluster other
-is "deletes nothing" not deleted
+is "still deletes the cluster that up created" not cluster "$CLUSTER"
 
 start "up fails after the cluster it created is gone"
 mk integration-cluster-up
@@ -312,10 +362,176 @@ mk integration-cluster-up
 touch "$STATE/fail-create"
 mk integration-cluster-up
 is "fails" not succeeded
-echo "$CLUSTER" >"$STATE/clusters"
+rm "$STATE/fail-create"
+outside create cluster
 mk integration-cluster-down
 is "keeps a cluster made since" cluster "$CLUSTER"
 is "deletes nothing" not deleted
+
+# ---------- the identity of the cluster ----------
+
+start "another cluster of the name replaces the one that up created"
+mk integration-cluster-up
+cp "$STATE/ca-$CLUSTER" "$TMP_DIR/first-ca"
+replace_cluster
+mk integration-cluster-down
+is "succeeds" succeeded
+is "keeps the other cluster" cluster "$CLUSTER"
+is "deletes nothing" not deleted
+is "says that it is another one" printed "is not the one"
+is "keeps the record" test -e "$RECORD"
+is "removes the kubeconfig of the other one" not test -e "$PRIVATE_CONFIG"
+# The record still names the first one, as when DOCKER_HOST is pointed back.
+cp "$TMP_DIR/first-ca" "$STATE/ca-$CLUSTER"
+mk integration-cluster-down
+is "deletes the cluster once it is back" not cluster "$CLUSTER"
+is "removes the build folder then" not test -e "$REPO/build/integration-test"
+
+start "up reuses a cluster that replaced the one it created"
+mk integration-cluster-up
+replace_cluster
+mk integration-cluster-up
+is "reuses it" printed "reusing"
+mk integration-cluster-down
+is "succeeds" succeeded
+is "keeps it" cluster "$CLUSTER"
+is "deletes nothing" not deleted
+
+start "a second worktree makes a cluster of the name"
+mk integration-cluster-up
+outside delete cluster
+run make -C "$REPO2" integration-cluster-up
+mk integration-cluster-down
+is "keeps the cluster of the second worktree" cluster "$CLUSTER"
+run make -C "$REPO2" integration-cluster-down
+is "lets the second worktree delete it" not cluster "$CLUSTER"
+
+start "the cluster that up created is removed outside make"
+mk integration-cluster-up
+outside delete cluster
+mk integration-cluster-down
+is "succeeds" succeeded
+is "deletes nothing" not deleted
+is "says that it is gone" printed "is not there"
+
+start "the identity of the cluster cannot be read"
+mk integration-cluster-up
+touch "$STATE/fail-export"
+mk integration-cluster-down
+is "fails" not succeeded
+is "deletes nothing" not deleted
+rm "$STATE/fail-export"
+mk integration-cluster-down
+is "deletes the cluster when it can be read" not cluster "$CLUSTER"
+
+start "a kubeconfig without a certificate authority"
+mk integration-cluster-up
+touch "$STATE/no-ca"
+mk integration-cluster-down
+is "fails" not succeeded
+is "deletes nothing" not deleted
+
+start "a new cluster whose certificate authority cannot be read"
+touch "$STATE/no-ca"
+mk integration-test
+is "fails" not succeeded
+is "says that down will leave it" printed "down will leave it"
+is "deletes nothing" not deleted
+is "records nothing" not test -e "$RECORD"
+
+start "a cluster with a longer name exists" "$CLUSTER-2"
+mk integration-test
+is "succeeds" succeeded
+is "does not take it for its own" called "create cluster --name $CLUSTER "
+is "keeps it" cluster "$CLUSTER-2"
+is "deletes its own" not cluster "$CLUSTER"
+
+start "only a cluster with a longer name is left"
+mk integration-cluster-up
+outside delete cluster
+echo "$CLUSTER-2" >"$STATE/clusters"
+mk integration-cluster-down
+is "succeeds" succeeded
+is "says that its own is gone" printed "is not there"
+is "deletes nothing" not deleted
+
+# ---------- variables ----------
+
+# Every one of these points a target at something of the developer's.
+for how in "on the command line" "from the environment with -e"; do
+    start "INTEGRATION_DIR $how, down"
+    given "$how" "INTEGRATION_DIR=$DEV_HOME/.kube" integration-cluster-down
+    is "leaves the developer's kubeconfig" developer_untouched
+
+    start "INTEGRATION_DIR $how, integration-test"
+    given "$how" "INTEGRATION_DIR=$DEV_HOME/.kube" integration-test
+    is "succeeds" succeeded
+    is "leaves the developer's kubeconfig" developer_untouched
+
+    start "INTEGRATION_KUBECONFIG $how"
+    given "$how" "INTEGRATION_KUBECONFIG=$DEV_CONFIG" integration-test
+    is "leaves the developer's kubeconfig" developer_untouched
+    is "uses the private kubeconfig" private_only
+
+    start "INTEGRATION_MARKER $how, down" "$CLUSTER"
+    given "$how" "INTEGRATION_MARKER=$DEV_CONFIG" integration-cluster-down
+    is "keeps the cluster" cluster "$CLUSTER"
+    is "leaves the developer's kubeconfig" developer_untouched
+
+    start "INTEGRATION_MARKER $how, up"
+    given "$how" "INTEGRATION_MARKER=$DEV_CONFIG" integration-cluster-up
+    is "leaves the developer's kubeconfig" developer_untouched
+
+    start "INTEGRATION_BINARY $how"
+    given "$how" "INTEGRATION_BINARY=$DEV_CONFIG" integration-cluster-up
+    is "leaves the developer's kubeconfig" developer_untouched
+
+    start "INTEGRATION_KUBECTL $how"
+    given "$how" "INTEGRATION_KUBECTL=kubectl" integration-test
+    is "leaves the developer's kubeconfig alone" private_only
+    is "keeps kubectl away from ~/.kube" kubectl_private
+
+    start "INTEGRATION_CLUSTER $how" other
+    given "$how" "INTEGRATION_CLUSTER=other" integration-test
+    is "succeeds" succeeded
+    is "reads and changes no other cluster" not called "other"
+    is "keeps the other cluster" cluster other
+
+    start "CURDIR $how"
+    given "$how" "CURDIR=$DEV_HOME" integration-cluster-up
+    is "uses the private kubeconfig" private_only
+    is "writes nothing in the developer's home" not test -e "$DEV_HOME/build"
+
+    start "BUILD_DIR $how, clean"
+    mkdir -p "$REPO/build/linux"
+    given "$how" "BUILD_DIR=$DEV_HOME/.kube" clean
+    is "succeeds" succeeded
+    is "leaves the developer's kubeconfig" developer_untouched
+    is "removes the build folder" not test -e "$REPO/build"
+
+    for setting in "BUILD_DIR=$DEV_HOME/.kube" "IMAGE_CONTEXT=$DEV_HOME/.kube"; do
+        start "${setting%%=*} $how, docker"
+        mkdir -p "$REPO/build/docker/stale"
+        given "$how" "$setting" docker
+        is "succeeds" succeeded
+        is "leaves the developer's kubeconfig" developer_untouched
+        is "empties the image context" not test -e "$REPO/build/docker/stale"
+    done
+
+    start "BINARY_NAME $how, build"
+    given "$how" "BINARY_NAME=../../../home/.kube/config" build
+    is "succeeds" succeeded
+    is "leaves the developer's kubeconfig" developer_untouched
+    is "builds under the build folder" test -x "$REPO/build/linux/cartographer"
+done
+
+start "the names that cluster.sh uses, in the environment" other
+run env DIR="$DEV_HOME/.kube" CONFIG="$DEV_CONFIG" RECORD="$DEV_CONFIG" BINARY="$DEV_CONFIG" \
+    CLUSTER=other CONTEXT=developer make -C "$REPO" integration-test
+is "succeeds" succeeded
+is "leaves the developer's kubeconfig" developer_untouched
+is "uses the private kubeconfig" private_only
+is "keeps the other cluster" cluster other
 
 start "a dry run" "$CLUSTER"
 mk -n integration-test
