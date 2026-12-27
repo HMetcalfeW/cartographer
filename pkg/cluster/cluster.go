@@ -459,8 +459,8 @@ func applyDefaultTimeout(config *rest.Config) {
 // tells a refusal from a failure. A 404 is such a failure for a kind of the core
 // group, for a kind that discovery lists and after an answered page. Any other
 // 404 is of a type that the server does not serve, which is left out without a
-// Skipped, as is a refusal to list ClusterRoleBindings with one namespace. An
-// error is returned when the context ends, or when types failed and none could
+// Skipped, as is a refusal of the first page of ClusterRoleBindings with one
+// namespace. An error is returned when the context ends, or when types failed and none could
 // be listed. A failed discovery is no error: it is reported in Discovery when it
 // left Options.Kinds unread.
 func Fetch(ctx context.Context, conn Connection, opts Options) (Result, error) {
@@ -500,6 +500,8 @@ type listOutcome struct {
 	rt    resourceType
 	items []*unstructured.Unstructured
 	err   error
+	// answered is set when the server answered a page.
+	answered bool
 	// served is set when something shows that the server has the type, so that
 	// a 404 is a failure.
 	served bool
@@ -513,9 +515,8 @@ type listOutcome struct {
 // namespaces.
 func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcome, lookup) {
 	list := func(o *listOutcome) {
-		var answered bool
-		o.items, answered, o.err = fetchResourceType(ctx, conn.Client, o.rt, opts.Namespace)
-		o.served = o.served || answered
+		o.items, o.answered, o.err = fetchResourceType(ctx, conn.Client, o.rt, opts.Namespace)
+		o.served = o.served || o.answered
 	}
 	outcomes := outcomesFor(supportedResources, opts.Namespace)
 	list(&outcomes[0])
@@ -600,8 +601,9 @@ func (s *listSummary) record(o listOutcome, namespace string) {
 	switch {
 	case apierrors.IsNotFound(err) && !o.served:
 		slog.Debug("Resource type not served", "gvr", rt.gvr.String())
-	case apierrors.IsForbidden(err) && rt.namespaceSubjects && namespace != "":
+	case apierrors.IsForbidden(err) && rt.namespaceSubjects && namespace != "" && !o.answered:
 		// Namespace-limited users cannot list at cluster scope; that is expected.
+		// After an answered page it is not: what that page held is lost.
 		slog.Debug(fmt.Sprintf(
 			"Cannot list %s at cluster scope; cluster-level grants to this namespace's ServiceAccounts are not shown",
 			rt.gvr.Resource,

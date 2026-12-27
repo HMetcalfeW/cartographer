@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -936,6 +937,38 @@ func TestFetch_ClusterRoleBindingForbiddenInNamespaceMode(t *testing.T) {
 			"Cannot list clusterrolebindings at cluster scope; "+
 				"cluster-level grants to this namespace's ServiceAccounts are not shown")
 	})
+
+	// What the first page held would be dropped without a word.
+	answeredPages := []struct {
+		name string
+		// next answers the request for the second page.
+		next http.HandlerFunc
+	}{
+		{name: "namespace mode reports a refusal of the second page", next: status(http.StatusForbidden, "Forbidden")},
+		{name: "namespace mode reports a refusal of the list after an expired token", next: status(http.StatusGone, "Expired")},
+	}
+	for _, tc := range answeredPages {
+		t.Run(tc.name, func(t *testing.T) {
+			_, conn := newAPIServer(t, map[string]http.HandlerFunc{
+				"/apis/rbac.authorization.k8s.io/v1/clusterrolebindings": func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.URL.Query().Get("continue") != "":
+						tc.next(w, r)
+					case r.URL.Query().Get("limit") != "":
+						writeList(w, "page-2", "first")
+					default:
+						status(http.StatusForbidden, "Forbidden")(w, r)
+					}
+				},
+			})
+
+			result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{"ClusterRoleBinding forbidden"}, skippedReasons(result.Skipped))
+			assert.NotContains(t, result.Listed, bindings)
+		})
+	}
 
 	t.Run("it does not count as a failure for the unusable-cluster rule", func(t *testing.T) {
 		client := newFakeClient()
