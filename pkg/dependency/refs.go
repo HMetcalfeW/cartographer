@@ -227,8 +227,18 @@ type pathRules struct {
 // known rules find in obj. A name means what the first rule for its path that
 // agrees with what is written next to it says.
 func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) {
+	// Where X itself ends in "name", as in "a/name", the paths X and "X/name"
+	// are walked apart but can read one string. The mappings whose "name" has
+	// made a link are kept here, so that it makes no second one.
+	claimed := make(map[string]bool)
 	for _, group := range b.rulesByPath(obj.GroupVersionKind().GroupKind()) {
 		walkNames(obj.Object, group.path, func(holder map[string]any, name string) {
+			var at string
+			if holder["name"] == name {
+				if at = fmt.Sprintf("%p", holder); claimed[at] {
+					return
+				}
+			}
 			// Only a mapping has a "name", so without one the string is at the
 			// walked path itself, where a rule written as "X/name" reads nothing.
 			_, inMapping := holder["name"]
@@ -238,6 +248,9 @@ func (b *builder) addFileReferences(src source, obj *unstructured.Unstructured) 
 				}
 				if ref, ok := r.reference(src, holder, name); ok {
 					b.linkReference(src, r, holder, ref)
+					if at != "" {
+						claimed[at] = true
+					}
 					return
 				}
 			}
