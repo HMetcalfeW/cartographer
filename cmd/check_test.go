@@ -1281,6 +1281,76 @@ func TestCheckCommand_OutIsInput(t *testing.T) {
 		assert.Contains(t, string(known), `"baselined"`)
 	})
 
+	// The report would follow the baseline in its file, as after `>> file`. The
+	// buffers of run stand for the streams, and the files for what they go to.
+	streams := []struct {
+		name                   string
+		onStdout, onStderr     bool
+		toldStdout, toldStderr bool
+	}{
+		{name: "stdout", onStdout: true, toldStderr: true},
+		{name: "stderr", onStderr: true, toldStdout: true},
+		{name: "stdout and stderr", onStdout: true, onStderr: true},
+	}
+	for _, tt := range streams {
+		for mode, flag := range map[string]int{"append": os.O_WRONLY | os.O_APPEND, "read-write": os.O_RDWR} {
+			for _, format := range []string{"json", "text"} {
+				t.Run("-o "+format+" over the baseline on "+tt.name+" "+mode+" is refused", func(t *testing.T) {
+					file, content := baselineNamed(t, "baseline.json")
+					if tt.onStdout {
+						useAsStream(t, &os.Stdout, file, flag)
+					}
+					if tt.onStderr {
+						useAsStream(t, &os.Stderr, file, flag)
+					}
+
+					code, stdout, stderr := run(t, brokenShop, "check", "--baseline", file, "--out", file, "-o", format)
+
+					assert.Equal(t, exitError, code)
+					refusal := fmt.Sprintf("Error: --out %q is the baseline, and writing to it through", file)
+					for _, stream := range []struct {
+						got  string
+						told bool
+					}{{stdout, tt.toldStdout}, {stderr, tt.toldStderr}} {
+						if stream.told {
+							assert.Contains(t, stream.got, refusal)
+						} else {
+							assert.Empty(t, stream.got)
+						}
+					}
+					assertContent(t, file, content)
+				})
+			}
+		}
+	}
+
+	t.Run("another --out with the baseline on stdout", func(t *testing.T) {
+		file, content := baselineNamed(t, "baseline.json")
+		useAsStream(t, &os.Stdout, file, os.O_WRONLY|os.O_APPEND)
+		out := filepath.Join(t.TempDir(), "report.json")
+
+		code, _, stderr := run(t, brokenShop, "check", "--baseline", file, "--out", out)
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.FileExists(t, out)
+		assertContent(t, file, content)
+	})
+
+	t.Run("the baseline with another file on stdout is refreshed", func(t *testing.T) {
+		file, content := baselineNamed(t, "baseline.json")
+		log := tempFile(t, "log-*", "")
+		useAsStream(t, &os.Stdout, log, os.O_WRONLY|os.O_APPEND)
+
+		code, _, stderr := run(t, brokenShop, "check", "--baseline", file, "--out", file, "-o", "json")
+
+		require.Equal(t, exitOK, code, stderr)
+		known, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.NotEqual(t, content, string(known))
+		assert.Contains(t, string(known), `"baselined"`)
+		assertContent(t, log, "")
+	})
+
 	t.Run("text to another file than the baseline", func(t *testing.T) {
 		file, content := baselineNamed(t, "baseline.json")
 		out := filepath.Join(t.TempDir(), "report.txt")

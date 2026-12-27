@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -142,6 +143,10 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 			return err
 		}
 		overBaseline = opts.output.writes(opts.baseline)
+		// Before the input, whose warnings could go into the baseline.
+		if overBaseline && writesThrough(opts.output.out) {
+			return opts.refuseAppend(cmd)
+		}
 		// Any other format leaves a file that no later run can read.
 		if overBaseline && opts.output.format != formatJSON {
 			return usagef("--out %q is the baseline, which only a JSON report may replace: use -o json", opts.output.out)
@@ -191,6 +196,21 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 		return errFound
 	}
 	return nil
+}
+
+// refuseAppend rejects an --out that is the baseline and is written through an
+// open descriptor, which would leave two reports in one file.
+func (o *checkOptions) refuseAppend(cmd *cobra.Command) error {
+	// The message must not go into the baseline either.
+	if isFileOf(os.Stderr, o.baseline) {
+		other := io.Discard
+		if !isFileOf(os.Stdout, o.baseline) {
+			other = cmd.OutOrStdout()
+		}
+		cmd.Root().SetErr(other)
+	}
+	return usagef("--out %q is the baseline, and writing to it through an open descriptor, such as stdout "+
+		"or stderr, would not replace it: give the file's own name and redirect no output to it", o.output.out)
 }
 
 // validate rejects wrong flags and returns the patterns of --assume-exists.

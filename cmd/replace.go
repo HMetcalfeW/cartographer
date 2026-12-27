@@ -56,20 +56,33 @@ func writeReport(path string, data []byte) error {
 	return cmp.Or(err, file.Close())
 }
 
-// streamAt is os.Stdout or os.Stderr when path leads to its file, else nil. Only
-// a regular file counts: nothing else holds earlier output, and Windows takes
-// every device and pipe for the same file.
+// writesThrough reports whether writeReport adds path's report to what an open
+// descriptor holds, in place of replacing the content of a file.
+func writesThrough(path string) bool {
+	_, named := descriptorNamed(path)
+	return named || streamAt(path) != nil
+}
+
+// streamAt is os.Stdout or os.Stderr when path leads to its file, else nil.
 func streamAt(path string) *os.File {
-	info, err := openedInfo(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil
-	}
 	for _, stream := range []*os.File{os.Stdout, os.Stderr} {
-		if held, err := stream.Stat(); err == nil && os.SameFile(info, held) {
+		if isFileOf(stream, path) {
 			return stream
 		}
 	}
 	return nil
+}
+
+// isFileOf reports whether path leads to the file that stream has open. Only a
+// regular file counts: nothing else holds earlier output, and Windows takes
+// every device and pipe for the same file.
+func isFileOf(stream *os.File, path string) bool {
+	info, err := openedInfo(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	held, err := stream.Stat()
+	return err == nil && os.SameFile(info, held)
 }
 
 // readSame returns the content of reader, which must be the file that written

@@ -319,4 +319,72 @@ func TestMain_OutToAGivenDescriptor(t *testing.T) {
 			}
 		}
 	}
+
+	// A baseline that is refreshed through a descriptor would hold two reports.
+	baseline, err := exec.Command(binary, "check", input, "-o", "json").Output()
+	require.ErrorContains(t, err, "exit status 1")
+	redirects := []struct {
+		name   string
+		out    string // the baseline itself when empty
+		attach func(cmd *exec.Cmd, file *os.File)
+		// told reports whether stderr can carry the message.
+		told bool
+	}{
+		{name: "stdout", attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stdout = file }, told: true},
+		{name: "stderr", attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stderr = file }},
+		{name: "stdout and stderr", attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stdout, cmd.Stderr = file, file }},
+		{name: "/dev/stdout", out: "/dev/stdout", attach: func(cmd *exec.Cmd, file *os.File) { cmd.Stdout = file }, told: true},
+		{name: "/dev/fd/3", out: "/dev/fd/3", attach: func(cmd *exec.Cmd, file *os.File) {
+			cmd.ExtraFiles = []*os.File{file}
+		}, told: true},
+	}
+	for _, tt := range redirects {
+		for mode, flag := range modes {
+			t.Run("the baseline on "+tt.name+" "+mode, func(t *testing.T) {
+				file := tempFile(t, "baseline-*.json", string(baseline))
+				out := tt.out
+				if out == "" {
+					out = file
+				}
+				cmd := exec.Command(binary, "check", input, "--baseline", file, "-o", "json", "--out", out)
+				tt.attach(cmd, open(t, file, flag))
+
+				code, stderr := exitCode(t, cmd)
+
+				assert.Equal(t, exitError, code)
+				if tt.told {
+					assert.Contains(t, stderr, fmt.Sprintf("--out %q is the baseline", out))
+				}
+				assertContent(t, file, string(baseline))
+			})
+		}
+	}
+
+	t.Run("the message goes to stdout when stderr is the baseline", func(t *testing.T) {
+		file := tempFile(t, "baseline-*.json", string(baseline))
+		cmd := exec.Command(binary, "check", input, "--baseline", file, "--out", file)
+		cmd.Stderr = open(t, file, os.O_WRONLY|os.O_APPEND)
+		var stdout strings.Builder
+		cmd.Stdout = &stdout
+
+		code, _ := exitCode(t, cmd)
+
+		assert.Equal(t, exitError, code)
+		assert.Contains(t, stdout.String(), "is the baseline")
+		assertContent(t, file, string(baseline))
+	})
+
+	t.Run("the baseline with stdout elsewhere is refreshed", func(t *testing.T) {
+		file := tempFile(t, "baseline-*.json", string(baseline))
+		log := tempFile(t, "log-*", "")
+		cmd := exec.Command(binary, "check", input, "--baseline", file, "-o", "json", "--out", file)
+		cmd.Stdout = open(t, log, os.O_WRONLY|os.O_APPEND)
+
+		code, stderr := exitCode(t, cmd)
+
+		require.Equal(t, exitOK, code, stderr)
+		code, stderr = exitCode(t, exec.Command(binary, "check", input, "--baseline", file))
+		assert.Equal(t, exitOK, code, stderr)
+		assertContent(t, log, "")
+	})
 }
