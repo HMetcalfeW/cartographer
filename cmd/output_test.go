@@ -296,6 +296,54 @@ func TestMain_OutIsAWriteOnlyFileOnStdin(t *testing.T) {
 	})
 }
 
+// Opening a named pipe waits for the other end, so what only asks which file a
+// name leads to must not open one.
+func TestMain_OutAndNamedPipes(t *testing.T) {
+	t.Run("--out is a pipe", func(t *testing.T) {
+		app := writeTestInput(t, multiResourceYAML)
+		pipe := filepath.Join(t.TempDir(), "graph.json")
+		mkfifo(t, pipe)
+		read := make(chan string)
+		go func() {
+			data, _ := os.ReadFile(pipe)
+			read <- string(data)
+		}()
+
+		var (
+			code   int
+			stderr string
+			got    string
+		)
+		finishes(t, func() {
+			code, _, stderr = run(t, "", "analyze", app, "-o", "json", "--out", pipe)
+			got = <-read
+		})
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.Contains(t, got, `"nodes"`)
+		assert.NotZero(t, mode(t, pipe)&fs.ModeNamedPipe)
+	})
+
+	t.Run("the PATH is a pipe", func(t *testing.T) {
+		pipe := filepath.Join(t.TempDir(), "app.yaml")
+		mkfifo(t, pipe)
+		go func() { _ = os.WriteFile(pipe, []byte(multiResourceYAML), 0o600) }()
+		out := filepath.Join(t.TempDir(), "graph.json")
+		writeFile(t, out, "left from an earlier run")
+
+		var (
+			code   int
+			stderr string
+		)
+		finishes(t, func() { code, _, stderr = run(t, "", "analyze", pipe, "-o", "json", "--out", out) })
+
+		require.Equal(t, exitOK, code, stderr)
+		data, err := os.ReadFile(out)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"nodes"`)
+	})
+}
+
 // refusedOut is the message for an --out that would replace what the run reads.
 func refusedOut(path string) string {
 	return fmt.Sprintf("Error: --out %q is a file that this run reads\n", path)
