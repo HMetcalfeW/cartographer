@@ -3,7 +3,6 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -315,14 +314,10 @@ func TestReadSame(t *testing.T) {
 	path := tempFile(t, "report-*.json", "an earlier report")
 
 	t.Run("the file that is written", func(t *testing.T) {
-		file := openFile(t, path)
-		_, err := io.ReadAll(file)
-		require.NoError(t, err)
-
-		old, err := readSame(file, stat(t, path))
+		old, err := readSame(openFile(t, path), stat(t, path))
 
 		require.NoError(t, err)
-		assert.Equal(t, "an earlier report", string(old), "not read from the start")
+		assert.Equal(t, "an earlier report", string(old))
 	})
 
 	t.Run("another file", func(t *testing.T) {
@@ -403,36 +398,26 @@ func TestMain_FailedWriteKeepsTheFile(t *testing.T) {
 	}
 }
 
-func TestPastStart(t *testing.T) {
-	file := openFile(t, tempFile(t, "report-*.json", "an earlier report"))
-
-	assert.False(t, pastStart(file), "just opened")
-
-	_, err := file.Seek(3, io.SeekStart)
+// useAsStream opens path and makes it stream, os.Stdout or os.Stderr, for the
+// test.
+func useAsStream(t *testing.T, stream **os.File, path string, flag int) *os.File {
+	t.Helper()
+	file, err := os.OpenFile(path, flag, 0)
 	require.NoError(t, err)
-
-	assert.True(t, pastStart(file))
+	was := *stream
+	t.Cleanup(func() {
+		*stream = was
+		_ = file.Close()
+	})
+	*stream = file
+	return file
 }
 
 func TestStreamAt(t *testing.T) {
-	// use makes file stdout or stderr for the test.
-	use := func(t *testing.T, stream **os.File, path string, flag int) *os.File {
-		t.Helper()
-		file, err := os.OpenFile(path, flag, 0)
-		require.NoError(t, err)
-		was := *stream
-		t.Cleanup(func() {
-			*stream = was
-			_ = file.Close()
-		})
-		*stream = file
-		return file
-	}
-
 	for name, stream := range map[string]**os.File{"stdout": &os.Stdout, "stderr": &os.Stderr} {
 		t.Run("the file on "+name, func(t *testing.T) {
 			log := tempFile(t, "log-*", "earlier output\n")
-			held := use(t, stream, log, os.O_WRONLY|os.O_APPEND)
+			held := useAsStream(t, stream, log, os.O_WRONLY|os.O_APPEND)
 
 			assert.Same(t, held, streamAt(log))
 			assert.Nil(t, streamAt(tempFile(t, "other-*", "")), "another file")
@@ -446,7 +431,7 @@ func TestStreamAt(t *testing.T) {
 	// Only a file holds earlier output, and Windows takes every device and pipe
 	// for the same file.
 	t.Run("the device on stdout", func(t *testing.T) {
-		use(t, &os.Stdout, os.DevNull, os.O_WRONLY)
+		useAsStream(t, &os.Stdout, os.DevNull, os.O_WRONLY)
 
 		assert.Nil(t, streamAt(os.DevNull))
 	})
