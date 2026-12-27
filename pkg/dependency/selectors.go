@@ -3,6 +3,7 @@ package dependency
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,10 @@ type selectorTarget struct {
 	labels    labels.Set
 	// statefulSet is the name of a StatefulSet, after which it names its pods.
 	statefulSet string
+	// written and writtenName are labels and statefulSet with any "${...}" in
+	// them. Those two have stand-ins, which a selector is compared with.
+	written     labels.Set
+	writtenName string
 }
 
 // podQuery is a selector, made ready for the StatefulSets. They label each pod
@@ -118,9 +123,19 @@ func (b *builder) addTarget(ref Ref, obj *unstructured.Unstructured) {
 	case gk == jobKind:
 		target.labels = jobPodLabels(obj, podLabels)
 	}
-	standInLabels(target.labels)
-	target.statefulSet, _ = standIn(target.statefulSet)
-	b.targets = append(b.targets, target)
+	b.record(target)
+}
+
+// record keeps t for selectors to choose from. A cluster holds every label and
+// name as it is, so none of them is filled in later.
+func (b *builder) record(t selectorTarget) {
+	t.written, t.writtenName = t.labels, t.statefulSet
+	if !b.fromCluster {
+		t.labels = maps.Clone(t.labels)
+		standInLabels(t.labels)
+		t.statefulSet, _ = standIn(t.statefulSet)
+	}
+	b.targets = append(b.targets, t)
 }
 
 // unwritten reports whether the input gave obj, which is ref, no namespace
@@ -145,19 +160,30 @@ func jobPodLabels(job *unstructured.Unstructured, template labels.Set) labels.Se
 // its own selector semantics. A value with a "${...}" matches only labels that
 // Build has written stand-ins into, and MatchFilled matches it with others.
 func PodSelector(obj *unstructured.Unstructured) (selector labels.Selector, reason string, err error) {
+	return podSelector(obj, false)
+}
+
+// PodSelector is PodSelector for an object of g, read as Build read it. What was
+// read from a cluster has no "${...}" to fill in, so a value with one is as
+// invalid as any other.
+func (g *Graph) PodSelector(obj *unstructured.Unstructured) (selector labels.Selector, reason string, err error) {
+	return podSelector(obj, g.fromCluster)
+}
+
+func podSelector(obj *unstructured.Unstructured, literal bool) (selector labels.Selector, reason string, err error) {
 	if !isBuiltIn(obj) {
 		return nil, "", nil
 	}
 	switch obj.GetKind() {
 	case "Service":
-		selector, err = serviceSelector(obj)
+		selector, err = serviceSelector(obj, literal)
 		reason = "selector"
 	case "NetworkPolicy":
 		// networking/v1 defaults an absent podSelector to {} (all pods).
-		selector, err = labelSelector(obj, labels.Everything(), "spec", "podSelector")
+		selector, err = labelSelector(obj, literal, labels.Everything(), "spec", "podSelector")
 		reason = "podSelector"
 	case "PodDisruptionBudget":
-		selector, err = pdbSelector(obj)
+		selector, err = pdbSelector(obj, literal)
 		reason = "pdbSelector"
 	}
 	return selector, reason, err
@@ -166,7 +192,7 @@ func PodSelector(obj *unstructured.Unstructured) (selector labels.Selector, reas
 // addSelectorEdges links obj to what it selects.
 func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
 	b.addMonitorEdges(src, obj)
-	selector, reason, err := PodSelector(obj)
+	selector, reason, err := podSelector(obj, b.fromCluster)
 	if err != nil {
 		slog.Warn("Ignoring invalid selector", "id", src.ref.ID(), "error", err)
 		return
@@ -200,8 +226,13 @@ func (b *builder) linkSelected(
 			continue
 		}
 		inReach := len(namespaces) == 0 || t.unwritten || slices.Contains(namespaces, t.ref.Namespace)
-		if inReach && query.matches(t) {
+		if !inReach {
+			continue
+		}
+		if matched, surely := query.matches(t); matched {
 			b.link(src.ref, t.ref, Reason{Name: reason, Class: SelectorLink})
+			pair := edgeKey{src.ref, t.ref}
+			b.sure[pair] = b.sure[pair] || surely || b.fromCluster
 		}
 	}
 }
@@ -254,23 +285,38 @@ func isOrdinal(s string) bool {
 	return s != "" && (s == "0" || s[0] != '0') && strings.Trim(s, "0123456789") == ""
 }
 
-// matches reports whether the selector matches a pod that t can have.
-func (q podQuery) matches(t selectorTarget) bool {
+// matches reports whether the selector matches, as written, a pod that t can
+// have. surely is set when it matches one however every "${...}" is filled in.
+func (q podQuery) matches(t selectorTarget) (matched, surely bool) {
 	if t.statefulSet == "" || len(q.ordinals) == 0 {
-		return q.selector.Matches(t.labels)
+		matched = q.selector.Matches(t.labels)
+		return matched, matched && q.surelyMatches(t.written)
 	}
-	if len(q.owners) > 0 && !slices.Contains(q.owners, t.statefulSet) {
-		return false
+	if len(q.owners) > 0 && !slices.Contains(q.owners, t.statefulSet) || !q.template.Matches(t.labels) {
+		return false, false
 	}
-	return q.template.Matches(t.labels) && slices.ContainsFunc(q.ordinals, func(ordinal string) bool {
+	for _, ordinal := range q.ordinals {
 		q.pod[podNameLabel], q.pod[podIndexLabel] = t.statefulSet+"-"+ordinal, ordinal
-		return q.numbered.Matches(q.pod)
-	})
+		if !q.numbered.Matches(q.pod) {
+			continue
+		}
+		matched = true
+		numbered := labels.Set{podNameLabel: t.writtenName + "-" + ordinal, podIndexLabel: ordinal}
+		if q.surelyMatches(labels.Merge(t.written, numbered)) {
+			return true, true
+		}
+	}
+	return matched, false
+}
+
+func (q podQuery) surelyMatches(pod labels.Set) bool {
+	_, surely := MatchFilled(q.selector, pod, MayBeSame)
+	return surely
 }
 
 // serviceSelector selects nothing for a Service without a selector, and for an
 // ExternalName Service, whose selector Kubernetes ignores.
-func serviceSelector(svc *unstructured.Unstructured) (labels.Selector, error) {
+func serviceSelector(svc *unstructured.Unstructured, literal bool) (labels.Selector, error) {
 	if svcType, _, _ := unstructured.NestedString(svc.Object, "spec", "type"); svcType == "ExternalName" {
 		return labels.Nothing(), nil
 	}
@@ -289,7 +335,7 @@ func serviceSelector(svc *unstructured.Unstructured) (labels.Selector, error) {
 	if len(set) == 0 {
 		return labels.Nothing(), nil
 	}
-	var words standIns
+	words := standIns{literal: literal}
 	for key, value := range set {
 		set[key] = words.of(value)
 	}
@@ -298,17 +344,19 @@ func serviceSelector(svc *unstructured.Unstructured) (labels.Selector, error) {
 
 // pdbSelector follows the API versions: a nil selector matches no pods, and an
 // empty one matches none in policy/v1beta1 but all in policy/v1.
-func pdbSelector(pdb *unstructured.Unstructured) (labels.Selector, error) {
+func pdbSelector(pdb *unstructured.Unstructured, literal bool) (labels.Selector, error) {
 	raw, _, _ := unstructured.NestedFieldNoCopy(pdb.Object, "spec", "selector")
 	if m, ok := raw.(map[string]any); ok && len(m) == 0 && pdb.GetAPIVersion() == "policy/v1beta1" {
 		return labels.Nothing(), nil
 	}
-	return labelSelector(pdb, labels.Nothing(), "spec", "selector")
+	return labelSelector(pdb, literal, labels.Nothing(), "spec", "selector")
 }
 
 // labelSelector decodes the metav1.LabelSelector at path. absent is used when
-// the field is missing or null.
-func labelSelector(obj *unstructured.Unstructured, absent labels.Selector, path ...string) (labels.Selector, error) {
+// the field is missing or null, and literal is that of standIns.
+func labelSelector(
+	obj *unstructured.Unstructured, literal bool, absent labels.Selector, path ...string,
+) (labels.Selector, error) {
 	raw, _, err := unstructured.NestedFieldNoCopy(obj.Object, path...)
 	if err != nil {
 		return nil, shapeError(obj.Object, path...)
@@ -324,7 +372,7 @@ func labelSelector(obj *unstructured.Unstructured, absent labels.Selector, path 
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &ls); err != nil {
 		return nil, fmt.Errorf(".%s has a field of the wrong type%s", strings.Join(path, "."), quoteAdvice)
 	}
-	var words standIns
+	words := standIns{literal: literal}
 	for key, value := range ls.MatchLabels {
 		ls.MatchLabels[key] = words.of(value)
 	}

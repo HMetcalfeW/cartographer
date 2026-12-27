@@ -563,11 +563,14 @@ func isOwner(r dependency.Reason) bool { return r.Class == dependency.OwnerLink 
 
 func isSelector(r dependency.Reason) bool { return r.Class == dependency.SelectorLink }
 
+// namesFilledLater reports whether a "${...}" is still to be filled in. A
+// cluster, or another complete input, holds every name as it is.
+func (c *checker) namesFilledLater() bool { return c.opts.Read == nil && !c.opts.Complete }
+
 // filledLater reports whether name is filled in before a cluster sees it, so
-// that it cannot be judged. A cluster, or another complete input, holds every
-// name as it is.
+// that it cannot be judged.
 func (c *checker) filledLater(name string) bool {
-	return c.opts.Read == nil && !c.opts.Complete && isPlaceholder(name)
+	return c.namesFilledLater() && isPlaceholder(name)
 }
 
 // partFilledLater reports whether f is about a key, port or listener whose name
@@ -580,7 +583,7 @@ func (c *checker) partFilledLater(f Finding) bool {
 // asked names. A name that is asked for with a "${...}" is matched as it is
 // written.
 func (c *checker) matches(declared, asked string) bool {
-	return declared == asked || c.filledLater(declared) && !isPlaceholder(asked) && couldBecome(declared, asked)
+	return declared == asked || c.filledLater(declared) && !isPlaceholder(asked) && dependency.CouldBecome(declared, asked)
 }
 
 // created reports whether something in the input makes r. That says nothing of a

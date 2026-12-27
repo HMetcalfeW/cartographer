@@ -105,12 +105,13 @@ func writesNoNamespace(r dependency.Ref, obj *unstructured.Unstructured) bool {
 // leaves, may choose one of pods once every "${...}" is filled in. It looks where
 // the graph does.
 func (c *checker) mayChoose(selector labels.Selector, namespace string, unwritten bool, pods []podSource) bool {
-	if c.opts.AsWritten {
+	if c.opts.AsWritten || !c.namesFilledLater() {
 		return false
 	}
 	return slices.ContainsFunc(pods, func(p podSource) bool {
-		may, _ := dependency.MatchFilled(selector, p.labels, c.mayBeSame)
-		return may && (unwritten || p.unwritten || p.namespace == namespace)
+		may, surely := dependency.MatchFilled(selector, p.labels, dependency.MayBeSame)
+		// The graph did not link one that matches however it is filled in.
+		return may && !surely && (unwritten || p.unwritten || p.namespace == namespace)
 	})
 }
 
@@ -122,7 +123,7 @@ func unmatchedSelectors(g *dependency.Graph, from dependency.Ref, linked map[sel
 	var found []labels.Selector
 	for _, obj := range g.Objects(from) {
 		// Build has already warned about a selector that cannot be read.
-		selector, reason, err := dependency.PodSelector(obj)
+		selector, reason, err := g.PodSelector(obj)
 		if err != nil || reason == "" || linked[selecting{from, reason}] {
 			continue
 		}

@@ -36,6 +36,47 @@ func PlaceholderSpans(s string) [][2]int {
 	}
 }
 
+// MayBeSame reports whether two names may be the same once every "${...}" of
+// them is filled in. Where neither has one, that is whether they are.
+func MayBeSame(a, b string) bool {
+	switch x, y := len(PlaceholderSpans(a)) > 0, len(PlaceholderSpans(b)) > 0; {
+	case x && y:
+		return endsMayBeSame(a, b)
+	case x:
+		return CouldBecome(a, b)
+	case y:
+		return CouldBecome(b, a)
+	}
+	return a == b
+}
+
+// CouldBecome reports whether declared can turn into asked when each "${...}" of
+// it is filled in, with any text or none. A name without one cannot.
+func CouldBecome(declared, asked string) bool {
+	spans := PlaceholderSpans(declared)
+	if len(spans) == 0 {
+		return false
+	}
+	rest, fits := strings.CutPrefix(asked, declared[:spans[0][0]])
+	for i := 1; fits && i < len(spans); i++ {
+		_, rest, fits = strings.Cut(rest, declared[spans[i-1][1]:spans[i][0]])
+	}
+	return fits && strings.HasSuffix(rest, declared[spans[len(spans)-1][1]:])
+}
+
+// endsMayBeSame reports whether two names that each have a "${...}" may be the
+// same. What either has between two of them, one of the other can take.
+func endsMayBeSame(a, b string) bool {
+	ends := func(s string) (head, tail string) {
+		spans := PlaceholderSpans(s)
+		return s[:spans[0][0]], s[spans[len(spans)-1][1]:]
+	}
+	headA, tailA := ends(a)
+	headB, tailB := ends(b)
+	return (strings.HasPrefix(headA, headB) || strings.HasPrefix(headB, headA)) &&
+		(strings.HasSuffix(tailA, tailB) || strings.HasSuffix(tailB, tailA))
+}
+
 // standIn writes each "${...}" of a label value as a plain word, the same one for
 // the same text, so that apimachinery takes the value and compares it as it is
 // written. words holds each word and what it stands for. A value that is invalid
@@ -77,21 +118,28 @@ func standInLabels(set labels.Set) {
 	}
 }
 
-// standIns collects the words that stand in the values of one selector.
-type standIns []string
+// standIns collects the words that stand in the values of one selector. literal
+// keeps each value as it is, as a cluster holds it.
+type standIns struct {
+	literal bool
+	words   []string
+}
 
 func (w *standIns) of(value string) string {
+	if w.literal {
+		return value
+	}
 	plain, words := standIn(value)
-	*w = append(*w, words...)
+	w.words = append(w.words, words...)
 	return plain
 }
 
 // selector makes s, built of stand-ins, read as the input wrote it, and err too.
 func (w standIns) selector(s labels.Selector, err error) (labels.Selector, error) {
-	if len(w) == 0 {
+	if len(w.words) == 0 {
 		return s, err
 	}
-	written := strings.NewReplacer(w...)
+	written := strings.NewReplacer(w.words...)
 	if err != nil {
 		return nil, errors.New(written.Replace(err.Error()))
 	}
@@ -107,10 +155,10 @@ type writtenSelector struct {
 
 func (s writtenSelector) String() string { return s.written.Replace(s.Selector.String()) }
 
-// MatchFilled matches selector, from PodSelector or MonitorSelector, with the
-// labels of set once every "${...}" of the two is filled in. same says whether a
-// value of the selector and one of a label may then be the same. may is false
-// when no filling in makes selector match, and surely when some makes it not.
+// MatchFilled matches selector, from PodSelector, with the labels of set once
+// every "${...}" of the two is filled in. same says whether a value of the
+// selector and one of a label may then be the same. may is false when no filling
+// in makes selector match, and surely when some makes it not.
 func MatchFilled(selector labels.Selector, set labels.Set, same func(asked, has string) bool) (may, surely bool) {
 	written := func(value string) string { return value }
 	if s, ok := selector.(writtenSelector); ok {

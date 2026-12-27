@@ -208,3 +208,95 @@ func TestChanges_PlaceholderSelector(t *testing.T) {
 		assert.Empty(t, fixed)
 	})
 }
+
+// A monitor selects by the labels that the graph gave its pods, some of which no
+// template shows. Only a "${...}" leaves in doubt whether it does.
+func TestRun_MonitorRuntimeLabels(t *testing.T) {
+	workload := func(apiVersion, kind, name, app string) string {
+		return "apiVersion: " + apiVersion + "\nkind: " + kind + "\nmetadata: {name: " + fmt.Sprintf("%q", name) +
+			", namespace: shop}\nspec: {template: {metadata: {labels: {app: " + app + "}}, spec: " +
+			listening("http") + "}}"
+	}
+	statefulSet := workload("apps/v1", "StatefulSet", "web", "web")
+	job := workload("batch/v1", "Job", "web", "web")
+	notIn := func(key, value string) string {
+		return "{matchExpressions: [{key: " + key + ", operator: NotIn, values: [" + value + "]}]}"
+	}
+
+	for _, tt := range []struct {
+		name, selector, pods, to string
+		why                      string
+	}{
+		{name: "pod index", selector: `{matchLabels: {apps.kubernetes.io/pod-index: "0"}}`,
+			pods: statefulSet, to: "shop/StatefulSet/web"},
+		{name: "pod name beside a template label",
+			selector: "{matchLabels: {app: web, statefulset.kubernetes.io/pod-name: web-2}}",
+			pods:     statefulSet, to: "shop/StatefulSet/web"},
+		{name: "NotIn of one pod", selector: notIn("statefulset.kubernetes.io/pod-name", "web-0"),
+			pods: statefulSet, to: "shop/StatefulSet/web"},
+		{name: "job name", selector: "{matchLabels: {job-name: web}}", pods: job, to: "shop/Job/web"},
+		{name: "prefixed job name", selector: "{matchLabels: {batch.kubernetes.io/job-name: web}}",
+			pods: job, to: "shop/Job/web"},
+		{name: "the same text beside a pod index",
+			selector: `{matchLabels: {app: "${APP}", apps.kubernetes.io/pod-index: "0"}}`,
+			pods:     workload("apps/v1", "StatefulSet", "web", `"${APP}"`), to: "shop/StatefulSet/web"},
+		{name: "NotIn of a filled in pod name",
+			selector: notIn("statefulset.kubernetes.io/pod-name", `"${X}"`),
+			pods:     statefulSet, to: "shop/StatefulSet/web", why: "placeholder"},
+		{name: "NotIn of a filled in job name", selector: notIn("job-name", `"${X}"`),
+			pods: job, to: "shop/Job/web", why: "placeholder"},
+		{name: "a filled in label beside a pod index",
+			selector: "{matchExpressions: [{key: app, operator: NotIn, values: [db]}," +
+				" {key: apps.kubernetes.io/pod-index, operator: Exists}]}",
+			pods: workload("apps/v1", "StatefulSet", "web", `"${APP}"`), to: "shop/StatefulSet/web",
+			why: "placeholder"},
+		// However the name is filled in, another pod of it is left.
+		{name: "NotIn of one pod of a filled in StatefulSet",
+			selector: notIn("statefulset.kubernetes.io/pod-name", "db-0"),
+			pods:     workload("apps/v1", "StatefulSet", "${N}", "web"), to: "shop/StatefulSet/${N}"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := monitorOf("PodMonitor", "shop",
+				"{selector: "+tt.selector+", podMetricsEndpoints: [{port: metrics}]}")
+			f := check.Finding{From: "shop/PodMonitor.monitoring.coreos.com/m", To: tt.to,
+				Reason: "selector", Port: "metrics"}
+
+			assertOutcome(t, check.Run(build(t, m, tt.pods), check.Options{}), f, tt.why)
+
+			// One that has the port is not at fault, whatever is in doubt.
+			named := monitorOf("PodMonitor", "shop",
+				"{selector: "+tt.selector+", podMetricsEndpoints: [{port: http}]}")
+			report := check.Run(build(t, named, tt.pods), check.Options{})
+			assertFindings(t, report)
+			assertSkips(t, report)
+		})
+	}
+}
+
+// Kubernetes reads a null label as an empty one, and so does the graph.
+func TestRun_MonitorOfNullLabel(t *testing.T) {
+	svc := "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop, labels: {app: web, note: null}}\n" +
+		"spec: {ports: [{port: 80}]}"
+
+	assertFindings(t, check.Run(build(t, serviceMonitor("metrics"), svc), check.Options{}),
+		check.Finding{From: "shop/ServiceMonitor.monitoring.coreos.com/m", To: "shop/Service/web",
+			Reason: "selector", Port: "metrics"})
+}
+
+// A declaration without a namespace looks in every one, but the other one of the
+// same object does not. A pod elsewhere makes no plain selector a placeholder.
+func TestRun_SelectorOfTwoDeclarations(t *testing.T) {
+	bare := "apiVersion: v1\nkind: Service\nmetadata: {name: api}\nspec: {selector: {app: other}}"
+	written := "apiVersion: v1\nkind: Service\nmetadata: {name: api, namespace: default}\n" +
+		"spec: {selector: {app: web}}"
+	pod := "apiVersion: v1\nkind: Pod\nmetadata: {name: p, namespace: elsewhere, labels: {app: web}}\n" +
+		"spec: {containers: [{name: c}]}"
+	local := "apiVersion: v1\nkind: Pod\nmetadata: {name: q, namespace: default, labels: {app: db}}\n" +
+		"spec: {containers: [{name: c}]}"
+
+	report := check.Run(build(t, written, bare, pod, local), selectors)
+
+	assertFindings(t, report,
+		emptySelector("default/Service/api", "app=other"), emptySelector("default/Service/api", "app=web"))
+	assertSkips(t, report)
+}

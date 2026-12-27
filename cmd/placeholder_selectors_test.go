@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -123,4 +126,160 @@ metadata: {name: p, namespace: shop, labels: {app: "${APP}"}}
 	code, stdout, stderr = run(t, named, "diff", writeTestInput(t, named), "-")
 	assert.Equal(t, exitOK, code, stderr)
 	assert.NotContains(t, stdout, line)
+}
+
+// runtimeMonitors select by labels that are set on running pods, and name a port
+// that no container has.
+const runtimeMonitors = `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: web, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: web}}
+    spec: {containers: [{name: c, image: a:1, ports: [{name: http, containerPort: 80}]}]}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: migrate, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: migrate}}
+    spec: {containers: [{name: c, image: a:1, ports: [{name: http, containerPort: 80}]}]}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: index, namespace: shop}
+spec: {selector: {matchLabels: {apps.kubernetes.io/pod-index: "0"}}, podMetricsEndpoints: [{port: metrics}]}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: named, namespace: shop}
+spec: {selector: {matchLabels: {statefulset.kubernetes.io/pod-name: web-0}}, podMetricsEndpoints: [{port: metrics}]}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: job, namespace: shop}
+spec: {selector: {matchLabels: {job-name: migrate}}, podMetricsEndpoints: [{port: metrics}]}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: unsure, namespace: shop}
+spec:
+  selector:
+    matchLabels: {app: web}
+    matchExpressions: [{key: statefulset.kubernetes.io/pod-name, operator: NotIn, values: ["${X}"]}]
+  podMetricsEndpoints: [{port: metrics}]
+`
+
+func TestCheckCommand_MonitorRuntimeLabels(t *testing.T) {
+	code, stdout, stderr := run(t, runtimeMonitors, "check", "-")
+
+	require.Equal(t, exitFound, code, stderr)
+	assert.Empty(t, stderr)
+	for _, line := range []string{
+		"shop/PodMonitor.monitoring.coreos.com/index -> shop/StatefulSet/web",
+		"shop/PodMonitor.monitoring.coreos.com/named -> shop/StatefulSet/web",
+		"shop/PodMonitor.monitoring.coreos.com/job -> shop/Job/migrate",
+	} {
+		assert.Contains(t, stdout, line+" (selector): port metrics not in input")
+	}
+	assert.NotContains(t, stdout, "shop/PodMonitor.monitoring.coreos.com/unsure -> ")
+	assert.Contains(t, stdout, "1 skipped (1 placeholder)")
+}
+
+// clusterOf makes a cluster with the StatefulSet shop/web, whose pods have the
+// label app=web, and the PodMonitor shop/m with the selector.
+func clusterOf(t *testing.T, selector string) {
+	t.Helper()
+	isolate(t)
+	serveCustom(t, map[string]string{
+		"statefulsets": `{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"web","namespace":"shop"},` +
+			`"spec":{"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c",` +
+			`"ports":[{"name":"http","containerPort":80}]}]}}}}`,
+		"podmonitors": `{"apiVersion":"monitoring.coreos.com/v1","kind":"PodMonitor",` +
+			`"metadata":{"name":"m","namespace":"shop"},` +
+			`"spec":{"selector":` + selector + `,"podMetricsEndpoints":[{"port":"metrics"}]}}`,
+		"services": `{"apiVersion":"v1","kind":"Service","metadata":{"name":"api","namespace":"shop"},` +
+			`"spec":{"selector":{"app":"${X}"}}}`,
+	}, map[string]http.HandlerFunc{
+		"/apis": answer(http.StatusOK, `{"kind":"APIGroupDiscoveryList","items":[`+
+			discoveryGroupOf("monitoring.coreos.com", "podmonitors", "PodMonitor", "Namespaced")+`]}`),
+	})
+}
+
+// clusterArgs are the flags that read the cluster of clusterOf, whose monitors
+// only the rules of a refs file ask for.
+func clusterArgs(t *testing.T) []string {
+	t.Helper()
+	refs := writeRefs(t, "nameReference:\n- {kind: ConfigMap, fieldSpecs: "+
+		"[{kind: PodMonitor, group: monitoring.coreos.com, path: spec/x}]}\n")
+	return []string{"--cluster", "-A", "--refs", refs}
+}
+
+func TestCheckCommand_Cluster_MonitorRuntimeLabels(t *testing.T) {
+	clusterOf(t, `{"matchLabels":{"apps.kubernetes.io/pod-index":"0"}}`)
+
+	code, stdout, stderr := call("", append([]string{"check"}, clusterArgs(t)...)...)
+
+	require.Equal(t, exitFound, code, stderr)
+	assert.Contains(t, stdout,
+		"shop/PodMonitor.monitoring.coreos.com/m -> shop/StatefulSet/web (selector): port metrics not in input")
+}
+
+// A cluster holds every value as it is, so one with "${...}" is as invalid as
+// any other.
+func TestCheckCommand_Cluster_LiteralSelectors(t *testing.T) {
+	for name, selector := range map[string]string{
+		"matchLabels": `{"matchLabels":{"app":"${X}"}}`,
+		"NotIn":       `{"matchExpressions":[{"key":"app","operator":"NotIn","values":["${X}"]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			clusterOf(t, selector)
+
+			code, stdout, stderr := call("", append([]string{"check", "--selectors"}, clusterArgs(t)...)...)
+
+			assert.Equal(t, exitOK, code, stdout)
+			assert.NotContains(t, stdout, "shop/StatefulSet/web")
+			assert.NotContains(t, stdout, "shop/Service/api")
+			for _, id := range []string{"shop/PodMonitor.monitoring.coreos.com/m", "shop/Service/api"} {
+				assert.Regexp(t, `Ignoring invalid selector.*id=`+id, stderr)
+			}
+		})
+	}
+}
+
+func TestAnalyzeCommand_Cluster_LiteralSelectors(t *testing.T) {
+	linked := map[string]string{
+		"dot":     `-> "shop/StatefulSet/web"`,
+		"mermaid": "-.->",
+		"json":    `"to": "shop/StatefulSet/web"`,
+		"svg":     "&#45;&gt;shop/StatefulSet/web</title>",
+	}
+	for _, format := range allFormats {
+		for name, tt := range map[string]struct {
+			selector string
+			drawn    bool
+		}{
+			"filled": {`{"matchExpressions":[{"key":"app","operator":"NotIn","values":["${X}"]}]}`, false},
+			"plain":  {`{"matchLabels":{"app":"web"}}`, true},
+		} {
+			t.Run(format+" "+name, func(t *testing.T) {
+				clusterOf(t, tt.selector)
+				args := clusterArgs(t)
+				file := filepath.Join(t.TempDir(), "graph."+format)
+
+				code, _, stderr := call("", append([]string{"analyze", "-o", format, "--out", file}, args...)...)
+
+				require.Equal(t, exitOK, code, stderr)
+				assert.Equal(t, !tt.drawn, strings.Contains(stderr,
+					`msg="Ignoring invalid selector" id=shop/PodMonitor.monitoring.coreos.com/m`), stderr)
+				output, err := os.ReadFile(file)
+				require.NoError(t, err)
+				if format == "png" {
+					return
+				}
+				assert.Equal(t, tt.drawn, strings.Contains(string(output), linked[format]), string(output))
+			})
+		}
+	}
 }

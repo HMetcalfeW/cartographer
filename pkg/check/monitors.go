@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
@@ -42,7 +41,8 @@ func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
 		if n.GroupKind == podMonitorKind {
 			blame, unread = c.blameSources(g, linked), unread || !c.readsPodSources()
 		}
-		unsure := !c.surelySelects(g, objs, linked)
+		surely := func(to dependency.Ref) bool { return g.SurelySelects(n.Ref, to) }
+		unsure := c.namesFilledLater() && !slices.ContainsFunc(linked, surely)
 		for _, name := range scrapedPorts(objs, field) {
 			at := blame(name)
 			if len(at) == 0 {
@@ -56,34 +56,6 @@ func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
 		}
 	}
 	return found
-}
-
-// surelySelects reports whether a monitor selects one of linked however every
-// "${...}" is filled in. A NotIn that was compared as written may not.
-func (c *checker) surelySelects(
-	g *dependency.Graph, monitors []*unstructured.Unstructured, linked []dependency.Ref,
-) bool {
-	for _, monitor := range monitors {
-		// Build has already warned about a selector that cannot be read.
-		selector, err := dependency.MonitorSelector(monitor)
-		if err != nil {
-			continue
-		}
-		surely := func(r dependency.Ref) bool {
-			return slices.ContainsFunc(g.Objects(r), func(obj *unstructured.Unstructured) bool {
-				set := labels.Set(obj.GetLabels())
-				if r.GroupKind != serviceKind {
-					set, _, _ = dependency.PodLabels(obj)
-				}
-				_, surely := dependency.MatchFilled(selector, set, c.mayBeSame)
-				return surely
-			})
-		}
-		if slices.ContainsFunc(linked, surely) {
-			return true
-		}
-	}
-	return false
 }
 
 // scrapedPorts returns the port names of the endpoints in field. A targetPort or

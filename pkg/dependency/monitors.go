@@ -29,14 +29,7 @@ func (b *builder) addServiceTarget(ref Ref, obj *unstructured.Unstructured) {
 			"id", ref.ID(), "error", shapeError(obj.Object, path...))
 		return
 	}
-	standInLabels(set)
-	b.targets = append(b.targets,
-		selectorTarget{ref: ref, service: true, unwritten: unwritten(ref, obj), labels: set})
-}
-
-// MonitorSelector returns the selector of a ServiceMonitor or PodMonitor.
-func MonitorSelector(monitor *unstructured.Unstructured) (labels.Selector, error) {
-	return labelSelector(monitor, labels.Everything(), "spec", "selector")
+	b.record(selectorTarget{ref: ref, service: true, unwritten: unwritten(ref, obj), labels: set})
 }
 
 // addMonitorEdges links a ServiceMonitor to the Services it selects, and a
@@ -48,7 +41,7 @@ func (b *builder) addMonitorEdges(src source, obj *unstructured.Unstructured) {
 	if gk != serviceMonitorKind && gk != podMonitorKind {
 		return
 	}
-	selector, err := MonitorSelector(obj)
+	selector, err := labelSelector(obj, b.fromCluster, labels.Everything(), "spec", "selector")
 	if err != nil {
 		slog.Warn("Ignoring invalid selector", "id", src.ref.ID(), "error", err)
 		return

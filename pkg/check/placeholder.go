@@ -85,20 +85,6 @@ func (r Report) writes(f Finding, name string) bool {
 	return r.laterWritten[name] || r.claimStems[stem] && err == nil && strconv.Itoa(n) == ordinal
 }
 
-// couldBecome reports whether declared can turn into asked when each "${...}" of
-// it is filled in, with any text or none. A name without one cannot.
-func couldBecome(declared, asked string) bool {
-	spans := dependency.PlaceholderSpans(declared)
-	if len(spans) == 0 {
-		return false
-	}
-	rest, fits := strings.CutPrefix(asked, declared[:spans[0][0]])
-	for i := 1; fits && i < len(spans); i++ {
-		_, rest, fits = strings.Cut(rest, declared[spans[i-1][1]:spans[i][0]])
-	}
-	return fits && strings.HasSuffix(rest, declared[spans[len(spans)-1][1]:])
-}
-
 // maskPlaceholders returns s with each "${...}" written over, byte for byte, so
 // that nothing inside one is taken for a separator.
 func maskPlaceholders(s string) string {
@@ -109,31 +95,4 @@ func maskPlaceholders(s string) string {
 		}
 	}
 	return string(masked)
-}
-
-// mayBeSame reports whether two names may be the same once every "${...}" of
-// them is filled in. Where neither is, that is whether they are.
-func (c *checker) mayBeSame(a, b string) bool {
-	switch x, y := c.filledLater(a), c.filledLater(b); {
-	case x && y:
-		return endsMayBeSame(a, b)
-	case x:
-		return couldBecome(a, b)
-	case y:
-		return couldBecome(b, a)
-	}
-	return a == b
-}
-
-// endsMayBeSame reports whether two names that each have a "${...}" may be the
-// same. What either has between two of them, one of the other can take.
-func endsMayBeSame(a, b string) bool {
-	ends := func(s string) (head, tail string) {
-		spans := dependency.PlaceholderSpans(s)
-		return s[:spans[0][0]], s[spans[len(spans)-1][1]:]
-	}
-	headA, tailA := ends(a)
-	headB, tailB := ends(b)
-	return (strings.HasPrefix(headA, headB) || strings.HasPrefix(headB, headA)) &&
-		(strings.HasSuffix(tailA, tailB) || strings.HasSuffix(tailB, tailA))
 }

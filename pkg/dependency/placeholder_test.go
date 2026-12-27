@@ -2,15 +2,16 @@ package dependency_test
 
 import (
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/HMetcalfeW/cartographer/internal/logtest"
 	"github.com/HMetcalfeW/cartographer/pkg/dependency"
 )
 
@@ -231,24 +232,117 @@ func TestMatchFilled(t *testing.T) {
 	}
 }
 
-func TestMonitorSelector(t *testing.T) {
-	monitor := func(spec string) *unstructured.Unstructured {
-		return parseOne(t, shopManifest("monitoring.coreos.com/v1", "ServiceMonitor", "m", "{}", spec))
-	}
-	selector, err := dependency.MonitorSelector(monitor(`{selector: {matchLabels: {app: "${APP}"}}}`))
-	require.NoError(t, err)
-	assert.Equal(t, "app=${APP}", selector.String())
-	everything, err := dependency.MonitorSelector(monitor("{}"))
-	require.NoError(t, err)
-	assert.True(t, everything.Matches(labels.Set{"app": "web"}))
-	_, err = dependency.MonitorSelector(monitor(`{selector: {matchLabels: {app: "my ${APP}"}}}`))
-	assert.ErrorContains(t, err, `"my ${APP}"`)
-}
-
 func TestPodSelector_PlaceholderRejected(t *testing.T) {
 	// Exists takes no values, and the error quotes those that it was given.
 	policy := shopPolicy(`{matchExpressions: [{key: app, operator: Exists, values: ["${APP}"]}]}`)
 	_, _, err := dependency.PodSelector(parseOne(t, policy))
 	require.ErrorContains(t, err, `"${APP}"`)
 	assert.NotContains(t, err.Error(), "zz")
+}
+
+func TestMayBeSame(t *testing.T) {
+	for _, tt := range []struct {
+		a, b string
+		want bool
+	}{
+		{"web", "web", true},
+		{"web", "db", false},
+		{"api-${E}", "api-prod", true},
+		{"api-prod", "api-${E}", true},
+		{"api-${E}", "web", false},
+		{"a-${X}", "${Y}-z", true},
+		{"a-${X}", "b-${Y}", false},
+	} {
+		assert.Equal(t, tt.want, dependency.MayBeSame(tt.a, tt.b), "%s %s", tt.a, tt.b)
+	}
+	assert.True(t, dependency.CouldBecome("${A}-b-${C}", "a-b-c"))
+	assert.False(t, dependency.CouldBecome("web", "web"))
+}
+
+func TestGraph_SurelySelects(t *testing.T) {
+	statefulSet := shopManifest("apps/v1", "StatefulSet", "web", "{}", `{template: {metadata: {labels: {app: web}}}}`)
+	job := shopManifest("batch/v1", "Job", "web", "{}", `{template: {metadata: {labels: {app: web}}}}`)
+	monitor := func(selector string) string {
+		return shopManifest("monitoring.coreos.com/v1", "PodMonitor", "m", "{}", "{selector: "+selector+"}")
+	}
+	notIn := func(key, value string) string {
+		return "{matchExpressions: [{key: " + key + ", operator: NotIn, values: [" + value + "]}]}"
+	}
+	from := dependency.Ref{
+		Group: "monitoring.coreos.com", Kind: "PodMonitor", Namespace: "shop", Name: "m",
+	}
+
+	for _, tt := range []struct {
+		name, selector, target, kind string
+		surely                       bool
+	}{
+		{"a plain label", "{matchLabels: {app: web}}", job, "Job", true},
+		{"a job name", "{matchLabels: {job-name: web}}", job, "Job", true},
+		{"a pod name", "{matchLabels: {statefulset.kubernetes.io/pod-name: web-3}}", statefulSet, "StatefulSet", true},
+		{"a pod index", `{matchLabels: {apps.kubernetes.io/pod-index: "3"}}`, statefulSet, "StatefulSet", true},
+		{"NotIn a filled in value", notIn("app", `"${X}"`), job, "Job", false},
+		{"NotIn a filled in pod index", notIn("apps.kubernetes.io/pod-index", `"${X}"`),
+			statefulSet, "StatefulSet", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, monitor(tt.selector)+"---\n"+tt.target, dependency.Options{})
+			to := dependency.Ref{
+				Group: "apps", Kind: tt.kind, Namespace: "shop", Name: "web",
+			}
+			if tt.kind == "Job" {
+				to.Group = "batch"
+			}
+			require.Len(t, g.Edges, 1)
+			require.Equal(t, to, g.Edges[0].To)
+
+			assert.Equal(t, tt.surely, g.SurelySelects(from, to))
+			assert.Equal(t, tt.surely, g.Neighborhood([]dependency.Ref{from}, 1).SurelySelects(from, to))
+			// Nothing links them this way round, so nothing is in doubt.
+			assert.True(t, g.SurelySelects(to, from))
+		})
+	}
+}
+
+func TestBuild_FromClusterReadsSelectorsLiterally(t *testing.T) {
+	pod := shopPod("p", `{app: web}`)
+	service := shopService(`{selector: {app: "${APP}"}}`)
+	policy := shopPolicy(`{matchExpressions: [{key: app, operator: NotIn, values: ["${APP}"]}]}`)
+	monitor := shopManifest("monitoring.coreos.com/v1", "PodMonitor", "m", "{}",
+		`{selector: {matchLabels: {app: "${APP}"}}}`)
+	manifest := pod + "---\n" + service + "---\n" + policy + "---\n" + monitor
+
+	for _, tt := range []struct {
+		name            string
+		fromCluster     bool
+		edges, warnings int
+	}{
+		// The Service and the monitor ask for a value that no label has.
+		{"files", false, 1, 0},
+		{"a cluster", true, 0, 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := logtest.Capture(t, slog.LevelWarn)
+
+			g := buildYAML(t, manifest, dependency.Options{FromCluster: tt.fromCluster})
+
+			assert.Len(t, g.Edges, tt.edges)
+			assert.Len(t, logs.Records(), tt.warnings)
+			_, _, err := g.PodSelector(parseOne(t, service))
+			assert.Equal(t, tt.fromCluster, err != nil, "%v", err)
+		})
+	}
+}
+
+func TestBuild_MonitorPlaceholder(t *testing.T) {
+	monitor := func(value string) string {
+		return shopManifest("monitoring.coreos.com/v1", "PodMonitor", "m", "{}",
+			"{selector: {matchLabels: {app: "+value+"}}}")
+	}
+	pod := shopPod("p", `{app: "${APP}"}`)
+
+	assert.Len(t, buildYAML(t, monitor(`"${APP}"`)+"---\n"+pod, dependency.Options{}).Edges, 1)
+
+	warnings := buildWarnings(t, monitor(`"my ${APP}"`))
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0].err, `"my ${APP}"`)
 }
