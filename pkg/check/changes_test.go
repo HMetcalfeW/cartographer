@@ -335,6 +335,14 @@ func TestChanges_Protocols(t *testing.T) {
 		{"UDP stays broken", side{tcp + ", " + udp, onTCP}, side{tcp + ", " + udp, onTCP}, nil, nil},
 		{"UDP breaks", side{tcp + ", " + udp, onTCP + ", " + onUDP}, side{tcp + ", " + udp, onTCP},
 			[]string{onlyUDP}, nil},
+		{"the Service starts to ask for UDP as the name comes back for TCP", side{tcp, none},
+			side{tcp + ", " + udp, onTCP}, []string{onlyUDP}, []string{whole}},
+		{"the Service stops asking for UDP as the name goes", side{tcp + ", " + udp, onTCP}, side{tcp, none},
+			[]string{whole}, []string{onlyUDP}},
+		{"a protocol that could not be told may have been UDP", side{unknown, none},
+			side{udp + ", " + unknown, onTCP}, nil, []string{whole}},
+		{"a protocol that cannot be told may still be UDP", side{udp + ", " + unknown, onTCP},
+			side{unknown, none}, []string{whole}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

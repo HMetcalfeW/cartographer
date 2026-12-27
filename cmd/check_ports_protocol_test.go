@@ -278,6 +278,78 @@ func TestDiffCommand_PortProtocolsOfOneName(t *testing.T) {
 	}
 }
 
+// A name that was missing altogether says nothing of a protocol that the Service
+// did not ask for, or no longer asks for.
+func TestDiffCommand_PortProtocolNotAsked(t *testing.T) {
+	const (
+		reference = "shop/Service/dns -> shop/Deployment/dns (selector): "
+		whole     = "port dns not in input"
+		udp       = "UDP port dns not in input"
+		udpPort   = "    - {name: udp, port: 53, protocol: UDP, targetPort: dns}\n"
+		onTCP     = "{name: dns, containerPort: 53}"
+		absent    = "{name: other, containerPort: 53}"
+	)
+	tcpService := func(container string) string {
+		return writeTestInput(t, strings.Replace(bothProtocols(container), udpPort, "", 1))
+	}
+	var (
+		tcpAbsent  = tcpService(absent)
+		tcpServed  = tcpService(onTCP)
+		bothOnTCP  = writeTestInput(t, bothProtocols(onTCP))
+		bothAbsent = writeTestInput(t, bothProtocols(absent))
+	)
+
+	tests := []struct {
+		name, before, after string
+		broken, fixed       []string
+	}{
+		{"UDP is new as the name comes back for TCP", tcpAbsent, bothOnTCP, []string{udp}, []string{whole}},
+		{"UDP goes as the name does", bothOnTCP, tcpAbsent, []string{whole}, []string{udp}},
+		{"UDP is new and the name stays missing", tcpAbsent, bothAbsent, nil, nil},
+		{"the name comes back for the only protocol", tcpAbsent, tcpServed, nil, []string{whole}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Run("text", func(t *testing.T) {
+				out := assertDiff(t, exitFound, "", tt.before, tt.after)
+
+				assert.Equal(t, len(tt.broken), strings.Count(out, "! broken reference "))
+				assert.Equal(t, len(tt.fixed), strings.Count(out, "* fixed reference "))
+				for _, problem := range tt.broken {
+					assert.Contains(t, out, "! broken reference "+reference+problem+"\n")
+				}
+				for _, problem := range tt.fixed {
+					assert.Contains(t, out, "* fixed reference "+reference+problem+"\n")
+				}
+			})
+
+			t.Run("json", func(t *testing.T) {
+				var doc struct{ Broken, Fixed []struct{ Protocol string } }
+				decode(t, assertDiff(t, exitFound, "", tt.before, tt.after, "-o", "json"), &doc)
+
+				assert.Len(t, doc.Broken, len(tt.broken))
+				assert.Len(t, doc.Fixed, len(tt.fixed))
+			})
+
+			t.Run("markdown", func(t *testing.T) {
+				out := assertDiff(t, exitFound, "", tt.before, tt.after, "-o", "markdown")
+
+				for _, problem := range tt.broken {
+					assert.Contains(t, out, "| `"+strings.TrimSuffix(reference, ": ")+"` | `"+problem+"` |\n")
+				}
+				if len(tt.broken) == 0 {
+					assert.NotContains(t, out, "### Broken by this change")
+				}
+				if len(tt.fixed) == 0 {
+					assert.NotContains(t, out, "Fixes ")
+					return
+				}
+				assert.Contains(t, out, "Fixes 1 broken reference\n")
+			})
+		})
+	}
+}
+
 // A ListenerSet has listeners of its own, and the help says so.
 func TestCheckCommand_SectionNameHelp(t *testing.T) {
 	code, stdout, stderr := run(t, "", "check", "--help")
