@@ -19,6 +19,15 @@ This document defines the coding standards, testing expectations, and convention
 - Do not add comments that restate what the code does. Only comment on **why** something is done when the reason isn't obvious.
 - Do not add docstrings, type annotations, or comments to code you didn't change.
 
+## Writing
+
+For command help, the README and comments:
+
+- Use plain words and short sentences.
+- For a command, say what it reads, what it prints and what its exit codes mean.
+- Use one term for one thing: an **object** is a Kubernetes object, a **reference** is what an object needs from an object (itself or a part of it), a **finding** is what `check` reports, and **skipped** is what it counts and does not report.
+- No sales words, such as "powerful", "seamless" or "simply".
+
 ## Testing Expectations
 
 ### Coverage

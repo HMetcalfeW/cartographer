@@ -458,7 +458,8 @@ func TestDiffCommand_Broken_Help(t *testing.T) {
 		"and for OLD neither reports it nor skips it as external.")
 	assert.Contains(t, out, "A reference is listed as fixed when check reports it for OLD, "+
 		"and for NEW neither reports nor skips it.")
-	assert.Contains(t, out, "So is one to a resource that the change removes, when check skips it for NEW as external")
+	assert.Contains(t, out, "check skips a reference as external when NEW declares no object in the namespace that it "+
+		"points to, or none of its cluster-scoped kind.")
 	assert.Contains(t, out, "A port that a Service or monitor selects is the same reference whichever object is named for it.")
 	assert.Contains(t, out, "It is not fixed when the Service or monitor stays and no longer selects that object.")
 	assert.Contains(t, out, "ConfigMaps and Secrets whose names differ only in a Kustomize hash are matched too")

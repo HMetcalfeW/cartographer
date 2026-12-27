@@ -467,6 +467,6 @@ func TestCheckCommand_SectionNameHelp(t *testing.T) {
 
 	require.Equal(t, exitOK, code, stderr)
 	assert.Contains(t, strings.Join(strings.Fields(stdout), " "),
-		"A route's sectionName is reported when its Gateway or ListenerSet is in the input "+
-			"and has no listener of that name.")
+		"A route's sectionName is reported when its Gateway or ListenerSet is in the input, "+
+			"lists listeners and has none of that name.")
 }

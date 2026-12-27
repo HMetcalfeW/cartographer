@@ -1498,9 +1498,13 @@ func TestCheckCommand_PlaceholderHelp(t *testing.T) {
 
 	require.Equal(t, exitOK, code, stderr)
 	text := strings.Join(strings.Fields(stdout), " ")
-	assert.Contains(t, text, `A reference to a name with a "${...}", which is filled in later, is skipped as `+
-		`placeholder, and so is an image without a tag that has one. An object that declares such a port, listener or `+
-		`key may have the one that is asked for, so nothing is said of it. With --cluster, every name is read as it `+
-		`is written.`)
+	assert.Contains(t, text, `A "${...}" in a name is filled in later. When the missing object, key, port or `+
+		`listener has one, check skips the reference, as placeholder if no other reason comes first. A declared key, `+
+		`port or listener name with a "${...}" may stand for the name that is asked for, but only where the text `+
+		`around each "${...}" fits. Then nothing is said of it. With --cluster, every name is read as it is written.`)
+	assert.Contains(t, text, `An image without a tag is skipped as placeholder when the part after its last "/" `+
+		`has a "${...}".`)
 	assert.NotContains(t, text, `is not checked for a probe or hook`)
+	assert.NotContains(t, text, `may have the one that is asked for`)
+	assert.NotContains(t, text, `an image without a tag that has one`)
 }
