@@ -792,6 +792,12 @@ func TestFetch_OnlyTransportErrors(t *testing.T) {
 			wantListed: 19,
 		},
 		{
+			name:       "plain error with a line break",
+			err:        errors.New("connection reset\n::error::x"),
+			wantMsg:    `cannot reach API server: connection reset\n::error::x`,
+			wantListed: 19,
+		},
+		{
 			name:       "url error with unparseable URL",
 			err:        &url.Error{Op: "Get", URL: "://bad", Err: refused},
 			wantMsg:    "cannot reach API server: dial tcp 127.0.0.1:6443: connect: connection refused",

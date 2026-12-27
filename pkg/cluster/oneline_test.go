@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -185,4 +186,59 @@ func TestFetch_UnreachableErrorIsOneLine(t *testing.T) {
 		require.ErrorContains(t, err, `fork/exec /absent/a\nb: no such file or directory`)
 		assert.NotContains(t, err.Error(), "\n")
 	})
+}
+
+// client-go lays out what it says of a credential plugin that is not installed,
+// the kubeconfig's installHint included, over several lines.
+func TestFetch_CredentialPluginNotInstalled(t *testing.T) {
+	const advice = "\n\nIt looks like you are trying to use a client-go credential plugin that is not installed.\n\n" +
+		"To learn more about this feature, consult the documentation available at:\n" +
+		"      https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins"
+
+	tests := []struct {
+		name string
+		// command and hint are YAML double-quoted scalars without their quotes.
+		command string
+		hint    string
+		want    string
+	}{
+		{
+			name:    "the advice and the hint keep their lines",
+			command: "cartographer-absent-plugin",
+			hint:    `Install it with:\n  brew install example-plugin\n\tor ask your administrator`,
+			want: "cartographer-absent-plugin not found" + advice +
+				"\n\nInstall it with:\n  brew install example-plugin\n\tor ask your administrator",
+		},
+		{
+			name:    "what the hint holds is escaped on each line",
+			command: "cartographer-absent-plugin",
+			hint:    `a\n::error::x\n\t::warning::y\nb\r##[add-mask]c\Ld`,
+			want: "cartographer-absent-plugin not found" + advice +
+				"\n\na\n" + `\x3a:error::x` + "\n\t" + `\x3a:warning::y` + "\n" + `b\r##\x5badd-mask]c\u2028d`,
+		},
+		{
+			name:    "a line break in the command stays on its line",
+			command: `cartographer-absent\n::error::x`,
+			want:    `cartographer-absent\n::error::x not found` + advice,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// client-go gives the advice only so often to one configuration, which
+			// an argument of its own makes of each run.
+			path := writeFile(t, oneServer+"users:\n- name: admin\n  user:\n    exec:\n"+
+				"      apiVersion: client.authentication.k8s.io/v1\n"+
+				"      interactiveMode: Never\n"+
+				"      args: ["+strconv.Quote(t.TempDir())+"]\n"+
+				`      command: "`+tc.command+`"`+"\n"+
+				`      installHint: "`+tc.hint+`"`+"\n")
+			conn, err := Connect(path, "")
+			require.NoError(t, err)
+
+			_, err = Fetch(context.Background(), conn, Options{Namespace: "default"})
+
+			require.EqualError(t, err,
+				"cannot reach API server 127.0.0.1:1: getting credentials: exec: executable "+tc.want)
+		})
+	}
 }

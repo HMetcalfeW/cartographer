@@ -49,6 +49,10 @@ const (
 	reasonUnreachable = "unreachable"
 	reasonUnsupported = "unsupported"
 	reasonUnreadable  = "unreadable"
+
+	// installAdvice starts what client-go adds to the error of a credential
+	// plugin that is not installed.
+	installAdvice = "\n\nIt looks like you are trying to use a client-go credential plugin"
 )
 
 // client-go and its YAML decoder end some load errors with what they were
@@ -398,6 +402,25 @@ func onOneLine(err error) error {
 	return errors.New(msg)
 }
 
+// keepingInstallAdvice is onOneLine for the error of a request. client-go lays
+// out its advice on a credential plugin that is not installed, the kubeconfig's
+// installHint included, over several lines, which stay. Each is escaped, as is
+// what comes before the advice, the plugin's name included, as one line.
+func keepingInstallAdvice(err error) error {
+	msg := err.Error()
+	at := strings.Index(msg, installAdvice)
+	if at < 0 {
+		return onOneLine(err)
+	}
+	lines := strings.Split(msg[at:], "\n")
+	for i, line := range lines {
+		// A tab that starts a line is layout too.
+		text := strings.TrimLeft(line, "\t")
+		lines[i] = line[:len(line)-len(text)] + printable.Text(text)
+	}
+	return errors.New(printable.Text(msg[:at]) + strings.Join(lines, "\n"))
+}
+
 // withoutDump cuts msg at its earliest marker: a dump can hold the text of
 // another one. A quoted number is taken out too.
 func withoutDump(msg string) (string, bool) {
@@ -656,10 +679,11 @@ func unreachableError(err error) error {
 	if !errors.As(err, &urlErr) {
 		return fmt.Errorf("cannot reach API server: %w", onOneLine(err))
 	}
+	cause := keepingInstallAdvice(urlErr.Err)
 	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil && u.Host != "" {
-		return fmt.Errorf("cannot reach API server %s: %w", u.Host, onOneLine(urlErr.Err))
+		return fmt.Errorf("cannot reach API server %s: %w", u.Host, cause)
 	}
-	return fmt.Errorf("cannot reach API server: %w", onOneLine(urlErr.Err))
+	return fmt.Errorf("cannot reach API server: %w", cause)
 }
 
 // fetchResourceType returns every object of one type. The pager falls back to a
