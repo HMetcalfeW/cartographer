@@ -738,3 +738,76 @@ func TestMain_SignalWhileReading(t *testing.T) {
 		})
 	}
 }
+
+// Without a help flag of its own, the root takes the command after -h for the
+// value of -h.
+func TestRootCmd_HelpFlagBeforeCommand(t *testing.T) {
+	_, rootHelp, _ := run(t, "", "--help")
+
+	tests := []struct {
+		args []string
+		same []string
+	}{
+		{args: []string{"-h", "analyze"}, same: []string{"analyze", "--help"}},
+		{args: []string{"--help", "analyze"}, same: []string{"analyze", "--help"}},
+		{args: []string{"-h", "check"}, same: []string{"check", "--help"}},
+		{args: []string{"-h", "why"}, same: []string{"why", "--help"}},
+		{args: []string{"-h", "why", "Secret/db-creds"}, same: []string{"why", "--help"}},
+		{args: []string{"-h", "diff"}, same: []string{"diff", "--help"}},
+		{args: []string{"-h", "version"}, same: []string{"version", "--help"}},
+		{args: []string{"-h", "help"}, same: []string{"help", "--help"}},
+		{args: []string{"-q", "-h", "analyze"}, same: []string{"analyze", "--help"}},
+		{args: []string{"--config", "x", "-h", "check"}, same: []string{"check", "--help"}},
+		{args: []string{"-h", "completion"}, same: []string{"completion", "--help"}},
+		{args: []string{"-h", "completion", "bash"}, same: []string{"completion", "bash", "--help"}},
+		{args: []string{"-h", "completion", "zsh"}, same: []string{"completion", "zsh", "--help"}},
+		{args: []string{"-h", "completion", "fish"}, same: []string{"completion", "fish", "--help"}},
+		{args: []string{"-h", "completion", "powershell"}, same: []string{"completion", "powershell", "--help"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			wantCode, want, _ := run(t, "", tt.same...)
+			require.Equal(t, exitOK, wantCode)
+			require.NotEqual(t, want, rootHelp, "the help of no command")
+
+			code, stdout, stderr := run(t, "", tt.args...)
+
+			assert.Equal(t, exitOK, code)
+			assert.Empty(t, stderr)
+			assert.Equal(t, want, stdout)
+		})
+	}
+}
+
+func TestRootCmd_HelpFlagBeforeUnknownName(t *testing.T) {
+	const (
+		rootHint       = "Run 'cartographer --help' for usage.\n"
+		completionHint = "Run 'cartographer completion --help' for usage.\n"
+	)
+
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"-h", "nosuch"}, want: "Error: unknown command \"nosuch\" for \"cartographer\"\n" + rootHint},
+		{
+			args: []string{"--help", "analyz"},
+			want: "Error: unknown command \"analyz\" for \"cartographer\"\n\nDid you mean this?\n\tanalyze\n\n" + rootHint,
+		},
+		{
+			args: []string{"-h", "completion", "zhs"},
+			want: "Error: unknown command \"zhs\" for \"cartographer completion\"\n" + completionHint,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			code, stdout, stderr := run(t, "", tt.args...)
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t, tt.want, stderr)
+		})
+	}
+}

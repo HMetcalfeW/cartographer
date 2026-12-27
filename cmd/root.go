@@ -68,6 +68,9 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // runTree runs root and turns its result into an exit code.
 func runTree(root *cobra.Command, opts *globalOptions) int {
+	// cobra looks for the command before it defines --help, and until then
+	// takes the analyze of "-h analyze" for the value of -h.
+	root.InitDefaultHelpFlag()
 	rejectUnknownNames(root, opts)
 	ran, err := root.ExecuteC()
 	if err == nil {
