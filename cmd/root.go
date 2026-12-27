@@ -45,6 +45,8 @@ type globalOptions struct {
 	// parsed is set once cobra has accepted the command line, so an error from
 	// before then is a usage error.
 	parsed bool
+	// unknownName is left by the help of completion, which cannot return it.
+	unknownName error
 }
 
 // Main runs cartographer with args, which leave out the program name, and
@@ -64,7 +66,11 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // runTree runs root and turns its result into an exit code.
 func runTree(root *cobra.Command, opts *globalOptions) int {
+	rejectUnknownNames(root, opts)
 	ran, err := root.ExecuteC()
+	if err == nil {
+		err = opts.unknownName
+	}
 	switch {
 	case err == nil:
 		return exitOK
@@ -79,6 +85,51 @@ func runTree(root *cobra.Command, opts *globalOptions) int {
 		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", ran.CommandPath())
 	}
 	return exitError
+}
+
+// rejectUnknownNames makes help and completion fail on a name that is not a
+// command, where cobra prints help and succeeds. The streams of root must be set.
+func rejectUnknownNames(root *cobra.Command, opts *globalOptions) {
+	// cobra adds these two only as it runs, unless asked to before.
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+	for _, cmd := range root.Commands() {
+		switch cmd.Name() {
+		case "help":
+			checkHelpTopic(cmd)
+		case "completion":
+			checkShellName(cmd, opts)
+		}
+	}
+}
+
+func checkHelpTopic(help *cobra.Command) {
+	show := help.Run
+	help.RunE = func(cmd *cobra.Command, args []string) error {
+		topic, rest, err := cmd.Root().Find(args)
+		if err == nil {
+			err = cobra.NoArgs(topic, rest)
+		}
+		if err != nil {
+			return usageError{err}
+		}
+		show(cmd, args)
+		return nil
+	}
+}
+
+// checkShellName works through the help function, which the shells inherit:
+// completion is not runnable, so cobra shows its help without a look at the
+// arguments, and making it runnable would change that help.
+func checkShellName(completion *cobra.Command, opts *globalOptions) {
+	show := completion.HelpFunc()
+	completion.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		if err := cobra.NoArgs(cmd, cmd.Flags().Args()); err != nil {
+			opts.unknownName = usageError{err}
+			return
+		}
+		show(cmd, args)
+	})
 }
 
 // errorText is the message of err with control characters escaped, as it can
