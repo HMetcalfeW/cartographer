@@ -261,10 +261,12 @@ The `at` line gives the file and line where the first object of the finding star
 `check` does not report:
 
 - a probe or lifecycle hook in a container that no file gives an `image`, as in a patch without its base. If a patch does set an `image`, read it together with its base;
-- a probe or lifecycle hook in a container of a custom kind that declares no ports;
-- a named `targetPort` or a PodMonitor port, when one of the selected objects is of a custom kind and declares no ports.
-
-In the last two cases, the operator of the custom kind may add the ports.
+- a probe or lifecycle hook in a container of a custom kind that declares no ports, because the operator may add them;
+- a named `targetPort` or a PodMonitor port, when one of the selected objects is of a custom kind and declares no ports, for the same reason;
+- a named `targetPort` or a PodMonitor port on a Pod, Job or CronJob that declares no ports, because the test Pod of a chart has the labels of the app;
+- the named `targetPort` of a headless Service (`clusterIP: None`), which Kubernetes ignores;
+- the `targetPort` of an `ExternalName` Service, or a port that an Ingress, route, webhook, APIService or CRD conversion webhook names on it. A ServiceMonitor port on such a Service is still checked;
+- a `sectionName` on a Gateway or ListenerSet that no file gives a listener, as in a patch without its base.
 
 **Namespaces.** `check` looks for keys, ports and listeners only in the namespace that the reference writes. If it writes none, `check` uses the namespace of the referring object. If your manifests write the namespace on only some objects, pass it with `-n`.
 
