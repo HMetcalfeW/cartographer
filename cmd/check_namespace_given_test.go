@@ -274,6 +274,67 @@ func TestCheckCommand_NamespaceGiven_ClusterScopedReferrer(t *testing.T) {
 	})
 }
 
+// A pod whose labels cannot be read may match a selector of its own namespace,
+// which -n gives to one that writes none.
+func TestCheckCommand_NamespaceGiven_Selectors(t *testing.T) {
+	pod := func(metadata, labels string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata: {" + metadata + ", labels: " + labels + "}\n" +
+			"spec: {containers: [{name: c, image: \"web:1\"}]}\n---\n"
+	}
+	service := func(namespace string) string {
+		return "apiVersion: v1\nkind: Service\nmetadata: {name: front" + namespace + "}\n" +
+			"spec: {selector: {app: nothing}}\n---\n"
+	}
+	// The pods of staging have labels that can be read, and they do not match.
+	readable := pod("name: other, namespace: staging", "{app: other}")
+	unreadable := pod("name: web", "{replicas: 1}")
+	const inStaging = ", namespace: staging"
+
+	tests := []struct {
+		name  string
+		input string
+		args  []string
+		want  string // the Service that is warned about, none when empty
+	}{
+		{"an unreadable pod of the given namespace", service(inStaging) + unreadable + readable,
+			[]string{"-n", "prod"}, "staging/Service/front"},
+		{"the same without -n, where it may be in staging", service(inStaging) + unreadable + readable,
+			nil, ""},
+		{"an unreadable pod that -n puts in staging", service(inStaging) + unreadable + readable,
+			[]string{"-n", "staging"}, ""},
+		{"an unreadable pod that writes staging", service(inStaging) + readable +
+			pod("name: web, namespace: staging", "{replicas: 1}"), []string{"-n", "prod"}, ""},
+		{"a Service that -n puts elsewhere than the unreadable pod", service("") +
+			pod("name: web, namespace: staging", "{replicas: 1}") + pod("name: other", "{app: other}"),
+			[]string{"-n", "prod"}, "prod/Service/front"},
+	}
+	for _, format := range reportFormats {
+		for _, tt := range tests {
+			t.Run(format+"/"+tt.name, func(t *testing.T) {
+				args := append([]string{"check", "--selectors", "-o", format}, tt.args...)
+
+				code, stdout, _ := run(t, tt.input, args...)
+
+				if tt.want == "" {
+					assert.Equal(t, exitOK, code)
+					assert.NotContains(t, stdout, "app=nothing")
+					return
+				}
+				assert.Equal(t, exitFound, code)
+				switch format {
+				case formatText:
+					assert.Contains(t, stdout, "WARN "+tt.want+" -> app=nothing: selects no pods in the input\n")
+				case formatGitHub:
+					assert.Contains(t, stdout,
+						"title=cartographer::"+tt.want+" -> app=nothing: selects no pods in the input")
+				case formatJSON:
+					assert.Contains(t, stdout, `"from": "`+tt.want+`"`)
+				}
+			})
+		}
+	}
+}
+
 func TestDiffCommand_NamespaceGiven(t *testing.T) {
 	whole := strings.NewReplacer(
 		"name: creds, namespace: staging", "name: creds, namespace: prod",

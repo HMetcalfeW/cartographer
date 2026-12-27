@@ -53,7 +53,7 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 		}
 	}
 	// unreadable holds the namespaces where some pods may have any label, and
-	// anywhere says that one of them writes no namespace.
+	// anywhere says that one of them may be in any namespace.
 	podNamespaces, unreadable, anywhere := make(map[string]bool), make(map[string]bool), false
 	for _, n := range g.Nodes {
 		for _, obj := range g.Objects(n.Ref) {
@@ -62,7 +62,7 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 				podNamespaces[n.Namespace] = true
 				if err != nil {
 					unreadable[n.Namespace] = true
-					anywhere = anywhere || writesNoNamespace(n.Ref, obj)
+					anywhere = anywhere || c.mayBeElsewhere(n.Ref, obj)
 				}
 			}
 		}
@@ -72,7 +72,7 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 		// be read, which they may therefore match.
 		silenced := anywhere || unreadable[n.Namespace] || len(unreadable) > 0 &&
 			slices.ContainsFunc(g.Objects(n.Ref), func(obj *unstructured.Unstructured) bool {
-				return writesNoNamespace(n.Ref, obj)
+				return c.mayBeElsewhere(n.Ref, obj)
 			})
 		for _, selector := range unmatchedSelectors(g, n.Ref, linked) {
 			f := Finding{From: n.ID(), To: selector, Reason: reasonEmptySelector}
@@ -84,10 +84,10 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 	}
 }
 
-// writesNoNamespace reports whether the input gave obj, which is r, no namespace
-// although its kind has one.
-func writesNoNamespace(r dependency.Ref, obj *unstructured.Unstructured) bool {
-	return r.Namespace != "" && obj.GetNamespace() == ""
+// mayBeElsewhere reports whether obj, which is r, may be in another namespace
+// than r's: its kind has one, and neither the input nor the user said which.
+func (c *checker) mayBeElsewhere(r dependency.Ref, obj *unstructured.Unstructured) bool {
+	return !c.opts.NamespaceGiven && r.Namespace != "" && obj.GetNamespace() == ""
 }
 
 // unmatchedSelectors returns the selectors of from as text, sorted and each

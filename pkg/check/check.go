@@ -158,6 +158,9 @@ type Options struct {
 	// whose selector matches no pods in the input. Without it, Baseline entries
 	// about selectors are neither used nor counted as stale.
 	Selectors bool
+	// NamespaceGiven is that of the graph's dependency.Options: an object that
+	// wrote no namespace is in the one it has.
+	NamespaceGiven bool
 	// Sources says where the objects of the graph are declared. It only adds to
 	// the outputs, and no escape or baseline depends on it.
 	Sources parser.Sources
