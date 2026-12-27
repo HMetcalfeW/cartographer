@@ -84,8 +84,12 @@ func (f Finding) under(renamed map[string]string) Finding {
 // object.
 func lostPart(before, after Report, renamed map[string]string, unmade map[string]bool) func(Finding) bool {
 	met := make(map[Finding]bool, len(before.met))
+	// underAny holds what was met, whatever the protocol.
+	underAny := make(map[Finding]bool, len(before.met))
 	for f := range before.met {
-		met[f.under(renamed).subject()] = true
+		s := f.under(renamed).subject()
+		met[s] = true
+		underAny[s.withProtocol("")] = true
 	}
 	dropped := make(map[partName]bool)
 	for n := range before.namesLater {
@@ -95,19 +99,11 @@ func lostPart(before, after Report, renamed map[string]string, unmade map[string
 		}
 	}
 	return func(f Finding) bool {
-		return unmade[f.To] || wasMet(met, f, after.asked) || dropped[partName{f.To, f.partValue()}]
+		s := f.subject()
+		// Without a protocol, f says that the name is gone under every one.
+		found := met[s] || met[s.withProtocol("")] || s.Protocol == "" && underAny[s]
+		return found || unmade[f.To] || dropped[partName{f.To, f.partValue()}]
 	}
-}
-
-// wasMet reports whether met holds f, under a protocol that f may speak of.
-// asked is that of the report of f.
-func wasMet(met map[Finding]bool, f Finding, asked map[targetPortName][]string) bool {
-	s := f.subject()
-	protocols := []string{s.Protocol, ""}
-	if s.Protocol == "" {
-		protocols = append(protocols, asked[targetPortName{service: f.From, name: f.Port}]...)
-	}
-	return slices.ContainsFunc(protocols, func(p string) bool { return met[s.withProtocol(p)] })
 }
 
 // newlyBroken returns what of now was neither broken before, as old, nor

@@ -601,6 +601,7 @@ func TestChanges_PlaceholderPartMoved(t *testing.T) {
 	custom := strings.Replace(app("apps/v1", "Deployment", "web"), "apps/v1\nkind: Deployment",
 		"argoproj.io/v1alpha1\nkind: Rollout", 1)
 	listeners := attached("HTTPRoute", "shop", "{name: gw, sectionName: "+later+"}")
+	overUDP := portService("{selector: {app: web}, ports: [{port: 80, protocol: UDP, targetPort: " + later + "}]}")
 	twice := portService("{selector: {app: web}, ports: [{port: 80, targetPort: " + later + "}, " +
 		"{port: 80, protocol: UDP, targetPort: " + later + "}]}")
 
@@ -625,6 +626,12 @@ func TestChanges_PlaceholderPartMoved(t *testing.T) {
 		{"the port changes its protocol",
 			[]string{target("web"), portPod("web", listening(later))}, []string{target("web"), udp},
 			targetLine("web", "TCP ")},
+		{"the protocol asked for changes as the port goes",
+			[]string{target("web"), portPod("web", listening(later))}, []string{overUDP, portPod("web", listening("x"))},
+			targetLine("web", "")},
+		{"the protocol asked for changes of a port that was never there",
+			[]string{target("web"), portPod("web", listening("x"))}, []string{overUDP, portPod("web", listening("x"))},
+			nil},
 		{"a reference that was broken before", []string{probed(later)}, []string{probed("gone")}, nil},
 		{"a monitor selected only what may have any port",
 			[]string{podMonitor(later), custom},
