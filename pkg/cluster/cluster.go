@@ -249,23 +249,22 @@ func Connect(kubeconfig, contextName string) (Connection, error) {
 	return conn, nil
 }
 
-// newClients builds both clients on one HTTP client, so that discovery reaches
+// newClients builds both clients on one REST client, so that discovery reaches
 // the server with the connections and credentials of the lists.
 func newClients(config *rest.Config) (Connection, error) {
 	config = dynamic.ConfigFor(config)
+	// answerSerializer reads JSON only, whatever client-go's features ask for.
+	config.AcceptContentTypes, config.ContentType = runtime.ContentTypeJSON, runtime.ContentTypeJSON
+	config.NegotiatedSerializer = answerSerializer{config.NegotiatedSerializer}
 	httpClient, err := rest.HTTPClientFor(config)
 	if err != nil {
 		return Connection{}, fmt.Errorf("failed to create dynamic client: %w", err)
 	}
-	client, err := dynamic.NewForConfigAndClient(config, httpClient)
+	client, err := rest.UnversionedRESTClientForConfigAndClient(config, httpClient)
 	if err != nil {
 		return Connection{}, fmt.Errorf("failed to create dynamic client: %w", err)
 	}
-	discovery, err := rest.UnversionedRESTClientForConfigAndClient(config, httpClient)
-	if err != nil {
-		return Connection{}, fmt.Errorf("failed to create discovery client: %w", err)
-	}
-	return Connection{Client: client, discovery: discovery}, nil
+	return Connection{Client: dynamic.New(client), discovery: client}, nil
 }
 
 // expandHome replaces a leading ~/, which only a shell would otherwise do.
