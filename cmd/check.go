@@ -133,10 +133,18 @@ func runCheck(cmd *cobra.Command, global *globalOptions, opts *checkOptions, pat
 	}
 	// Before the input, so that a bad file does not wait for a cluster. An empty
 	// name, as from an unset variable, is an error rather than no baseline.
-	var baseline []check.Finding
+	var (
+		baseline     []check.Finding
+		overBaseline bool
+	)
 	if cmd.Flags().Changed("baseline") {
 		if baseline, err = readBaseline(opts.baseline); err != nil {
 			return err
+		}
+		overBaseline = opts.output.writes(opts.baseline)
+		// Any other format leaves a file that no later run can read.
+		if overBaseline && opts.output.format != formatJSON {
+			return usagef("--out %q is the baseline, which only a JSON report may replace: use -o json", opts.output.out)
 		}
 	}
 	in, err := opts.input.readAll(cmd, global, paths)

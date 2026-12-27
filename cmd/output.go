@@ -53,6 +53,19 @@ func (o *outputOptions) implied() string {
 	return o.extensions[strings.ToLower(filepath.Ext(o.out))]
 }
 
+// writes reports whether --out is the file at path.
+func (o *outputOptions) writes(path string) bool {
+	if o.out == "" || o.out == stdinPath {
+		return false
+	}
+	out, err := openedInfo(o.out)
+	if err != nil || !out.Mode().IsRegular() {
+		return false
+	}
+	info, err := openedInfo(path)
+	return err == nil && os.SameFile(out, info)
+}
+
 // checkNotRead rejects an --out that is a file that the run read for inputs, or
 // a kustomization file, as writing there would lose it. Only a regular file with
 // content counts, so that /dev/stdin and /dev/stdout go on working. Of the files

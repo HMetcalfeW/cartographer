@@ -1225,7 +1225,73 @@ func TestCheckCommand_FormatFromExtension(t *testing.T) {
 }
 
 // A check without findings writes nothing, which would leave the manifest empty.
+// --out may be the baseline, which the run reads too, so that it can be refreshed.
 func TestCheckCommand_OutIsInput(t *testing.T) {
+	// baselineNamed returns a baseline of brokenShop under name, and its content.
+	baselineNamed := func(t *testing.T, name string) (string, string) {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), name)
+		content, err := os.ReadFile(writeBaseline(t, brokenShop))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, content, 0o600))
+		return file, string(content)
+	}
+	alias := map[string]func(oldname, newname string) error{"a symlink": os.Symlink, "a hard link": os.Link}
+
+	refused := []struct {
+		name  string
+		file  string
+		flags []string
+	}{
+		{name: "-o text over the baseline", file: "baseline.json", flags: []string{"-o", "text"}},
+		{name: "-o github over the baseline", file: "baseline.json", flags: []string{"-o", "github"}},
+		{name: "text from the extension", file: "baseline.txt"},
+		{name: "text for want of an extension", file: "baseline"},
+	}
+	for _, tt := range refused {
+		t.Run(tt.name+" is refused", func(t *testing.T) {
+			file, content := baselineNamed(t, tt.file)
+
+			args := append([]string{writeTestInput(t, brokenShop), "--baseline", file, "--out", file}, tt.flags...)
+			assertCheckError(t, "", fmt.Sprintf(
+				"Error: --out %q is the baseline, which only a JSON report may replace: use -o json\n", file), args...)
+			assertContent(t, file, content)
+		})
+	}
+
+	for name, link := range alias {
+		t.Run("text over "+name+" to the baseline is refused", func(t *testing.T) {
+			file, content := baselineNamed(t, "baseline.json")
+			other := filepath.Join(filepath.Dir(file), "other.txt")
+			require.NoError(t, link(file, other))
+
+			assertCheckError(t, brokenShop, "is the baseline", "--baseline", file, "--out", other)
+			assertContent(t, file, content)
+		})
+	}
+
+	t.Run("-o json refreshes a baseline without an extension", func(t *testing.T) {
+		file, _ := baselineNamed(t, "baseline")
+
+		code, _, stderr := run(t, brokenShop, "check", "--baseline", file, "-o", "json", "--out", file)
+
+		require.Equal(t, exitOK, code, stderr)
+		known, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Contains(t, string(known), `"baselined"`)
+	})
+
+	t.Run("text to another file than the baseline", func(t *testing.T) {
+		file, content := baselineNamed(t, "baseline.json")
+		out := filepath.Join(t.TempDir(), "report.txt")
+
+		code, _, stderr := run(t, brokenShop, "check", "--baseline", file, "--out", out)
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.FileExists(t, out)
+		assertContent(t, file, content)
+	})
+
 	t.Run("a manifest without findings", func(t *testing.T) {
 		input := writeTestInput(t, lonelyYAML)
 
