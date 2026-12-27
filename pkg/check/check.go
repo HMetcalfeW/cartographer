@@ -63,6 +63,9 @@ var (
 		{Group: "metacontroller.k8s.io", Kind: "DecoratorController"}:               true,
 		{Group: "cbt.storage.k8s.io", Kind: "SnapshotMetadataService"}:              true,
 		{Group: "topology.node.k8s.io", Kind: "NodeResourceTopology"}:               true,
+		{Group: "windows.k8s.io", Kind: "GMSACredentialSpec"}:                       true,
+		{Group: "migration.k8s.io", Kind: "StorageVersionMigration"}:                true,
+		{Group: "migration.k8s.io", Kind: "StorageState"}:                           true,
 	}
 
 	// whyOrder is the order in which the escapes apply.
