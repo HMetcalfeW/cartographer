@@ -121,6 +121,8 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 		b.addFileReferences(sources[i], obj)
 		b.addSelectorEdges(sources[i], obj)
 	}
+	// Last, because it takes the claims that the links above refer to.
+	b.addStatefulSetClaims()
 
 	return b.graph()
 }

@@ -28,7 +28,8 @@ type reference struct {
 // resolve returns the object that ref means: the declared one in its namespace;
 // else the only declared one whose namespace, or ref's, was not written; else
 // an undeclared object in ref's namespace. The second rule exists because
-// charts often write the namespace on only some objects. A loose reference may
+// charts often write the namespace on only some objects. The built-in API
+// groups count as one, as they do in an ID. A loose reference may
 // also match another group, but never the object that holds it, and not when
 // its own group is already ambiguous. Matches in ref's namespace come before
 // unwritten ones, and several of the former are ambiguous too.
@@ -45,21 +46,43 @@ func (b *builder) resolve(ref reference) Ref {
 	if b.isDeclared(to) {
 		return to
 	}
-
-	unwritten := func(r Ref) bool {
-		return to.Namespace != "" && r.Namespace != "" && (ref.namespace == "" || b.declared[r])
-	}
 	candidates := b.byName[nameKey{to.Kind, to.Name}]
-	exact := matching(candidates, func(r Ref) bool { return r.Group == to.Group && unwritten(r) })
-	if len(exact) == 1 {
-		return exact[0]
+	// Declared under another built-in group, it has the same ID.
+	if slices.ContainsFunc(candidates, func(r Ref) bool { return sameID(r, to) }) {
+		return to
 	}
-	if len(exact) > 1 || !ref.looseGroup {
+
+	// Under whichever group a declaration wrote the namespace, it is written.
+	written := func(r Ref) bool {
+		return !b.declared[r] ||
+			slices.ContainsFunc(candidates, func(o Ref) bool { return !b.declared[o] && sameID(o, r) })
+	}
+	unwritten := func(r Ref) bool {
+		return to.Namespace != "" && r.Namespace != "" && (ref.namespace == "" || !written(r))
+	}
+	sameNamespace := func(r Ref) bool { return r.Namespace == to.Namespace }
+	// A loose reference that writes no group matches every built-in one, but what
+	// is in its namespace comes before a match that it has only for that.
+	nearby := ref.looseGroup && to.Group == "" &&
+		slices.ContainsFunc(candidates, func(r Ref) bool { return r != ref.referrer && sameNamespace(r) })
+	sameGroup := func(r Ref) bool {
+		return r.Group == to.Group || !nearby && oneGroup(r.Group, to.Group)
+	}
+	// A reference without a namespace matches every object of its name, so stop at
+	// the second one.
+	exact := func(r Ref) bool { return sameGroup(r) && unwritten(r) }
+	if i := slices.IndexFunc(candidates, exact); i >= 0 {
+		first := candidates[i]
+		if slices.ContainsFunc(candidates[i+1:], func(r Ref) bool { return exact(r) && !sameID(r, first) }) {
+			return to
+		}
+		return first
+	}
+	if !ref.looseGroup {
 		return to
 	}
 
 	others := matching(candidates, func(r Ref) bool { return r != ref.referrer })
-	sameNamespace := func(r Ref) bool { return r.Namespace == to.Namespace }
 	found := matching(others, sameNamespace)
 	if len(found) == 0 {
 		found = matching(others, unwritten)
@@ -89,6 +112,13 @@ func (b *builder) resolveClusterWide(to Ref, looseGroup bool) Ref {
 	to.Namespace = ""
 	return to
 }
+
+// oneGroup reports whether an ID writes the API groups a and b alike.
+func oneGroup(a, b string) bool { return a == b || BuiltInGroup(a) && BuiltInGroup(b) }
+
+// sameID reports whether a and b, which have one kind and name, have one ID. It
+// compares the fields, so that resolving does not build an ID per candidate.
+func sameID(a, b Ref) bool { return a.Namespace == b.Namespace && oneGroup(a.Group, b.Group) }
 
 // matching returns the Refs that fit.
 func matching(refs []Ref, fits func(Ref) bool) []Ref {
