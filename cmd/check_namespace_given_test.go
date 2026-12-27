@@ -320,6 +320,102 @@ func TestDiffCommand_NamespaceGiven_CustomKind(t *testing.T) {
 	}
 }
 
+// Both inputs are read with the CRDs of either, and -n then places what they say
+// is namespaced, or what none says anything of.
+func TestDiffCommand_NamespaceGiven_CRDOfOneInput(t *testing.T) {
+	crd := func(kind, scope string) string {
+		return "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+			"metadata: {name: " + strings.ToLower(kind) + "s.cert-manager.io}\n" +
+			"spec: {group: cert-manager.io, scope: " + scope + ", names: {kind: " + kind + "}}\n"
+	}
+	// Only the input with the CRD has this, so that the diff names its namespace.
+	const beside = "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: beside-crd}\n"
+	reference := diffEntry{"staging/RoleBinding/read", "prod/ServiceAccount/typo", "subject"}
+
+	// The Certificate is all that either input may have in prod for the binding.
+	tests := []struct {
+		name, kind, scope string
+		inProd            bool
+	}{
+		{name: "a cluster-scoped kind", kind: "Certificate", scope: "Cluster"},
+		{name: "a namespaced kind", kind: "Certificate", scope: "Namespaced", inProd: true},
+		{name: "the CRD of another kind", kind: "Issuer", scope: "Cluster", inProd: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withCRD := writeTestInput(t, crd(tt.kind, tt.scope)+"---\n"+customUnwritten+beside)
+			without := writeTestInput(t, customUnwritten+"---\n"+bindsIntoProd)
+			// Neither input lists the Certificate as added or removed, so it has
+			// one ID in both.
+			ofCRD := []string{"CustomResourceDefinition/" + strings.ToLower(tt.kind) + "s.cert-manager.io",
+				"prod/ConfigMap/beside-crd"}
+			ofBinding := []string{"staging/Role/reader", "staging/RoleBinding/read"}
+			var found []diffEntry
+			if tt.inProd {
+				found = []diffEntry{reference}
+			}
+
+			sides := []struct {
+				name, old, new string
+				removed, added []string
+				broken, fixed  []diffEntry
+			}{
+				{"the CRD in OLD", withCRD, without, ofCRD, ofBinding, found, nil},
+				{"the CRD in NEW", without, withCRD, ofBinding, ofCRD, nil, found},
+			}
+			for _, side := range sides {
+				diff := func(t *testing.T, format string) string {
+					t.Helper()
+					return assertDiff(t, exitFound, "", side.old, side.new, "-n", "prod", "-o", format)
+				}
+
+				t.Run(side.name+"/json", func(t *testing.T) {
+					var doc struct {
+						Resources     struct{ Added, Removed, Changed []string }
+						Broken, Fixed []diffEntry
+					}
+					decode(t, diff(t, formatJSON), &doc)
+
+					assert.ElementsMatch(t, side.added, doc.Resources.Added)
+					assert.ElementsMatch(t, side.removed, doc.Resources.Removed)
+					assert.Empty(t, doc.Resources.Changed)
+					assert.ElementsMatch(t, side.broken, doc.Broken)
+					assert.ElementsMatch(t, side.fixed, doc.Fixed)
+				})
+
+				t.Run(side.name+"/text", func(t *testing.T) {
+					out := diff(t, formatText)
+
+					for _, id := range side.added {
+						assert.Contains(t, out, "+ resource "+id+"\n")
+					}
+					for _, id := range side.removed {
+						assert.Contains(t, out, "- resource "+id+"\n")
+					}
+					assert.NotContains(t, out, "Certificate.cert-manager.io/web")
+					assert.Equal(t, len(side.broken) > 0, strings.Contains(out, "! broken reference "+subjectTypo), out)
+					assert.Equal(t, len(side.fixed) > 0, strings.Contains(out, "* fixed reference "+subjectTypo), out)
+				})
+
+				t.Run(side.name+"/markdown", func(t *testing.T) {
+					out := diff(t, formatMarkdown)
+
+					for _, id := range side.added {
+						assert.Contains(t, out, "| + resource | `"+id+"` |")
+					}
+					for _, id := range side.removed {
+						assert.Contains(t, out, "| - resource | `"+id+"` |")
+					}
+					assert.NotContains(t, out, "Certificate.cert-manager.io/web")
+					assert.Equal(t, len(side.broken) > 0, strings.Contains(out, "### Broken by this change"), out)
+					assert.Equal(t, len(side.fixed) > 0, strings.Contains(out, "Fixes 1 broken reference"), out)
+				})
+			}
+		})
+	}
+}
+
 // kubectl apply -n gives a cluster-scoped object no namespace, so -n does not
 // say where one that writes none looks, while it does for a namespaced one.
 func TestCheckCommand_NamespaceGiven_ClusterScopedReferrer(t *testing.T) {
