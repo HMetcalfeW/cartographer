@@ -256,6 +256,25 @@ func TestFetch_SkippedCauseIsOneLine(t *testing.T) {
 	}
 }
 
+// The host in the error of a request is the server's after a redirect.
+func TestFetch_RedirectedHostIsOneLine(t *testing.T) {
+	// A proxy, so that no name is looked up.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "cluster.invalid" {
+			dropConnection(t, w)
+			return
+		}
+		http.Redirect(w, r, "http://a%E2%80%A8error.invalid/", http.StatusFound)
+	}))
+	t.Cleanup(proxy.Close)
+	conn := connectTo(t, "http://cluster.invalid", "proxy-url: "+proxy.URL)
+
+	_, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+
+	require.ErrorContains(t, err, `cannot reach API server a\u2028error.invalid: `)
+	assert.NotContains(t, err.Error(), "\u2028")
+}
+
 // The names of resources that the table does not have are the server's.
 func TestFetch_ResourceNameIsOneLine(t *testing.T) {
 	const widgets = `x\nError: forged line`

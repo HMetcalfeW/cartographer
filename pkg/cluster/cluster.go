@@ -686,7 +686,8 @@ func unreachableError(err error) error {
 	}
 	cause := keepingInstallAdvice(urlErr.Err)
 	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil && u.Host != "" {
-		return fmt.Errorf("cannot reach API server %s: %w", u.Host, cause)
+		// A redirect makes the host the server's to choose.
+		return fmt.Errorf("cannot reach API server %s: %w", printable.Text(u.Host), cause)
 	}
 	return fmt.Errorf("cannot reach API server: %w", cause)
 }
