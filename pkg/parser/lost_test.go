@@ -401,6 +401,74 @@ func TestParseYAML_ObjectInMetadata(t *testing.T) {
 	})
 }
 
+// Some custom resources have the kind List, which only Kubernetes keeps for a
+// list of objects.
+func TestParseYAML_CustomKindList(t *testing.T) {
+	const (
+		group = "apiVersion: list.cloudflare.crossplane.io/v1alpha1\nkind: List\n"
+		own   = group + "metadata: {name: q}\n"
+	)
+
+	t.Run("one object", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "a spec", input: own + "spec: {forProvider: {kind: ip}}\n"},
+			{name: "a generateName", input: group + "metadata: {generateName: q}\nspec: {}\n"},
+			{name: "nothing else", input: own},
+			{name: "items that are no objects", input: own + "items: [a]\n"},
+			{name: "objects beside a spec", input: own + "items:\n" + itemA + "spec: {a: b}\n"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				want := "List/q"
+				if tt.name == "a generateName" {
+					want = "List/q*"
+				}
+
+				assertReads(t, tt.input+"---\n"+cmB, want, "ConfigMap/b")
+			})
+		}
+	})
+
+	t.Run("flattened", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "named", input: own + "items:\n" + itemA + itemB},
+			{name: "unnamed", input: group + "items:\n" + itemA + itemB},
+			{name: "v1", input: "apiVersion: v1\nkind: List\nmetadata: {name: q}\nitems:\n" + itemA + itemB},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, "ConfigMap/a", "ConfigMap/b")
+			})
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "a named v1 List without items", input: "apiVersion: v1\nkind: List\nmetadata: {name: q}\nspec: {}\n", wantErr: "List has no `items`"},
+			{name: "a named List of another group of Kubernetes", input: "apiVersion: meta.k8s.io/v1\nkind: List\nmetadata: {name: q}\nspec: {}\n", wantErr: "List has no `items`"},
+			{name: "the one item without its dash", input: own + "items:\n  metadata: {name: a}\n", wantErr: "List items: expected a list, got a mapping"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+}
+
 func TestParseYAML_UnnamedListWithoutItems(t *testing.T) {
 	const want = "document 1: PodList is missing metadata.name and has no `items`"
 

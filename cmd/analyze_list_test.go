@@ -44,6 +44,37 @@ items:
 	assertEveryFormat(t, manifest, want, want)
 }
 
+// A custom resource of the kind List is not a list of Kubernetes.
+func TestAnalyzeCommand_CustomKindList(t *testing.T) {
+	const manifest = `
+apiVersion: list.cloudflare.crossplane.io/v1alpha1
+kind: List
+metadata: {name: blocked}
+spec: {forProvider: {kind: ip}}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: creds}
+`
+	want := resources{present: []string{"List/blocked", "Secret/creds"}}
+
+	assertEveryFormat(t, manifest, want, want)
+
+	sources := map[string]string{
+		"file":   writeTestInput(t, manifest),
+		"folder": writeDir(t, map[string]string{"a.yaml": manifest}),
+		"stdin":  "-",
+	}
+	for source, path := range sources {
+		t.Run(source, func(t *testing.T) {
+			code, stdout, stderr := run(t, manifest, "analyze", path, "--output-format", "json")
+
+			assert.Equal(t, exitOK, code, stderr)
+			assertNamed(t, []byte(stdout), want)
+		})
+	}
+}
+
 func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -64,6 +95,11 @@ func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
 			name:  "the one item of a named list without its dash",
 			input: "apiVersion: v1\nkind: PodList\nmetadata: {name: all}\nitems:\n  metadata: {name: a}\n",
 			want:  "PodList items: expected a list, got a mapping",
+		},
+		{
+			name:  "a named v1 List without items",
+			input: "apiVersion: v1\nkind: List\nmetadata: {name: all}\nspec: {}\n",
+			want:  "List has no `items`",
 		},
 	}
 

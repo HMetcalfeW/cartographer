@@ -312,10 +312,11 @@ func fillFromList(item map[string]any, list *unstructured.Unstructured) {
 // isList reports whether u is a list to flatten. List metadata has no name or
 // generateName, so a *List kind with either is an ordinary custom resource
 // unless isNamedList says otherwise, as is one that has fields of its own and no
-// `items`. A plain List is always one.
+// `items`. A List of Kubernetes is always one; custom resources have the kind
+// too, and are judged as any other *List.
 func isList(u *unstructured.Unstructured) bool {
 	kind := u.GetKind()
-	if kind == listKind {
+	if kind == listKind && inKubernetesGroup(u) {
 		return true
 	}
 	if !strings.HasSuffix(kind, listKind) {
