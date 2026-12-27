@@ -307,6 +307,8 @@ touch "$STATE/fail-create"
 mk integration-test
 is "fails" not succeeded
 is "deletes nothing" not deleted
+is "does not say that it left a cluster" not printed "leaving it"
+is "says what becomes of one that exists" printed "If it exists, it is left"
 
 start "the clusters cannot be listed" "$CLUSTER"
 touch "$STATE/fail-get"
@@ -338,9 +340,16 @@ mk integration-cluster-down
 is "succeeds" succeeded
 is "keeps the cluster" cluster "$CLUSTER"
 is "deletes nothing" not deleted
-is "says that it left the cluster" printed "leaving it"
+is "says what becomes of the cluster" printed "If it exists, it is left"
 is "says that it has no record" printed "No record that integration-cluster-up created"
 is "leaves the developer's kubeconfig" developer_untouched
+
+start "down with no cluster at all"
+mk integration-cluster-down
+is "succeeds" succeeded
+is "does not say that it left a cluster" not printed "leaving it"
+is "says what becomes of one that exists" printed "If it exists, it is left"
+is "deletes nothing" not deleted
 
 start "down after clean removed the record"
 mk integration-cluster-up
