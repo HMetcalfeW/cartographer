@@ -279,6 +279,16 @@ func TestAnalyzeCommand_ObjectThatWouldBeDropped(t *testing.T) {
 			input: "apiVersion: v1\nkind: List\nitems:\n- &x {apiVersion: v1, kind: Secret, metadata: {name: b}}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  <<: *x\n",
 			want:  "content would be dropped",
 		},
+		{
+			name:  "indented under labels",
+			input: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  labels:\n    apiVersion: v1\n    kind: Secret\n    metadata: {name: b}\n",
+			want:  "ConfigMap has a mapping under `metadata.labels`",
+		},
+		{
+			name:  "indented under the annotations of an item",
+			input: "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: a\n    annotations:\n      metadata: {name: b}\n",
+			want:  "List item 1: ConfigMap has a mapping under `metadata.annotations`",
+		},
 	}
 
 	for _, tt := range tests {

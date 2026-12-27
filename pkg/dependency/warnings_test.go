@@ -98,7 +98,7 @@ func TestBuild_WarningsQuoteNoValue(t *testing.T) {
 		},
 		{
 			name:     "a Pod with a mapping for a label",
-			manifest: podHead + "metadata: {name: web, labels: " + nested + "}\n",
+			manifest: podHead + "metadata: {name: web, labels: {app: [hunter-2!x]}}\n",
 			want:     []warning{podLabels(pod, ".metadata.labels is a mapping with a value that is not a string"+quoteAdvice)},
 		},
 		{

@@ -180,23 +180,43 @@ func checkMetadata(u *unstructured.Unstructured) error {
 	return nil
 }
 
-// checkStringValues reports a mapping among the values of a ConfigMap or a
-// Secret, which are all strings, as when the next object is indented below them.
+// checkStringValues reports a mapping where every value is a string, as when
+// the next object is indented below: among the labels and annotations of an
+// object, and the data of a ConfigMap or a Secret.
 func checkStringValues(u *unstructured.Unstructured) error {
+	metadata, _ := u.Object["metadata"].(map[string]any)
+	for _, field := range []string{"labels", "annotations"} {
+		if holdsMapping(metadata[field]) {
+			return mappingAmongStrings(u, "metadata."+field)
+		}
+	}
 	kind := u.GetKind()
 	if u.GetAPIVersion() != "v1" || kind != "ConfigMap" && kind != "Secret" {
 		return nil
 	}
 	for _, field := range []string{"data", "stringData", "binaryData"} {
-		values, _ := u.Object[field].(map[string]any)
-		for _, value := range values {
-			if _, ok := value.(map[string]any); ok {
-				return fmt.Errorf("%s has a mapping under `%s`, where only strings may stand: is an object indented, or a `---` missing?",
-					kind, field)
-			}
+		if holdsMapping(u.Object[field]) {
+			return mappingAmongStrings(u, field)
 		}
 	}
 	return nil
+}
+
+// holdsMapping reports whether values is a mapping with a mapping among its
+// values.
+func holdsMapping(values any) bool {
+	mapping, _ := values.(map[string]any)
+	for _, value := range mapping {
+		if _, ok := value.(map[string]any); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func mappingAmongStrings(u *unstructured.Unstructured, field string) error {
+	return fmt.Errorf("%s has a mapping under `%s`, where only strings may stand: is an object indented, or a `---` missing?",
+		shownKind(u, "the object"), field)
 }
 
 func outsideItems(list *unstructured.Unstructured) error {

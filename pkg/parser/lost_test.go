@@ -870,3 +870,85 @@ func TestParseYAML_MergeKeyThatReplaces(t *testing.T) {
 		}
 	})
 }
+
+// Labels and annotations are strings, so a mapping among them is most likely the
+// next object, indented.
+func TestParseYAML_MappingAmongLabels(t *testing.T) {
+	const (
+		head     = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n"
+		indented = "    app: x\n    apiVersion: v1\n    kind: Secret\n    metadata:\n      name: b\n"
+	)
+	refusal := func(kind, field string) string {
+		return kind + " has a mapping under `metadata." + field + "`, where only strings may stand"
+	}
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{name: "labels", input: head + "  labels:\n" + indented, wantErr: "document 1: " + refusal("ConfigMap", "labels")},
+			{name: "annotations", input: head + "  annotations:\n" + indented, wantErr: "document 1: " + refusal("ConfigMap", "annotations")},
+			{name: "an empty mapping", input: head + "  labels: {k: {}}\n", wantErr: refusal("ConfigMap", "labels")},
+			{name: "a later document", input: cmB + "---\n" + head + "  labels:\n" + indented, wantErr: "document 2: " + refusal("ConfigMap", "labels")},
+			{
+				name:    "JSON",
+				input:   `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a","annotations":{"metadata":{"name":"b"}}}}`,
+				wantErr: refusal("ConfigMap", "annotations"),
+			},
+			{
+				name:    "a custom resource",
+				input:   "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: a, labels: {k: {}}}\n",
+				wantErr: refusal("Widget", "labels"),
+			},
+			{
+				name:    "a List item",
+				input:   lostHead + "- {apiVersion: v1, kind: Pod, metadata: {name: a, annotations: {k: {}}}}\n",
+				wantErr: "List item 1: " + refusal("Pod", "annotations"),
+			},
+			{
+				name:    "a List",
+				input:   "apiVersion: v1\nkind: List\nmetadata: {labels: {k: {}}}\nitems:\n" + itemA,
+				wantErr: refusal("List", "labels"),
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, tt.wantErr)
+			})
+		}
+	})
+
+	t.Run("quotes no value", func(t *testing.T) {
+		for way, read := range readEveryWay(t, head+"  labels: {app: {password: hunter-2!x}}\n") {
+			t.Run(way, func(t *testing.T) {
+				_, err := read()
+				require.ErrorContains(t, err, refusal("ConfigMap", "labels"))
+				assert.NotContains(t, err.Error(), "hunter-2!x")
+				assert.NotContains(t, err.Error(), "password")
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  string
+		}{
+			{name: "strings", input: head + "  labels: {app: x}\n  annotations:\n    note: |\n      apiVersion: v1\n      kind: Secret\n", want: "ConfigMap/a"},
+			{name: "values that are no mapping", input: head + "  labels: {a: null, b: 1, c: [x]}\n  annotations:\n", want: "ConfigMap/a"},
+			{name: "merged labels", input: "x: &x {app: a}\n" + head + "  labels: {<<: *x, tier: b}\n", want: "ConfigMap/a"},
+			{name: "another field of metadata", input: head + "  managedFields: [{fieldsV1: {f: {}}}]\n", want: "ConfigMap/a"},
+			{name: "a spec", input: "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: a}\nspec: {labels: {k: {}}, template: {metadata: {labels: {k: {}}}}}\n", want: "Widget/a"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, tt.want)
+			})
+		}
+	})
+}
