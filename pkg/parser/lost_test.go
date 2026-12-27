@@ -401,6 +401,69 @@ func TestParseYAML_ObjectInMetadata(t *testing.T) {
 	})
 }
 
+// The entries of a custom resource may be shaped like objects. Without a name in
+// any of them they are not objects of their own.
+func TestParseYAML_CustomListEntriesWithoutNames(t *testing.T) {
+	const (
+		kindRef = "{apiVersion: apps/v1, kind: Deployment}"
+		web     = "{apiVersion: apps/v1, kind: Deployment, metadata: {name: web}}"
+	)
+	list := func(kind, items string) string {
+		return "apiVersion: example.com/v1\nkind: " + kind + "\nmetadata: {name: q}\nitems: " + items + "\n"
+	}
+
+	t.Run("one object", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			items string
+		}{
+			{name: "kinds", items: "[" + kindRef + "]"},
+			{name: "labels alone", items: "[{metadata: {labels: {a: b}}}]"},
+			{name: "several", items: "[" + kindRef + ", {metadata: {}}]"},
+			{name: "an empty name", items: "[{metadata: {name: \"\"}}]"},
+			{name: "a mapping", items: "{metadata: {labels: {a: b}}}"},
+			{name: "a mapping of a kind", items: "{apiVersion: apps/v1, kind: Deployment}"},
+		}
+
+		for _, tt := range tests {
+			for _, kind := range []string{"AllowList", "List"} {
+				t.Run(tt.name+" in "+kind, func(t *testing.T) {
+					assertReads(t, list(kind, tt.items)+"---\n"+cmB, kind+"/q", "ConfigMap/b")
+				})
+			}
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			items   string
+			wantErr string
+		}{
+			{name: "a nameless entry after a named one", items: "[" + web + ", " + kindRef + "]", wantErr: "AllowList item 2: Deployment is missing metadata.name"},
+			{name: "a nameless entry before a named one", items: "[" + kindRef + ", " + web + "]", wantErr: "AllowList item 1: Deployment is missing metadata.name"},
+			{name: "beside a generateName", items: "[{metadata: {generateName: a-}}, " + kindRef + "]", wantErr: "AllowList item 2: Deployment is missing metadata.name"},
+			{name: "a name that is not a string", items: "[{metadata: {name: 1}}]", wantErr: "AllowList item 1: Allow has a metadata.name that is not a string"},
+			{name: "a named mapping", items: "{metadata: {name: a}}", wantErr: "AllowList items: expected a list, got a mapping"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, list("AllowList", tt.items), tt.wantErr)
+			})
+		}
+	})
+
+	t.Run("flattened with a generateName", func(t *testing.T) {
+		assertReads(t, list("AllowList", "[{apiVersion: v1, kind: Pod, metadata: {generateName: a-}}]"), "Pod/a-*")
+	})
+
+	t.Run("a typed list of Kubernetes is as before", func(t *testing.T) {
+		assertRefuses(t, "apiVersion: apps/v1\nkind: DeploymentList\nmetadata: {name: q}\nitems: ["+kindRef+"]\n",
+			"DeploymentList item 1: Deployment is missing metadata.name")
+	})
+}
+
 // Some custom resources have the kind List, which only Kubernetes keeps for a
 // list of objects.
 func TestParseYAML_CustomKindList(t *testing.T) {
@@ -522,7 +585,7 @@ func TestParseYAML_NamedListWithoutItems(t *testing.T) {
 			{name: "scalars", input: list("v1", "item: [a]\nnote: b\n")},
 			{name: "a reference", input: list("v1", "refs: [{apiVersion: v1, kind: Secret, name: a}]\n")},
 			{name: "a mapping that is no object", input: list("v1", "item: {a: b}\n")},
-			{name: "a spec and a status with metadata", input: list("v1", "spec: {metadata: {}}\nstatus: {metadata: {}}\n")},
+			{name: "a spec and a status with metadata", input: list("v1", "spec: {metadata: {name: a}}\nstatus: {metadata: {name: a}}\n")},
 			{name: "a custom resource", input: list("example.com/v1", "item: ["+pod+"]\n")},
 		}
 

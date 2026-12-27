@@ -288,19 +288,32 @@ func isFilledList(value any) bool {
 }
 
 // countObjects returns how many entries items has, and how many of them are
-// meant as objects. What is no list counts as one entry: a list with one object
-// and no dash before it has that object for its `items`.
+// meant as objects. A list with one object and no dash before it has that object
+// for its `items`.
 func countObjects(items any) (objects, entries int) {
-	list, ok := items.([]any)
-	if !ok {
-		list = []any{items}
-	}
+	list := entriesOf(items)
 	for _, entry := range list {
 		if fields, _ := entry.(map[string]any); looksLikeObject(fields) {
 			objects++
 		}
 	}
 	return objects, len(list)
+}
+
+// entriesOf returns the entries of items. What is no list is its own entry.
+func entriesOf(items any) []any {
+	if list, ok := items.([]any); ok {
+		return list
+	}
+	return []any{items}
+}
+
+// holdsNamedEntry reports whether an entry of items is named as an object is.
+func holdsNamedEntry(items any) bool {
+	return slices.ContainsFunc(entriesOf(items), func(entry any) bool {
+		fields, _ := entry.(map[string]any)
+		return isNamed(&unstructured.Unstructured{Object: fields})
+	})
 }
 
 // looksLikeObject reports whether fields are those of an object, or of an item
@@ -356,13 +369,15 @@ func isList(u *unstructured.Unstructured) bool {
 // a group of Kubernetes one entry meant as an object is enough: an entry beside
 // it that is none is then an error, and the object is not lost. So is one in
 // another field where `items` has no entries, which is then refused. A kind of
-// another group is a custom resource unless it is nothing but a list of objects.
+// another group is a custom resource unless it is nothing but a list of objects
+// and one of them is named: entries can be shaped like objects and be none. A
+// nameless one beside a named one is then an error.
 func isNamedList(u *unstructured.Unstructured) bool {
 	objects, entries := countObjects(u.Object["items"])
 	if inKubernetesGroup(u) {
 		return objects > 0 || !holdsEntries(u.Object["items"]) && holdsMisplacedObjects(u)
 	}
-	return objects > 0 && objects == entries && !hasContent(u)
+	return holdsNamedEntry(u.Object["items"]) && objects == entries && !hasContent(u)
 }
 
 // holdsMisplacedObjects reports whether a field that no list has holds what is

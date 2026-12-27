@@ -76,6 +76,38 @@ metadata: {name: creds}
 	}
 }
 
+// The entries of a custom resource may be shaped like objects without being any.
+func TestAnalyzeCommand_CustomListEntriesWithoutNames(t *testing.T) {
+	const manifest = `
+apiVersion: example.com/v1
+kind: AllowList
+metadata: {name: allowed, ownerReferences: [{apiVersion: v1, kind: Secret, name: creds}]}
+items: [{apiVersion: apps/v1, kind: Deployment}]
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: creds}
+`
+	ids := resources{present: []string{"AllowList.example.com/allowed", "Secret/creds"}}
+	drawn := resources{present: []string{"allowed", "Secret/creds"}}
+
+	assertEveryFormat(t, manifest, ids, drawn)
+
+	sources := map[string]string{
+		"file":   writeTestInput(t, manifest),
+		"folder": writeDir(t, map[string]string{"a.yaml": manifest}),
+		"stdin":  "-",
+	}
+	for source, path := range sources {
+		t.Run(source, func(t *testing.T) {
+			code, stdout, stderr := run(t, manifest, "analyze", path, "-o", "json")
+
+			assert.Equal(t, exitOK, code, stderr)
+			assertNamed(t, []byte(stdout), ids)
+		})
+	}
+}
+
 // A line that holds only a tab may follow JSON.
 func TestAnalyzeCommand_JSONThenBlankLines(t *testing.T) {
 	const manifest = `{"apiVersion":"v1","kind":"List","items":[
@@ -130,6 +162,11 @@ func TestAnalyzeCommand_ObjectThatWouldBeLost(t *testing.T) {
 			name:  "a named list with a misspelled items",
 			input: "apiVersion: v1\nkind: PodList\nmetadata: {name: all}\nitem:\n- metadata: {name: a}\n",
 			want:  "PodList has no `items`",
+		},
+		{
+			name:  "a nameless entry beside a named one in a custom list",
+			input: "apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: all}\nitems:\n- {apiVersion: v1, kind: Secret, metadata: {name: a}}\n- {apiVersion: v1, kind: Secret}\n",
+			want:  "AllowList item 2: Secret is missing metadata.name",
 		},
 		{
 			name:  "indented under the data of a ConfigMap",
