@@ -157,6 +157,9 @@ func nonStringField(u *unstructured.Unstructured, fields ...string) string {
 }
 
 func appendListItems(objs []*unstructured.Unstructured, list *unstructured.Unstructured, where string) ([]*unstructured.Unstructured, error) {
+	if _, ok := list.Object["items"]; !ok && hasOwnFields(list) {
+		return nil, fmt.Errorf("%s: %s has no `items`, so what it holds would be dropped", where, shownKind(list, "list"))
+	}
 	if list.Object["items"] == nil {
 		return objs, nil
 	}
@@ -198,10 +201,29 @@ func fillFromList(item map[string]any, list *unstructured.Unstructured) {
 }
 
 // isList reports whether u is a list to flatten. List metadata has no name or
-// generateName, so a *List kind with either is an ordinary custom resource; a
-// plain List is always one.
+// generateName, so a *List kind with either is an ordinary custom resource, as
+// is one that has fields of its own and no `items`. A plain List is always one.
 func isList(u *unstructured.Unstructured) bool {
 	kind := u.GetKind()
-	return kind == listKind || strings.HasSuffix(kind, listKind) && u.GetName() == "" && u.GetGenerateName() == "" &&
-		nonStringField(u, "name", "generateName") == ""
+	if kind == listKind {
+		return true
+	}
+	if !strings.HasSuffix(kind, listKind) || u.GetName() != "" || u.GetGenerateName() != "" ||
+		nonStringField(u, "name", "generateName") != "" {
+		return false
+	}
+	_, items := u.Object["items"]
+	return items || !hasOwnFields(u)
+}
+
+// hasOwnFields reports whether u sets anything that an empty list does not.
+func hasOwnFields(u *unstructured.Unstructured) bool {
+	for field := range u.Object {
+		switch field {
+		case "apiVersion", "kind", "metadata":
+		default:
+			return true
+		}
+	}
+	return false
 }

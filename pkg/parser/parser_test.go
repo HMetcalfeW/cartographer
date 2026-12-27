@@ -1,6 +1,8 @@
 package parser_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
@@ -365,6 +367,105 @@ items:
 			}
 		})
 	}
+}
+
+func TestParseYAML_ListWithoutItems(t *testing.T) {
+	const (
+		cm       = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\n---\n"
+		noItems  = "List has no `items`, so what it holds would be dropped"
+		listHead = "apiVersion: v1\nkind: List\nitems:\n"
+	)
+
+	t.Run("empty", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "List with nothing else", input: "apiVersion: v1\nkind: List\n"},
+			{name: "typed list with nothing else", input: "apiVersion: v1\nkind: PodList\n"},
+			{name: "custom kind with empty metadata and nothing else", input: "apiVersion: example.com/v1\nkind: IPAllowList\nmetadata: {}\n"},
+			{name: "API response with empty items", input: `{"apiVersion":"v1","kind":"PodList","metadata":{"resourceVersion":"7"},"items":[]}`},
+			{name: "API response with null items", input: `{"apiVersion":"v1","kind":"PodList","metadata":{"resourceVersion":"7"},"items":null}`},
+			{name: "YAML items that are null", input: "apiVersion: v1\nkind: List\nmetadata: {resourceVersion: \"7\"}\nitems: null\n"},
+			{name: "empty items next to another field", input: "apiVersion: v1\nkind: PodList\nitems: []\nstatus: {}\n"},
+			{name: "empty List in a List", input: listHead + "- {apiVersion: v1, kind: List}\n- {apiVersion: v1, kind: PodList, items: []}\n"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				objs, _, err := parser.ParseYAML([]byte(cm + tt.input))
+				require.NoError(t, err)
+				require.Len(t, objs, 1)
+				assert.Equal(t, "cm", objs[0].GetName())
+			})
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			wantErr string
+		}{
+			{
+				name:    "custom kind with a spec",
+				input:   "apiVersion: example.com/v1\nkind: IPAllowList\nmetadata: {}\nspec: {sourceRange: [10.0.0.0/8]}\n",
+				wantErr: "document 2: IPAllowList is missing metadata.name",
+			},
+			{
+				name:    "typed list with a misspelled items",
+				input:   "apiVersion: v1\nkind: PodList\nitem:\n- metadata: {name: a}\n",
+				wantErr: "document 2: PodList is missing metadata.name",
+			},
+			{
+				name:    "List with a misspelled items",
+				input:   "apiVersion: v1\nkind: List\nitem:\n- {apiVersion: v1, kind: Pod, metadata: {name: a}}\n",
+				wantErr: "document 2: " + noItems,
+			},
+			{
+				name:    "named List with a misspelled items",
+				input:   "apiVersion: v1\nkind: List\nmetadata: {name: x}\nItems: []\n",
+				wantErr: "document 2: " + noItems,
+			},
+			{
+				name:    "List in a List",
+				input:   listHead + "- apiVersion: v1\n  kind: List\n  item:\n  - {apiVersion: v1, kind: Pod, metadata: {name: a}}\n",
+				wantErr: "document 2: List item 1: " + noItems,
+			},
+			{
+				name:    "typed list in a List",
+				input:   listHead + "- apiVersion: v1\n  kind: PodList\n  item:\n  - metadata: {name: a}\n",
+				wantErr: "document 2: List item 1: PodList is missing metadata.name",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				objs, _, err := parser.ParseYAML([]byte(cm + tt.input))
+				require.EqualError(t, err, tt.wantErr)
+				assert.Nil(t, objs)
+			})
+		}
+	})
+
+	t.Run("in a file", func(t *testing.T) {
+		write := func(t *testing.T, content string) string {
+			t.Helper()
+			path := filepath.Join(t.TempDir(), "list.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(cm+content), 0o600))
+			return path
+		}
+
+		path := write(t, "apiVersion: v1\nkind: PodList\nitem: []\n")
+		objs, skipped, _, err := parser.ParseFile(path)
+		require.NoError(t, err)
+		require.Len(t, objs, 1)
+		assert.Equal(t, []parser.Skipped{{Path: path, Reason: "document 2: PodList is missing metadata.name"}}, skipped)
+
+		path = write(t, "apiVersion: v1\nkind: List\nitem: []\n")
+		_, _, _, err = parser.ParseFile(path)
+		require.ErrorContains(t, err, noItems)
+	})
 }
 
 func TestParseYAML_TypedList(t *testing.T) {
