@@ -48,20 +48,25 @@ func (b *builder) resolve(ref reference) Ref {
 	}
 	candidates := b.byName[nameKey{to.Kind, to.Name}]
 	// Declared under another built-in group, it has the same ID.
-	if slices.ContainsFunc(candidates, func(r Ref) bool { return r.ID() == to.ID() }) {
+	if slices.ContainsFunc(candidates, func(r Ref) bool { return sameID(r, to) }) {
 		return to
 	}
 
 	// Under whichever group a declaration wrote the namespace, it is written.
-	written := make(map[string]bool, len(candidates))
-	for _, r := range candidates {
-		written[r.ID()] = written[r.ID()] || !b.declared[r]
+	written := func(r Ref) bool {
+		return !b.declared[r] ||
+			slices.ContainsFunc(candidates, func(o Ref) bool { return !b.declared[o] && sameID(o, r) })
 	}
 	unwritten := func(r Ref) bool {
-		return to.Namespace != "" && r.Namespace != "" && (ref.namespace == "" || !written[r.ID()])
+		return to.Namespace != "" && r.Namespace != "" && (ref.namespace == "" || !written(r))
 	}
+	sameNamespace := func(r Ref) bool { return r.Namespace == to.Namespace }
+	// A loose reference that writes no group matches every built-in one, but what
+	// is in its namespace comes before a match that it has only for that.
+	nearby := ref.looseGroup && to.Group == "" &&
+		slices.ContainsFunc(candidates, func(r Ref) bool { return r != ref.referrer && sameNamespace(r) })
 	sameGroup := func(r Ref) bool {
-		return r.Group == to.Group || BuiltInGroup(r.Group) && BuiltInGroup(to.Group)
+		return r.Group == to.Group || !nearby && oneGroup(r.Group, to.Group)
 	}
 	exact := onePerObject(matching(candidates, func(r Ref) bool { return sameGroup(r) && unwritten(r) }))
 	if len(exact) == 1 {
@@ -72,7 +77,6 @@ func (b *builder) resolve(ref reference) Ref {
 	}
 
 	others := matching(candidates, func(r Ref) bool { return r != ref.referrer })
-	sameNamespace := func(r Ref) bool { return r.Namespace == to.Namespace }
 	found := matching(others, sameNamespace)
 	if len(found) == 0 {
 		found = matching(others, unwritten)
@@ -102,6 +106,13 @@ func (b *builder) resolveClusterWide(to Ref, looseGroup bool) Ref {
 	to.Namespace = ""
 	return to
 }
+
+// oneGroup reports whether an ID writes the API groups a and b alike.
+func oneGroup(a, b string) bool { return a == b || BuiltInGroup(a) && BuiltInGroup(b) }
+
+// sameID reports whether a and b, which have one kind and name, have one ID. It
+// compares the fields, so that resolving does not build an ID per candidate.
+func sameID(a, b Ref) bool { return a.Namespace == b.Namespace && oneGroup(a.Group, b.Group) }
 
 // onePerObject leaves one of the Refs that share an ID. It reorders refs.
 func onePerObject(refs []Ref) []Ref {

@@ -134,3 +134,63 @@ func TestAnalyzeCommand_Groups_Diff(t *testing.T) {
 		assert.NotContains(t, stdout, "fixed reference", stderr)
 	})
 }
+
+// A target without a group means the one in the namespace of the reference.
+func TestAnalyzeCommand_Groups_NoGroup_EveryFormat(t *testing.T) {
+	const (
+		input = `
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: h, namespace: prod}
+spec: {scaleTargetRef: {kind: StatefulSet, name: web}}
+---
+apiVersion: apps.kruise.io/v1alpha1
+kind: StatefulSet
+metadata: {name: web, namespace: prod}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: web}
+`
+		from  = "prod/HorizontalPodAutoscaler/h"
+		to    = "prod/StatefulSet.apps.kruise.io/web"
+		other = "default/StatefulSet/web"
+	)
+	ids := resources{present: []string{from, to}, absent: []string{other}}
+	// DOT, Mermaid and SVG may name a node without its group or namespace.
+	drawn := resources{present: []string{"HorizontalPodAutoscaler/h"}}
+	assertEveryFormat(t, input, ids, drawn)
+
+	t.Run("JSON link", func(t *testing.T) {
+		var doc dependency.JSONGraph
+		require.NoError(t, json.Unmarshal(analyze(t, input, "json", false), &doc))
+
+		assert.Equal(t, []dependency.JSONEdge{{From: from, To: to, Reason: "scaleTargetRef"}}, doc.Edges)
+	})
+
+	t.Run("DOT link", func(t *testing.T) {
+		output := string(analyze(t, input, "dot", false))
+
+		assert.Contains(t, output, `"`+from+`" -> "`+to+`"`)
+		assert.NotContains(t, output, `-> "`+other+`"`)
+	})
+
+	t.Run("tree", func(t *testing.T) {
+		code, stdout, stderr := run(t, input, "analyze")
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.Contains(t, stdout, "└─ "+to)
+		assert.NotContains(t, stdout, "└─ "+other)
+	})
+
+	t.Run("why", func(t *testing.T) {
+		code, stdout, stderr := run(t, input, "why", to)
+
+		require.Equal(t, exitOK, code, stderr)
+		assert.Contains(t, stdout, from)
+	})
+
+	t.Run("check", func(t *testing.T) {
+		assertCheck(t, input, wantReport{})
+	})
+}

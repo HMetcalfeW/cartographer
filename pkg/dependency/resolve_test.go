@@ -284,6 +284,11 @@ func TestBuild_Resolve_LooseGroup(t *testing.T) {
 	widget := func(group string) string { return object(group+"/v1", "Widget", "w", "") }
 	scalesWidget := object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "",
 		"spec: {scaleTargetRef: {kind: Widget, name: w}}")
+	scalesSet := func(ref string) string {
+		return object("autoscaling/v2", "HorizontalPodAutoscaler", "h", "prod",
+			"spec: {scaleTargetRef: {"+ref+"kind: StatefulSet, name: web}}")
+	}
+	set := func(apiVersion, namespace string) string { return object(apiVersion, "StatefulSet", "web", namespace) }
 	owned := func(apiVersion, namespace string) string {
 		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: " + namespace +
 			"\n  ownerReferences: [{apiVersion: " + apiVersion + ", kind: Widget, name: w}]\n---\n"
@@ -314,6 +319,42 @@ func TestBuild_Resolve_LooseGroup(t *testing.T) {
 				"spec: {scaleTargetRef: {apiVersion: old.example.com/v1, kind: Rollout, name: web}}") +
 				object("example.com/v1", "Rollout", "web", "prod"),
 			want: []string{"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/Rollout.example.com/web"},
+		},
+		{
+			name:     "without a group, a custom target in the namespace comes before a built-in one outside it",
+			manifest: scalesSet("") + set("apps.kruise.io/v1", "prod") + set("apps/v1", ""),
+			want: []string{
+				"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/StatefulSet.apps.kruise.io/web",
+			},
+		},
+		{
+			name: "without a group, two custom targets in the namespace are ambiguous",
+			manifest: scalesSet("") + set("apps.kruise.io/v1", "prod") + set("apps.example.com/v1", "prod") +
+				set("apps/v1", ""),
+			want:    []string{"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> prod/StatefulSet/web"},
+			phantom: []string{"prod/StatefulSet/web"},
+		},
+		{
+			name:     "a written built-in group is not a missing one",
+			manifest: scalesSet("apiVersion: extensions/v1beta1, ") + set("apps.kruise.io/v1", "prod") + set("apps/v1", ""),
+			want:     []string{"prod/HorizontalPodAutoscaler/h -scaleTargetRef-> default/StatefulSet/web"},
+		},
+		{
+			name: "a core object comes before a custom one in the namespace",
+			manifest: binding("prod", "") + object("example.com/v1", "ServiceAccount", "bot", "prod") +
+				serviceAccount(""),
+			want: []string{
+				"prod/RoleBinding/rb -roleRef-> ClusterRole/view",
+				"prod/RoleBinding/rb -subject-> default/ServiceAccount/bot",
+			},
+			phantom: []string{"ClusterRole/view"},
+		},
+		{
+			name: "the referring object is not a match in the namespace",
+			manifest: "apiVersion: apps.kruise.io/v1\nkind: StatefulSet\nmetadata:\n  name: web\n" +
+				"  ownerReferences: [{kind: StatefulSet, name: web}]\n---\n" +
+				set("apps/v1", "blog") + set("apps.example.com/v1", "dev"),
+			want: []string{"blog/StatefulSet/web -ownerRef-> default/StatefulSet.apps.kruise.io/web"},
 		},
 		{
 			name:     "two objects that fit",
@@ -480,6 +521,12 @@ func TestBuild_Resolve_BuiltInGroups(t *testing.T) {
 		{
 			name:     "a namespace written under one group counts as written",
 			manifest: vpa("prod", appsDeployment) + dep(old, "") + dep("apps/v1", "default"),
+			want:     targets("prod", "prod"),
+			phantom:  []string{"prod/Deployment/web"},
+		},
+		{
+			name:     "and in either order of declaration",
+			manifest: vpa("prod", appsDeployment) + dep("apps/v1", "default") + dep(old, ""),
 			want:     targets("prod", "prod"),
 			phantom:  []string{"prod/Deployment/web"},
 		},
