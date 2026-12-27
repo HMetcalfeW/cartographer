@@ -80,6 +80,9 @@ type Connection struct {
 	// It and Namespace are empty inside a cluster.
 	Context   string
 	Namespace string
+	// Files are the kubeconfig files that Connect loaded, and those that the
+	// context in use names, such as a key.
+	Files []string
 	// discovery shares the HTTP client of Client. Only Connect sets it, so
 	// Options.Kinds needs a Connection from there.
 	discovery rest.Interface
@@ -229,6 +232,7 @@ func Connect(kubeconfig, contextName string) (Connection, error) {
 		return Connection{}, err
 	}
 	conn.Context, conn.Namespace = contextInUse(raw, contextName)
+	conn.Files = loadedFiles(loader, raw, contextName)
 	return conn, nil
 }
 

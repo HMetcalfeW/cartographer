@@ -17,8 +17,6 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/tools/clientcmd"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/HMetcalfeW/cartographer/internal/printable"
 	"github.com/HMetcalfeW/cartographer/pkg/cluster"
@@ -124,7 +122,6 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 
 	switch {
 	case o.cluster:
-		in.files = append(in.files, kubeconfigFiles(cfg.Cluster.Kubeconfig, cmp.Or(o.context, cfg.Cluster.Context))...)
 		err = o.readCluster(ctx, cfg.Cluster, in)
 	case path == "" && isTerminal(stdin):
 		err = usagef(noInput)
@@ -262,6 +259,8 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 	if err != nil {
 		return fmt.Errorf("failed to create cluster client: %w", err)
 	}
+	// Not by loading the kubeconfig again: a pipe gives its content once.
+	in.files = append(in.files, conn.Files...)
 
 	opts := cluster.Options{AllNamespaces: o.allNamespaces, Kinds: o.kinds}
 	source := "the cluster"
@@ -288,45 +287,6 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 		return fmt.Errorf("no Kubernetes objects in %s", source)
 	}
 	return nil
-}
-
-// kubeconfigFiles are those that cluster.Connect loads for kubeconfig, the
-// cluster.kubeconfig of the config: that file, or else those of $KUBECONFIG or
-// the one in the home directory. With them are the files that they name for
-// contextName, or for the current context when that is empty.
-func kubeconfigFiles(kubeconfig, contextName string) []string {
-	if rest, ok := strings.CutPrefix(kubeconfig, "~/"); ok {
-		if home, ok := homeDir(); ok {
-			kubeconfig = filepath.Join(home, rest)
-		}
-	}
-	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	rules.ExplicitPath = kubeconfig
-	files := slices.Clone(rules.GetLoadingPrecedence())
-	// One that does not load fails the connection, which says why.
-	if loaded, err := rules.Load(); err == nil {
-		files = append(files, credentialFiles(loaded, cmp.Or(contextName, loaded.CurrentContext))...)
-	}
-	// An empty entry of $KUBECONFIG is no file, and "" stands for stdin.
-	return slices.DeleteFunc(files, func(file string) bool { return file == "" })
-}
-
-// credentialFiles are the files that the context called name points to, "" for
-// each that it does not name. Load has resolved them against the folder of the
-// kubeconfig that holds them.
-func credentialFiles(config *clientcmdapi.Config, name string) []string {
-	current, ok := config.Contexts[name]
-	if !ok {
-		return nil
-	}
-	var files []string
-	if server, ok := config.Clusters[current.Cluster]; ok {
-		files = append(files, server.CertificateAuthority)
-	}
-	if user, ok := config.AuthInfos[current.AuthInfo]; ok {
-		files = append(files, user.ClientCertificate, user.ClientKey, user.TokenFile)
-	}
-	return files
 }
 
 // unlistedKinds returns the kinds that the server has and whose objects were not
