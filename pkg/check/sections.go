@@ -12,7 +12,11 @@ import (
 const reasonParentRef = "parentRef"
 
 var (
-	gatewayKind = schema.GroupKind{Group: gatewayGroup, Kind: "Gateway"}
+	// listenerKinds are the parents of a route that have listeners.
+	listenerKinds = []schema.GroupKind{
+		{Group: gatewayGroup, Kind: "Gateway"},
+		{Group: gatewayGroup, Kind: "ListenerSet"},
+	}
 
 	routeKinds = []schema.GroupKind{
 		{Group: gatewayGroup, Kind: "HTTPRoute"},
@@ -23,12 +27,12 @@ var (
 	}
 )
 
-// missingSections returns the listener names that a route asks a Gateway for
-// and the Gateway does not have.
+// missingSections returns the listener names that a route asks a Gateway or a
+// ListenerSet for and it does not have.
 func missingSections(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, e := range g.Edges {
-		if e.To.GroupKind != gatewayKind || !slices.Contains(routeKinds, e.From.GroupKind) {
+		if !slices.Contains(listenerKinds, e.To.GroupKind) || !slices.Contains(routeKinds, e.From.GroupKind) {
 			continue
 		}
 		for _, ref := range g.References(e.From, e.To, reasonParentRef) {
@@ -44,9 +48,9 @@ func missingSections(g *dependency.Graph) []partCandidate {
 	return found
 }
 
-// lacksListener reports whether a Gateway surely has no listener name. Any of
-// its declarations may have it: several files often declare a Gateway of one
-// name. Without any listener it was not read whole, as a patch is not.
+// lacksListener reports whether a Gateway or ListenerSet surely has no listener
+// name. Any of its declarations may have it: several files often declare one of
+// one name. Without any listener it was not read whole, as a patch is not.
 func lacksListener(objs []*unstructured.Unstructured, name string) bool {
 	listeners := 0
 	for _, obj := range objs {

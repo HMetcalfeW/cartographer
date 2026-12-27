@@ -39,12 +39,18 @@ type builder struct {
 	// declared holds the objects in the input. The value is true when no
 	// declaration of the object wrote its namespace.
 	declared     map[Ref]bool
-	declarations []declaration     // in input order
-	generated    map[string]int    // objects seen per generateName prefix
-	byName       map[nameKey][]Ref // declared, whatever the API group and namespace
-	targets      []selectorTarget
-	edges        map[edgeKey][]Reason
-	mentions     []mention // in input order
+	declarations []declaration // in input order
+	// byRef holds the declarations of each object, written the answers of
+	// anyWrites, and volumeClasses the storage classes of the declared
+	// PersistentVolumes.
+	byRef         map[Ref][]*unstructured.Unstructured
+	written       map[refField]bool
+	volumeClasses map[string]bool
+	generated     map[string]int    // objects seen per generateName prefix
+	byName        map[nameKey][]Ref // declared, whatever the API group and namespace
+	targets       []selectorTarget
+	edges         map[edgeKey][]Reason
+	mentions      []mention // in input order
 	// made holds what a maker makes, which edges cannot say once a reference of
 	// the same name has joined the maker's link.
 	made        map[Ref]bool
@@ -66,6 +72,12 @@ type declaration struct {
 }
 
 type nameKey struct{ kind, name string }
+
+// refField is a field of one object.
+type refField struct {
+	ref   Ref
+	field string
+}
 
 type edgeKey struct{ from, to Ref }
 
@@ -118,6 +130,9 @@ func newBuilder(opts Options) *builder {
 		defaultNamespace: cmp.Or(opts.DefaultNamespace, defaultNamespace),
 		rules:            opts.Rules,
 		declared:         make(map[Ref]bool),
+		byRef:            make(map[Ref][]*unstructured.Unstructured),
+		written:          make(map[refField]bool),
+		volumeClasses:    make(map[string]bool),
 		generated:        make(map[string]int),
 		byName:           make(map[nameKey][]Ref),
 		edges:            make(map[edgeKey][]Reason),
@@ -139,6 +154,10 @@ func (b *builder) declare(obj *unstructured.Unstructured) source {
 	}
 
 	b.declarations = append(b.declarations, declaration{r, obj})
+	b.byRef[r] = append(b.byRef[r], obj)
+	if r.GroupKind == pvKind {
+		b.volumeClasses[text(obj.Object, "spec", "storageClassName")] = true
+	}
 
 	src := source{ref: r}
 	if r.Namespace != "" {

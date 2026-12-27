@@ -17,7 +17,8 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 		gone[r.ID()] = true
 	}
 	now := slices.Concat(after.Findings, removedExternals(after, complete, gone))
-	return newlyBroken(old, external, now, after), noLongerBroken(old, after, d.RemovedLinks, gone)
+	broken = newlyBroken(old, external, now, after, before.asked)
+	return broken, noLongerBroken(old, before.asked, after, d.RemovedLinks, gone)
 }
 
 // underNewNames returns the findings of r, and those that it skips as external,
@@ -42,8 +43,11 @@ func underNewNames(r Report, renamed map[string]string) (findings []Finding, ext
 }
 
 // newlyBroken returns what of now was neither broken before, as old, nor
-// external then. after says where each is.
-func newlyBroken(old []Finding, external map[Finding]bool, now []Finding, after Report) []dependency.ReferenceChange {
+// external then. after says where each is, and before is the asked of the report
+// of old.
+func newlyBroken(
+	old []Finding, external map[Finding]bool, now []Finding, after Report, before map[targetPortName][]string,
+) []dependency.ReferenceChange {
 	reported := make(map[Finding]bool, len(old))
 	for _, f := range old {
 		reported[f.subject()] = true
@@ -53,16 +57,19 @@ func newlyBroken(old []Finding, external map[Finding]bool, now []Finding, after 
 		// A part of what before lacked altogether never worked. external may
 		// exist outside the input, and without this an unrelated new object would
 		// break an untouched reference.
-		if !reported[f.subject()] && !reported[f.whole()] && !external[f] {
+		if !covers(reported, f, after.asked, before) && !reported[f.whole()] && !external[f] {
 			broken = append(broken, referenceChange(f, after.location(f.From)))
 		}
 	}
 	return broken
 }
 
-// noLongerBroken returns those of old that are fixed in after. unlinked holds the
-// links that the change removed, and gone the objects.
-func noLongerBroken(old []Finding, after Report, unlinked []dependency.Link, gone map[string]bool) []dependency.ReferenceChange {
+// noLongerBroken returns those of old that are fixed in after. asked is that of
+// the report of old. unlinked holds the links that the change removed, and gone
+// the objects.
+func noLongerBroken(
+	old []Finding, asked map[targetPortName][]string, after Report, unlinked []dependency.Link, gone map[string]bool,
+) []dependency.ReferenceChange {
 	// A reference that after skips, for any reason, was not fixed.
 	remaining := make(map[Finding]bool, len(after.Findings)+len(after.Skipped))
 	// partly holds the references whose object after has, without a part.
@@ -89,7 +96,7 @@ func noLongerBroken(old []Finding, after Report, unlinked []dependency.Link, gon
 		// Nothing says that what a selector no longer leads to has the port now.
 		unselected := f.bySelector() && removed[f.whole()] && !gone[f.From]
 		// A part is not fixed while its whole object is missing.
-		if !unselected && !remaining[f.subject()] && !remaining[f.whole()] && !partly[f] {
+		if !unselected && !covers(remaining, f, asked, after.asked) && !remaining[f.whole()] && !partly[f] {
 			// Where before declared it may hold something else by now.
 			fixed = append(fixed, referenceChange(f, location{}))
 		}
@@ -116,7 +123,7 @@ func removedExternals(after, complete Report, gone map[string]bool) []Finding {
 
 // whole is f without the part that it names: the finding that To is missing.
 func (f Finding) whole() Finding {
-	f.Key, f.Port, f.Section = "", "", ""
+	f.Key, f.Port, f.Protocol, f.Section = "", "", "", ""
 	return f
 }
 
@@ -130,6 +137,31 @@ func (f Finding) subject() Finding {
 	if f.bySelector() {
 		f.To = ""
 	}
+	return f
+}
+
+// covers reports whether what f says is broken is all among the subjects of
+// found. A finding without a protocol says so of every protocol that the asked
+// of its own report lists for its port, where "" may be any of them. So one of
+// found covers only those that foundAsked lists, and those of found with a
+// protocol cover f only when none that asked lists is left out.
+func covers(found map[Finding]bool, f Finding, asked, foundAsked map[targetPortName][]string) bool {
+	s := f.subject()
+	if found[s] {
+		return true
+	}
+	name := targetPortName{service: f.From, name: f.Port}
+	if f.Protocol != "" {
+		others := foundAsked[name]
+		return found[s.withProtocol("")] && (slices.Contains(others, f.Protocol) || slices.Contains(others, ""))
+	}
+	protocols := asked[name]
+	missed := func(protocol string) bool { return !found[s.withProtocol(protocol)] }
+	return len(protocols) > 0 && !slices.ContainsFunc(protocols, missed)
+}
+
+func (f Finding) withProtocol(protocol string) Finding {
+	f.Protocol = protocol
 	return f
 }
 

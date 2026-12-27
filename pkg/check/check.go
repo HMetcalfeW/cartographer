@@ -88,17 +88,20 @@ var (
 
 // Finding is one way in which From depends on To, which is not in the input.
 // From and To are IDs, as dependency.Ref.ID writes them. When Key, Port or
-// Section is set, To is in the input and lacks that key, port or listener. A
-// port that a probe or lifecycle hook names has one workload as From and To,
-// and its container lacks it. For the reason "unpinnedImage", To is instead an
+// Section is set, To is in the input and lacks that key, port or listener. With
+// Protocol, a selected pod has the name of the port, but not under it. A port
+// that a probe or lifecycle hook names has one workload as From and To, and its
+// container lacks it. For the reason "unpinnedImage", To is instead an
 // image of From, as written, and for "emptySelector" the selector of From.
 type Finding struct {
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Reason  string `json:"reason"`
-	Key     string `json:"key,omitempty"`
-	Port    string `json:"port,omitempty"`
-	Section string `json:"section,omitempty"`
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Reason string `json:"reason"`
+	Key    string `json:"key,omitempty"`
+	Port   string `json:"port,omitempty"`
+	// Protocol is set when what is missing is Port under this protocol only.
+	Protocol string `json:"protocol,omitempty"`
+	Section  string `json:"section,omitempty"`
 }
 
 // Skip is a reference to something not in the input that is not reported as a
@@ -111,9 +114,9 @@ type Skip struct {
 // Report is the result of Run. Findings and Skipped have the order of the
 // graph's edges, which Build sorts by From, To and Reason. Those about keys
 // follow, by From, To, Reason and Key, then those about ports, by From, To,
-// Reason and Port, then those about listeners, by From, To, Reason and Section,
-// then those about images, by From and To, and then those about selectors, by
-// From and To.
+// Reason, Port and Protocol, then those about listeners, by From, To, Reason and
+// Section, then those about images, by From and To, and then those about
+// selectors, by From and To.
 type Report struct {
 	Findings []Finding
 	Skipped  []Skip
@@ -124,7 +127,13 @@ type Report struct {
 	// Sources says, by ID, where objects are first declared. The outputs give a
 	// finding and a skip the location of its From.
 	Sources map[string]parser.Source
+	// asked holds the protocols that each Service asks for a targetPort name
+	// under, which Changes needs for a finding that names none.
+	asked map[targetPortName][]string
 }
+
+// targetPortName is a targetPort name of the Service with an ID.
+type targetPortName struct{ service, name string }
 
 // Options adjusts Run.
 type Options struct {
@@ -195,6 +204,8 @@ type checker struct {
 	clusterKinds map[schema.GroupKind]bool
 	ignores      map[dependency.Ref][]dependency.Pattern
 	baseline     map[Finding]bool
+	// asked becomes Report.asked.
+	asked map[targetPortName][]string
 	// made holds the objects that something in the input makes, declared or not.
 	made map[dependency.Ref]bool
 	// The links of the graph, as the rules about parts of objects look them up:
@@ -208,7 +219,7 @@ type checker struct {
 func Run(g *dependency.Graph, opts Options) Report {
 	c := newChecker(g, opts)
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
-		Sources: sourcesByID(g, opts.Sources)}
+		Sources: sourcesByID(g, opts.Sources), asked: c.asked}
 
 	matched := make(map[Finding]bool)
 	for _, x := range c.candidates(g) {
@@ -274,7 +285,7 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 		x, y := a.finding, b.finding
 		return cmp.Or(cmp.Compare(x.From, y.From), cmp.Compare(x.To, y.To),
 			cmp.Compare(x.Reason, y.Reason), cmp.Compare(x.Key, y.Key), cmp.Compare(x.Port, y.Port),
-			cmp.Compare(x.Section, y.Section))
+			cmp.Compare(x.Protocol, y.Protocol), cmp.Compare(x.Section, y.Section))
 	})
 	found = slices.CompactFunc(found, func(a, b partCandidate) bool { return a.finding == b.finding })
 	for _, x := range found {
@@ -291,6 +302,7 @@ func newChecker(g *dependency.Graph, opts Options) *checker {
 		clusterKinds: make(map[schema.GroupKind]bool),
 		ignores:      make(map[dependency.Ref][]dependency.Pattern),
 		baseline:     make(map[Finding]bool, len(opts.Baseline)),
+		asked:        make(map[targetPortName][]string),
 		made:         make(map[dependency.Ref]bool),
 		targets:      make(map[targetLink][]dependency.Ref),
 		selected:     make(map[dependency.Ref][]dependency.Ref),

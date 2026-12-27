@@ -292,6 +292,72 @@ func TestChanges_RemovedExternal(t *testing.T) {
 	})
 }
 
+// A finding without a protocol stands for every protocol that its own Service
+// asks the name under.
+func TestChanges_Protocols(t *testing.T) {
+	const (
+		tcp     = "{port: 53, targetPort: dns}"
+		udp     = "{port: 53, protocol: UDP, targetPort: dns}"
+		unknown = "{port: 54, protocol: \"${P}\", targetPort: dns}"
+
+		reference = "shop/Service/web -> shop/Pod/web (selector): "
+		whole     = reference + "port dns not in input"
+		onlyUDP   = reference + "UDP port dns not in input"
+	)
+	type side struct{ ports, container string }
+	const (
+		onTCP  = "{containerPort: 53, name: dns}"
+		onUDP  = "{containerPort: 53, name: dns, protocol: UDP}"
+		onSCTP = "{containerPort: 53, name: dns, protocol: SCTP}"
+		none   = "{containerPort: 53, name: other}"
+	)
+	graph := func(s side) *dependency.Graph {
+		return build(t, portService("{selector: {app: web}, ports: ["+s.ports+"]}"),
+			portPod("web", "{containers: [{name: c, ports: ["+s.container+"]}]}"))
+	}
+
+	tests := []struct {
+		name          string
+		before, after side
+		broken, fixed []string
+	}{
+		{"UDP was broken, TCP breaks too", side{tcp + ", " + udp, onTCP}, side{tcp + ", " + udp, none},
+			[]string{whole}, nil},
+		{"the Service starts to ask for UDP", side{tcp, onUDP}, side{tcp + ", " + udp, none},
+			[]string{whole}, nil},
+		{"the Service stops asking for TCP", side{tcp + ", " + udp, onTCP}, side{udp, none}, nil, nil},
+		{"a new UDP port of a missing name", side{udp, none}, side{tcp + ", " + udp, onTCP}, nil, nil},
+		{"a missing name, and TCP is no longer asked", side{tcp + ", " + udp, none}, side{udp, onTCP},
+			nil, []string{whole}},
+		{"a protocol that cannot be told was served", side{udp + ", " + unknown, onTCP},
+			side{udp + ", " + unknown, none}, []string{whole}, nil},
+		{"only the other protocol is left broken", side{udp, onTCP}, side{udp, onSCTP}, nil, nil},
+		{"UDP stays broken", side{tcp + ", " + udp, onTCP}, side{tcp + ", " + udp, onTCP}, nil, nil},
+		{"UDP breaks", side{tcp + ", " + udp, onTCP + ", " + onUDP}, side{tcp + ", " + udp, onTCP},
+			[]string{onlyUDP}, nil},
+		{"the Service starts to ask for UDP as the name comes back for TCP", side{tcp, none},
+			side{tcp + ", " + udp, onTCP}, []string{onlyUDP}, []string{whole}},
+		{"the Service stops asking for UDP as the name goes", side{tcp + ", " + udp, onTCP}, side{tcp, none},
+			[]string{whole}, []string{onlyUDP}},
+		{"a protocol that could not be told may have been UDP", side{unknown, none},
+			side{udp + ", " + unknown, onTCP}, nil, []string{whole}},
+		{"a protocol that cannot be told may still be UDP", side{udp + ", " + unknown, onTCP},
+			side{unknown, none}, []string{whole}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := graph(tt.before), graph(tt.after)
+			report := check.Run(after, check.Options{})
+
+			broken, fixed := check.Changes(check.Run(before, check.Options{}), report, report,
+				dependency.Compare(before, after))
+
+			assert.Equal(t, tt.broken, references(broken))
+			assert.Equal(t, tt.fixed, references(fixed))
+		})
+	}
+}
+
 // A name may hold what ends the reference in the sentence.
 func TestChanges_ColonInName(t *testing.T) {
 	f := check.Finding{From: "shop/Deployment/api: v2", To: "shop/ConfigMap/cfg: a", Reason: "env"}
