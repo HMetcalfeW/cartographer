@@ -150,7 +150,7 @@ func holdsLostObject(piece []byte) bool {
 	// A list or a scalar does not fit a map. ParseDir reads past one: it has no
 	// keys.
 	_ = yaml.Unmarshal(piece, &read)
-	if repeatsObjectKey(written, read) || hidesDirective(written) {
+	if repeatsObjectKey(written, read) || mergeReplaces(piece, read) || hidesDirective(written) {
 		return true
 	}
 	return !isOneDocument(piece) && !onlyStrayText(piece)

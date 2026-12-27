@@ -28,9 +28,7 @@ func repeatsObjectKey(written, read any) bool {
 		if key != "kind" && key != "metadata" && key != "items" {
 			continue
 		}
-		// read has the last `items`, with which it may be no list where it was one
-		// with an earlier one.
-		if seen[key] && (key != "items" || holdsEntries(items) && (list || isListWith(object, items))) {
+		if seen[key] && (key != "items" || losesItems(items, object, list)) {
 			return true
 		}
 		seen[key] = true
@@ -50,6 +48,13 @@ func itemRepeatsObjectKey(written, read any) bool {
 		}
 	}
 	return false
+}
+
+// losesItems reports whether an object is lost when other `items` take the place
+// of earlier. object, which has the other ones, may be no list where it was one
+// with earlier.
+func losesItems(earlier any, object map[string]any, list bool) bool {
+	return holdsEntries(earlier) && (list || isListWith(object, earlier))
 }
 
 // isListWith reports whether object is a list to flatten with items, as written,

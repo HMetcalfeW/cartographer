@@ -239,6 +239,25 @@ items:
 	assertEverySource(t, manifest, resources{present: []string{"Deployment/web", "Secret/creds"}})
 }
 
+// A `<<` that is written before the keys it supplies replaces nothing.
+func TestAnalyzeCommand_MergeKeysThatReplaceNothing(t *testing.T) {
+	const manifest = `
+apiVersion: v1
+kind: List
+<<: {items: [{apiVersion: v1, kind: Secret, metadata: {name: unread}}]}
+items:
+- apiVersion: apps/v1
+  kind: Deployment
+  <<: {metadata: {name: unread}}
+  metadata: {name: web}
+  spec: {template: {spec: {containers: [{name: c, envFrom: [{secretRef: {name: creds}}]}]}}}
+- {apiVersion: v1, kind: Secret, metadata: {name: creds}}
+`
+	want := resources{present: []string{"Deployment/web", "Secret/creds"}, absent: []string{"unread"}}
+
+	assertEverySource(t, manifest, want)
+}
+
 func TestAnalyzeCommand_ObjectThatWouldBeDropped(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -249,6 +268,16 @@ func TestAnalyzeCommand_ObjectThatWouldBeDropped(t *testing.T) {
 			name:  "a misspelled items beside items",
 			input: "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: Secret, metadata: {name: a}}\nitem:\n- {apiVersion: v1, kind: Secret, metadata: {name: b}}\n",
 			want:  "List has entries outside `items`",
+		},
+		{
+			name:  "items replaced by a merge key",
+			input: "apiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}]}\n",
+			want:  "content would be dropped",
+		},
+		{
+			name:  "metadata of an item replaced by a merge key",
+			input: "apiVersion: v1\nkind: List\nitems:\n- &x {apiVersion: v1, kind: Secret, metadata: {name: b}}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  <<: *x\n",
+			want:  "content would be dropped",
 		},
 	}
 

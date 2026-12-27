@@ -747,3 +747,126 @@ func TestParseYAML_ValuesBesideItems(t *testing.T) {
 		}
 	})
 }
+
+// yaml lets a `<<` written after a key replace its value, and what was there is
+// not read.
+func TestParseYAML_MergeKeyThatReplaces(t *testing.T) {
+	const (
+		cm       = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"
+		list     = lostHead + itemA
+		items    = "{items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}]}"
+		metadata = "{kind: Secret, metadata: {name: b}}"
+	)
+
+	t.Run("refused", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			doc   string
+		}{
+			{name: "items", input: list + "<<: " + items + "\n"},
+			{name: "empty items in their place", input: list + "<<: {items: []}\n"},
+			{name: "metadata and kind", input: cm + "<<: " + metadata + "\n"},
+			{name: "metadata alone", input: cm + "<<: {metadata: {name: b}}\n"},
+			{name: "an alias", input: "x: &x " + metadata + "\n" + cm + "<<: *x\n"},
+			{name: "a list of mappings", input: "x: &x {data: {}}\ny: &y " + metadata + "\n" + cm + "<<: [*x, *y]\n"},
+			{name: "a merge within a merge", input: "x: &x " + metadata + "\n" + cm + "<<: {<<: *x}\n"},
+			{name: "a tagged merge key", input: cm + "!!merge <<: " + metadata + "\n"},
+			{name: "after a merge that fills the gap", input: "<<: " + metadata + "\n" + cm + "<<: " + metadata + "\n"},
+			{name: "flow style", input: "{apiVersion: v1, kind: ConfigMap, metadata: {name: a}, <<: " + metadata + "}\n"},
+			{name: "a later document", input: cmB + "---\n" + cm + "<<: " + metadata + "\n", doc: "document 2: "},
+			{
+				name:  "a List item",
+				input: lostHead + "- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  <<: " + metadata + "\n",
+			},
+			{
+				name:  "an item of a list in a List",
+				input: lostHead + "- apiVersion: v1\n  kind: List\n  items:\n  " + itemA + "  <<: " + items + "\n",
+			},
+			{
+				name:  "an item of items that a merge supplies",
+				input: "apiVersion: v1\nkind: List\n<<: {items: [{apiVersion: v1, kind: ConfigMap, metadata: {name: a}, <<: " + metadata + "}]}\n",
+			},
+			{
+				name:  "an item that is an alias",
+				input: "apiVersion: config.kubernetes.io/v1\nkind: ResourceList\nfunctionConfig: &x {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, <<: " + metadata + "}\nitems: [*x]\n",
+			},
+			{
+				name:  "an alias of an earlier item in an item",
+				input: lostHead + "- &x {apiVersion: v1, kind: ConfigMap, metadata: {name: b}}\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, <<: *x}\n",
+			},
+			{name: "stray text after the end", input: cm + "<<: " + metadata + "\n...\n@\n"},
+			{name: "stray text after a directive", input: cm + "<<: " + metadata + "\n%YAML 1.1\n@\n"},
+			{
+				name:  "stray text, and a directive in a quoted value",
+				input: cm + "data: {k: \"\n%YAML 1.1\n\"}\n<<: " + metadata + "\n...\n@\n",
+			},
+			{
+				name:  "items with a repeated key",
+				input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, data: {k: a, k: b}}\n<<: " + items + "\n",
+			},
+			{
+				name:  "a named custom list whose item is named by a merge",
+				input: "apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: q}\nitems:\n- {apiVersion: v1, kind: ConfigMap, metadata: {<<: {name: a}}}\n<<: {items: [y]}\n",
+			},
+			{name: "a named custom list", input: "apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: q}\nitems:\n" + itemA + "<<: {items: [x]}\n"},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				doc := tt.doc
+				if doc == "" {
+					doc = "document 1: "
+				}
+
+				assertRefuses(t, tt.input, doc+lostMessage)
+			})
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  string
+		}{
+			{name: "items, the merge first", input: "apiVersion: v1\nkind: List\n<<: " + items + "\nitems:\n" + itemA, want: "ConfigMap/a"},
+			{name: "metadata, the merge first", input: "<<: " + metadata + "\n" + cm, want: "ConfigMap/a"},
+			{name: "an alias, the merge first", input: "x: &x " + metadata + "\n<<: *x\n" + cm, want: "ConfigMap/a"},
+			{
+				name:  "a List item, the merge first",
+				input: lostHead + "- <<: " + metadata + "\n  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n",
+				want:  "ConfigMap/a",
+			},
+			{
+				name:  "anchored defaults that fill gaps",
+				input: "x: &x {apiVersion: v1, kind: ConfigMap}\nmetadata: {name: a}\n<<: *x\n",
+				want:  "ConfigMap/a",
+			},
+			{
+				name:  "defaults of an item",
+				input: "x: &x {kind: ConfigMap}\napiVersion: v1\nkind: List\nitems:\n- {apiVersion: v1, metadata: {name: a}, <<: *x}\n",
+				want:  "ConfigMap/a",
+			},
+			{name: "defaults of metadata", input: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, <<: {namespace: b}}\n", want: "ConfigMap/a"},
+			{name: "items from a merge alone", input: "apiVersion: v1\nkind: List\n<<: " + items + "\n", want: "ConfigMap/b"},
+			{name: "items after empty items", input: "apiVersion: v1\nkind: List\nitems: []\n<<: " + items + "\n", want: "ConfigMap/b"},
+			{name: "another field", input: cm + "data: {k: v}\n<<: {data: {k: w}}\n", want: "ConfigMap/a"},
+			{name: "stray text after the end", input: "<<: " + metadata + "\n" + cm + "...\n@\n", want: "ConfigMap/a"},
+			{name: "a quoted key", input: cm + "\"<<\": " + metadata + "\n", want: "ConfigMap/a"},
+			{name: "a tagged string key", input: cm + "!!str <<: " + metadata + "\n", want: "ConfigMap/a"},
+			{name: "JSON", input: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"},"<<":{"metadata":{"name":"b"}}}`, want: "ConfigMap/a"},
+			{
+				name:  "items that are no objects",
+				input: "apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: a}\nitems: [x]\n<<: {items: [y]}\n",
+				want:  "AllowList/a",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertReads(t, tt.input, tt.want)
+			})
+		}
+	})
+}
