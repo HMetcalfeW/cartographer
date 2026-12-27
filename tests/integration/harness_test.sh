@@ -339,7 +339,26 @@ is "succeeds" succeeded
 is "keeps the cluster" cluster "$CLUSTER"
 is "deletes nothing" not deleted
 is "says that it left the cluster" printed "leaving it"
+is "says that it has no record" printed "No record that integration-cluster-up created"
 is "leaves the developer's kubeconfig" developer_untouched
+
+start "down after clean removed the record"
+mk integration-cluster-up
+mk clean
+mk integration-cluster-down
+is "succeeds" succeeded
+is "keeps the cluster" cluster "$CLUSTER"
+is "deletes nothing" not deleted
+is "says that it has no record" printed "No record that integration-cluster-up created"
+is "gives the command to delete it" printed "kind delete cluster --name $CLUSTER"
+
+start "a link to the developer's kubeconfig in the private one's place" "$CLUSTER"
+mkdir -p "$(dirname "$PRIVATE_CONFIG")"
+ln -s "$DEV_CONFIG" "$PRIVATE_CONFIG"
+mk integration-cluster-up
+is "succeeds" succeeded
+is "leaves the developer's kubeconfig" developer_untouched
+is "replaces the link" not test -L "$PRIVATE_CONFIG"
 
 start "up twice, then down"
 mk integration-cluster-up

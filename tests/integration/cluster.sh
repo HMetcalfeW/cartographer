@@ -78,7 +78,8 @@ up() {
 delete_created() {
     local ca
     if [ ! -e "$RECORD" ]; then
-        echo "  integration-cluster-up did not create cluster '$CLUSTER', leaving it."
+        echo "  No record that integration-cluster-up created cluster '$CLUSTER', leaving it."
+        echo "  To delete it yourself: kind delete cluster --name $CLUSTER"
         return
     fi
     if ! cluster_exists; then
