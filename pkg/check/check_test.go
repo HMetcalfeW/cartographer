@@ -482,6 +482,56 @@ subjects:
 		})
 	}
 
+	// The groups of these kinds end in ".k8s.io", as a built-in group does.
+	t.Run("a custom kind of a Kubernetes project", func(t *testing.T) {
+		for _, tt := range []struct {
+			apiVersion, kind, why string
+		}{
+			{"snapshot.storage.k8s.io/v1", "VolumeSnapshotClass", "external"},
+			{"snapshot.storage.k8s.io/v1", "VolumeSnapshotContent", "external"},
+			{"groupsnapshot.storage.k8s.io/v1beta1", "VolumeGroupSnapshotClass", "external"},
+			{"groupsnapshot.storage.k8s.io/v1beta1", "VolumeGroupSnapshotContent", "external"},
+			{"policy.networking.k8s.io/v1alpha1", "AdminNetworkPolicy", "external"},
+			{"policy.networking.k8s.io/v1alpha1", "BaselineAdminNetworkPolicy", "external"},
+			{"policy.networking.k8s.io/v1alpha2", "ClusterNetworkPolicy", "external"},
+			{"objectstorage.k8s.io/v1alpha1", "Bucket", "external"},
+			{"objectstorage.k8s.io/v1alpha1", "BucketClass", "external"},
+			{"objectstorage.k8s.io/v1alpha1", "BucketAccessClass", "external"},
+			{"populator.storage.k8s.io/v1beta1", "VolumePopulator", "external"},
+			{"gateway.networking.k8s.io/v1", "GatewayClass", "external"},
+			// Built in and cluster-scoped.
+			{"storage.k8s.io/v1", "StorageClass", "external"},
+			// Namespaced kinds, built in or not, still bring their namespace in.
+			{"networking.k8s.io/v1", "Ingress", ""},
+			{"gateway.networking.k8s.io/v1", "HTTPRoute", ""},
+			{"snapshot.storage.k8s.io/v1", "VolumeSnapshot", ""},
+			// A listed kind is listed for its group only.
+			{"other.storage.k8s.io/v1", "VolumeSnapshotClass", ""},
+		} {
+			t.Run(tt.kind+" "+tt.apiVersion, func(t *testing.T) {
+				report := check.Run(build(t, custom(tt.apiVersion, tt.kind, "name: c"), prod), check.Options{})
+
+				assertOutcome(t, report, subject, tt.why)
+			})
+		}
+
+		const class = "name: fast"
+		definition := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+			"metadata: {name: volumesnapshotclasses.snapshot.storage.k8s.io}\n" +
+			"spec: {group: snapshot.storage.k8s.io, scope: Namespaced, names: {kind: VolumeSnapshotClass}}\n"
+		for name, manifests := range map[string][]string{
+			"its CRD says namespaced": {custom("snapshot.storage.k8s.io/v1", "VolumeSnapshotClass", class), definition},
+			"it writes default": {custom("snapshot.storage.k8s.io/v1", "VolumeSnapshotClass",
+				class+", namespace: default")},
+		} {
+			t.Run(name, func(t *testing.T) {
+				report := check.Run(build(t, append(manifests, prod)...), check.Options{})
+
+				assertOutcome(t, report, subject, "")
+			})
+		}
+	})
+
 	const scaled = `
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject

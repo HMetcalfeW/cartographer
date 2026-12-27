@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,12 @@ metadata: {name: clusterpolicies.kyverno.io}
 spec: {group: kyverno.io, scope: Namespaced, names: {kind: ClusterPolicy}}
 `
 	scopeSubject = "prod/RoleBinding/read -> default/ServiceAccount/x (subject)"
+
+	scopeSnapshotClass = `
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata: {name: fast}
+`
 
 	scopeAPIServer = `
 apiVersion: networking.k8s.io/v1
@@ -69,6 +76,39 @@ func TestCheckCommand_ScopeExternal(t *testing.T) {
 		})
 
 		code, stdout, stderr := run(t, scopeProd+scopePolicyCRD, "check", "-o", "github")
+		assert.Equal(t, exitFound, code, stderr)
+		assert.Equal(t, "::error title=cartographer::"+scopeSubject+": not in input; at stdin:10\n"+
+			"1 broken reference\n", stdout)
+	})
+}
+
+// The group of a VolumeSnapshotClass ends in ".k8s.io", as a built-in one does.
+func TestCheckCommand_ScopeClusterScopedCustomKind(t *testing.T) {
+	// Without its policy, so that only the object of the case can bring in
+	// "default".
+	subjects := scopeProd[strings.Index(scopeProd, "---"):]
+
+	t.Run("a cluster-scoped one", func(t *testing.T) {
+		input := scopeSnapshotClass + subjects
+
+		assertCheck(t, input, wantReport{
+			skipped: []string{scopeSubject + " external"},
+			summary: "0 broken references; 1 skipped (1 external)",
+		})
+
+		code, stdout, stderr := run(t, input, "check", "-o", "github")
+		assert.Equal(t, exitOK, code, stderr)
+		assert.Equal(t, "0 broken references; 1 skipped (1 external)\n", stdout)
+	})
+
+	t.Run("a namespaced one", func(t *testing.T) {
+		input := strings.Replace(scopeSnapshotClass, "kind: VolumeSnapshotClass", "kind: VolumeSnapshot", 1) + subjects
+
+		assertCheck(t, input, wantReport{
+			found: []string{scopeSubject}, summary: "1 broken reference", line: 10,
+		})
+
+		code, stdout, stderr := run(t, input, "check", "-o", "github")
 		assert.Equal(t, exitFound, code, stderr)
 		assert.Equal(t, "::error title=cartographer::"+scopeSubject+": not in input; at stdin:10\n"+
 			"1 broken reference\n", stdout)

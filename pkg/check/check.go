@@ -43,6 +43,23 @@ var (
 	persistentVolumeKind = schema.GroupKind{Kind: "PersistentVolume"}
 	crdKind              = schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}
 
+	// clusterScopedCustom are kinds that have no namespace and come with a CRD,
+	// though their groups end in ".k8s.io" as built-in groups do. Another kind of
+	// such a group is taken for a namespaced one, as most are.
+	clusterScopedCustom = map[schema.GroupKind]bool{
+		{Group: "snapshot.storage.k8s.io", Kind: "VolumeSnapshotClass"}:             true,
+		{Group: "snapshot.storage.k8s.io", Kind: "VolumeSnapshotContent"}:           true,
+		{Group: "groupsnapshot.storage.k8s.io", Kind: "VolumeGroupSnapshotClass"}:   true,
+		{Group: "groupsnapshot.storage.k8s.io", Kind: "VolumeGroupSnapshotContent"}: true,
+		{Group: "policy.networking.k8s.io", Kind: "AdminNetworkPolicy"}:             true,
+		{Group: "policy.networking.k8s.io", Kind: "BaselineAdminNetworkPolicy"}:     true,
+		{Group: "policy.networking.k8s.io", Kind: "ClusterNetworkPolicy"}:           true,
+		{Group: "objectstorage.k8s.io", Kind: "Bucket"}:                             true,
+		{Group: "objectstorage.k8s.io", Kind: "BucketClass"}:                        true,
+		{Group: "objectstorage.k8s.io", Kind: "BucketAccessClass"}:                  true,
+		{Group: "populator.storage.k8s.io", Kind: "VolumePopulator"}:                true,
+	}
+
 	// whyOrder is the order in which the escapes apply.
 	whyOrder = []string{whyExcluded, whyOptional, whyUnread, whyExternal, whyCreated, whyAssumed, whyAnnotated, whyBaselined}
 
@@ -343,7 +360,7 @@ func kindsWithCRD(g *dependency.Graph) map[schema.GroupKind]bool {
 // of a custom kind that may have none: neither its CRD nor a written namespace
 // says that it has one.
 func mayBeClusterScoped(g *dependency.Graph, r dependency.Ref, withCRD map[schema.GroupKind]bool) bool {
-	if dependency.BuiltInGroup(r.Group) || withCRD[r.GroupKind] {
+	if withCRD[r.GroupKind] || dependency.BuiltInGroup(r.Group) && !clusterScopedCustom[r.GroupKind] {
 		return false
 	}
 	objs := g.Objects(r)
