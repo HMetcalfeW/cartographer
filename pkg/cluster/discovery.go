@@ -223,6 +223,25 @@ func servedTypes(groups []discoveryGroup, wanted []schema.GroupKind) []resourceT
 	return types
 }
 
+// servesVersion reports whether discovery lists the kind of rt at its version.
+func servesVersion(groups []discoveryGroup, rt resourceType) bool {
+	for _, group := range groups {
+		if group.Metadata.Name != rt.gvr.Group {
+			continue
+		}
+		for _, v := range group.Versions {
+			if v.Version != rt.gvr.Version {
+				continue
+			}
+			group.Versions = []discoveryVersion{v}
+			if _, ok := listableType(group, rt.kind); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // listableType returns the resource of kind in the most preferred version of
 // group that lists it. The server converts stored objects to that version, so
 // one version holds them all.

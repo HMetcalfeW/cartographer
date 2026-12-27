@@ -74,15 +74,6 @@ func TestFetch_NotFound(t *testing.T) {
 			discovery: asked,
 		},
 		{
-			name: "a kind that discovery lists in another version only",
-			replies: map[string]http.HandlerFunc{
-				hpaPath: notFound(),
-				"/apis": serving("autoscaling", "v3", "horizontalpodautoscalers", "HorizontalPodAutoscaler"),
-			},
-			skipped:   []string{"HorizontalPodAutoscaler 404"},
-			discovery: asked,
-		},
-		{
 			name:      "a group that discovery does not list",
 			replies:   map[string]http.HandlerFunc{ingressesPath: notFound()},
 			discovery: asked,

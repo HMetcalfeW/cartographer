@@ -1,0 +1,121 @@
+package cmd
+
+import (
+	"maps"
+	"net/http"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// betaDiscovery is what Kubernetes 1.32 and 1.33 say of the kinds of
+// allocation: each is served, and none at v1.
+const betaDiscovery = `{"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","items":[
+{"metadata":{"name":"resource.k8s.io"},"versions":[{"version":"v1beta1","resources":[
+{"resource":"resourceclaims","responseKind":{"kind":"ResourceClaim"},"scope":"Namespaced","verbs":["list"]},
+{"resource":"resourceclaimtemplates","responseKind":{"kind":"ResourceClaimTemplate"},"scope":"Namespaced",
+ "verbs":["list"]}]}]},
+{"metadata":{"name":"storage.k8s.io"},"versions":[{"version":"v1beta1","resources":[
+{"resource":"volumeattributesclasses","responseKind":{"kind":"VolumeAttributesClass"},"scope":"Cluster",
+ "verbs":["list"]}]}]}]}`
+
+// serveBetaOnly makes a cluster that has items, serving the kinds of
+// betaDiscovery at v1beta1 only. replies override its answers.
+func serveBetaOnly(t *testing.T, items map[string]string, replies map[string]http.HandlerFunc) (asked func() []string) {
+	t.Helper()
+	missing := answer(http.StatusNotFound,
+		`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"no","code":404}`)
+	all := map[string]http.HandlerFunc{
+		"/apis": answer(http.StatusOK, betaDiscovery),
+		"/apis/resource.k8s.io/v1/resourceclaims":         missing,
+		"/apis/resource.k8s.io/v1/resourceclaimtemplates": missing,
+		"/apis/storage.k8s.io/v1/volumeattributesclasses": missing,
+	}
+	maps.Copy(all, replies)
+	return serveCustom(t, items, all)
+}
+
+func TestAnalyzeCommand_Cluster_BetaOnlyKinds(t *testing.T) {
+	for _, format := range drawnFormats {
+		t.Run(format, func(t *testing.T) {
+			needGraphviz(t, format)
+			isolate(t)
+			asked := serveBetaOnly(t, allocation(), nil)
+			args := []string{"--cluster", "-A"}
+
+			var output []byte
+			if isImage(format) {
+				output = analyzeToFile(t, format, args...)
+				assertOpening(t, format, output)
+			} else {
+				code, stdout, stderr := call("", append([]string{"analyze", "-o", format}, args...)...)
+				require.Equal(t, 0, code, stderr)
+				assert.Empty(t, stderr)
+				output = []byte(stdout)
+			}
+
+			assert.Subset(t, asked(), []string{
+				"/apis/resource.k8s.io/v1beta1/resourceclaims",
+				"/apis/resource.k8s.io/v1beta1/resourceclaimtemplates",
+				"/apis/storage.k8s.io/v1beta1/volumeattributesclasses",
+			})
+			switch format {
+			case graphPNG: // it has no text to read
+			case graphJSON:
+				declared, _ := decodeGraph(t, output)
+				for _, id := range []string{
+					"default/ResourceClaim/shared", "default/ResourceClaimTemplate/gpu", "VolumeAttributesClass/gold",
+				} {
+					assert.True(t, declared[id], "%s in %v", id, declared)
+				}
+			default:
+				for _, name := range []string{"shared", "gpu", "gold"} {
+					assert.Contains(t, string(output), name)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckCommand_Cluster_BetaOnlyKinds(t *testing.T) {
+	without := allocation()
+	delete(without, "resourceclaims")
+
+	t.Run("objects that are there are not reported", func(t *testing.T) {
+		isolate(t)
+		serveBetaOnly(t, allocation(), nil)
+
+		code, stdout, stderr := call("", "check", "--cluster", "-A")
+
+		require.Equal(t, 0, code, stdout+stderr)
+		assert.Empty(t, stdout, "nothing is found or skipped")
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("a missing claim is found", func(t *testing.T) {
+		isolate(t)
+		serveBetaOnly(t, without, nil)
+
+		code, stdout, stderr := call("", "check", "--cluster", "-A")
+
+		require.Equal(t, exitFound, code, stderr)
+		assert.Contains(t, stdout, "ResourceClaim/shared")
+		assert.Contains(t, stdout, "1 broken reference\n")
+	})
+
+	t.Run("a served version that fails writes nothing", func(t *testing.T) {
+		isolate(t)
+		serveBetaOnly(t, allocation(), map[string]http.HandlerFunc{
+			"/apis/resource.k8s.io/v1beta1/resourceclaims": answer(http.StatusInternalServerError,
+				`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"down","code":500}`),
+		})
+
+		code, stdout, stderr := call("", "check", "--cluster", "-A")
+
+		assert.Equal(t, exitError, code)
+		assert.Empty(t, stdout)
+		assert.Equal(t, partialError+"\tresourceclaims.resource.k8s.io: 500: down\n"+
+			excludeHint+"ResourceClaim.resource.k8s.io\n", stderr)
+	})
+}

@@ -475,6 +475,9 @@ func applyDefaultTimeout(config *rest.Config) {
 // The first type is listed alone, then the rest concurrently; results keep the
 // order of supportedResources, followed by the found kinds by group and kind.
 //
+// A type whose kind the server serves only at other versions than the one that
+// was asked for is listed at the one that the server prefers.
+//
 // A type that cannot be listed in full is left out, so that the rest of the
 // graph is still built, and is returned in Skipped, where Skipped.Forbidden
 // tells a refusal from a failure. A 404 is such a failure for a kind of the core
@@ -560,14 +563,23 @@ func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcom
 		wg.Go(func() { list(o) })
 	}
 	wg.Wait()
-	markServed(ctx, conn.discovery, found, outcomes)
+	settleNotFound(ctx, conn.discovery, found, outcomes, list)
 	return outcomes, found
 }
 
-// markServed marks the types that answered 404 although discovery lists their
-// kind. Discovery is asked here only for such an answer, and only when
-// Options.Kinds did not have it asked already.
-func markServed(ctx context.Context, client rest.Interface, found lookup, outcomes []listOutcome) {
+// settleNotFound looks into the types that answered 404. One whose kind
+// discovery lists is served, so the 404 is a failure, unless it is listed only at
+// other versions than the one that was asked for: that type is listed again, at
+// the version that the server prefers. Discovery is asked here only for such an
+// answer, and only when Options.Kinds did not have it asked already.
+func settleNotFound(
+	ctx context.Context,
+	client rest.Interface,
+	found lookup,
+	outcomes []listOutcome,
+	list func(*listOutcome),
+) {
+	var wg sync.WaitGroup
 	for i := range outcomes {
 		o := &outcomes[i]
 		if o.served || !apierrors.IsNotFound(o.err) {
@@ -576,8 +588,19 @@ func markServed(ctx context.Context, client rest.Interface, found lookup, outcom
 		if !found.asked {
 			found.asked, found.groups = true, groupsToCheck(ctx, client)
 		}
-		o.served = len(servedTypes(found.groups, []schema.GroupKind{o.rt.groupKind()})) > 0
+		served := servedTypes(found.groups, []schema.GroupKind{o.rt.groupKind()})
+		if len(served) == 0 {
+			continue
+		}
+		o.served = true
+		if !servesVersion(found.groups, o.rt) {
+			// The scope and namespaceSubjects stay those of the table.
+			o.rt.gvr = served[0].gvr
+			slog.Debug("Listing at the served version", "gvr", o.rt.gvr.String())
+			wg.Go(func() { list(o) })
+		}
 	}
+	wg.Wait()
 }
 
 // outcomesFor holds a place for each of types that the mode lists.
