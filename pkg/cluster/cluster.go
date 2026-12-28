@@ -548,6 +548,9 @@ type listOutcome struct {
 	// served is set when a 404 is a failure: something shows that the server has
 	// the type, or discovery could not say.
 	served bool
+	// unconfirmed is why discovery could not say, when that is all that makes a
+	// 404 a failure.
+	unconfirmed error
 	// absent is set when discovery shows that the server does not have the type
 	// that it refused.
 	absent bool
@@ -624,7 +627,9 @@ func settleUnserved(
 			found.groups, found.err = groupsToCheck(ctx, client)
 		}
 		if found.err != nil {
-			o.served = notFound && !saysNothing(found.err)
+			if notFound && !saysNothing(found.err) {
+				o.served, o.unconfirmed = true, found.err
+			}
 			continue
 		}
 		served := servedTypes(found.groups, []schema.GroupKind{o.rt.groupKind()})
@@ -688,6 +693,8 @@ type listSummary struct {
 type listFailure struct {
 	rt  resourceType
 	err error
+	// unconfirmed is that of listOutcome.
+	unconfirmed error
 }
 
 func (s *listSummary) record(o listOutcome, namespace string) {
@@ -701,7 +708,7 @@ func (s *listSummary) record(o listOutcome, namespace string) {
 			rt.gvr.Resource,
 		), "gvr", rt.gvr.String())
 	default:
-		s.failed = append(s.failed, listFailure{rt: rt, err: err})
+		s.failed = append(s.failed, listFailure{rt: rt, err: err, unconfirmed: o.unconfirmed})
 	}
 }
 
@@ -728,10 +735,18 @@ func (f listFailure) cause() error {
 	if apierrors.IsForbidden(f.err) {
 		return nil
 	}
-	if urlErr, ok := errors.AsType[*url.Error](f.err); ok {
-		return onOneLine(urlErr.Err)
+	err := f.err
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		err = urlErr.Err
 	}
-	return onOneLine(f.err)
+	err = onOneLine(err)
+	if f.unconfirmed != nil {
+		discovery := listFailure{err: f.unconfirmed}
+		// Not wrapped: the helpers that read err must find the list's error only.
+		return fmt.Errorf("%w; whether the server has it is unknown, as discovery failed (%s): %v",
+			err, discovery.reason(), discovery.cause())
+	}
+	return err
 }
 
 func (s *listSummary) finish(listed int) ([]Skipped, error) {

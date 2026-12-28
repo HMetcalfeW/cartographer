@@ -171,10 +171,13 @@ func TestCheckCommand_Cluster_UnconfirmedNotFound(t *testing.T) {
 
 		assert.Equal(t, exitError, code)
 		assert.Empty(t, stdout)
+		// Excluding the kinds is not the only way out, so the failure that left
+		// the 404 unconfirmed is named.
+		const why = ": 404: no; whether the server has it is unknown, as discovery failed (500): down\n"
 		assert.Equal(t, partialError+
-			"\tvolumeattributesclasses.storage.k8s.io: 404: no\n"+
-			"\tresourceclaims.resource.k8s.io: 404: no\n"+
-			"\tresourceclaimtemplates.resource.k8s.io: 404: no\n"+
+			"\tvolumeattributesclasses.storage.k8s.io"+why+
+			"\tresourceclaims.resource.k8s.io"+why+
+			"\tresourceclaimtemplates.resource.k8s.io"+why+
 			excludeHint+excluded+"\n", stderr)
 
 		code, _, stderr = call("", "check", "--cluster", "-A", "--exclude", excluded)

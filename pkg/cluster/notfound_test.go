@@ -442,3 +442,49 @@ func TestFetch_EveryAnswerIsNotFound(t *testing.T) {
 	require.ErrorContains(t, err, "failed to list any resource type (21 failed): failed to list deployments")
 	assert.Zero(t, result)
 }
+
+// The error of a 404 that a failed discovery cannot confirm names that failure,
+// which is why the kind counts as unread.
+func TestFetch_NotFound_ErrorNamesFailedDiscovery(t *testing.T) {
+	const (
+		claims = "/apis/resource.k8s.io/v1/namespaces/default/resourceclaims"
+		why    = "NotFound; whether the server has it is unknown, as discovery failed "
+	)
+	tests := []struct {
+		name      string
+		discovery http.HandlerFunc
+		want      string
+	}{
+		{name: "discovery fails", discovery: status(http.StatusInternalServerError, "down"), want: why + "(500): down"},
+		{
+			name:      "discovery cannot be decoded",
+			discovery: writeRaw(`{"kind":"APIGroupDiscoveryList"}`),
+			want:      why + "(unreadable): the answer cannot be decoded",
+		},
+		// A transport error quotes the request URL, which can hold a username.
+		{
+			name:      "discovery is cut off",
+			discovery: dropped(t),
+			want: why + "(unreachable): net/http: HTTP/1.x transport connection broken: " +
+				`malformed HTTP response "garbage"`,
+		},
+		{
+			name: "discovery answers and lists the kind",
+			discovery: apiGroups([2]string{resourceAPI,
+				versionsOf("resourceclaims", "ResourceClaim", `"list"`, "v1")}),
+			want: "NotFound",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, conn := newAPIServer(t, map[string]http.HandlerFunc{claims: notFound(), "/apis": tc.discovery})
+
+			result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+			require.NoError(t, err)
+
+			assert.Equal(t, []string{"ResourceClaim 404"}, skippedReasons(result.Skipped))
+			require.Len(t, result.Skipped, 1)
+			require.EqualError(t, result.Skipped[0].Err, tc.want)
+		})
+	}
+}
