@@ -86,6 +86,13 @@ for the name that is asked for, but only where the text around each "${...}"
 fits. Then nothing is said of it. With --cluster, every name is read as it is
 written.
 
+In files, a "${...}" in a port number field is a number. The port names of a
+Service that has one are still checked. A port that is asked for by number on
+that Service, and that it does not list, is skipped as placeholder. A
+targetPort or monitor port is skipped as placeholder too when a "${...}" in a
+selector or a label may change what is selected, so that the port may not be
+missing.
+
 check skips other references too, such as optional ones, those that point
 outside the input, and a key of a ConfigMap or Secret that has no keys at all.
 To skip what one object needs from another, annotate the object that needs it:
@@ -109,7 +116,8 @@ when the input has no pods or pod templates in the namespace of its object,
 unless --cluster -A read the whole cluster. --exclude and --baseline apply to
 these too, and the annotation does not. A selector with a label that Kubernetes
 sets on running pods, such as statefulset.kubernetes.io/pod-name, is not
-checked.
+checked. A selector that selects nothing only until a "${...}" in it, or in a
+pod label, is filled in is skipped as placeholder.
 
 Each finding names the file and line where the object that it is about begins,
 and the Helm template if the manifest names one. An object that --cluster read

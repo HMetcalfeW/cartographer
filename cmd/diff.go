@@ -82,6 +82,12 @@ in later, check skips the reference. diff reads the name as it is written. It
 lists the reference as broken only when OLD writes or makes that exact name,
 and never lists it as fixed.
 
+A targetPort or probe port that is a "${...}" is a number when OLD or NEW also
+writes that "${...}" in a port number field. diff does not list it as broken.
+check also skips a targetPort or monitor port when a "${...}" in a selector or
+a label may change what is selected. diff lists such a port as broken when OLD
+did not lack it, and never lists it as fixed.
+
 A missing key, port or listener is not fixed while NEW lacks the whole object.
 When check reports for OLD that an object is missing, and NEW has the object
 without the key, port or listener that is needed, the reference is neither
