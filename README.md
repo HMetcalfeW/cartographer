@@ -276,7 +276,7 @@ The `at` line gives the file and line where the first object of the finding star
 - A missing key, port or listener is not reported when a declared `${...}` name may be the one. For example, `${PREFIX}-key` may be `my-key`.
 - A declared object name does not stand for another one. `shop-web` is reported as missing even when `${PREFIX}-web` is declared.
 - A `${...}` in a port number field, such as `port: ${PORT}`, is a number. The port names of a Service that has one are still checked. A port that is asked for by number on that Service, and that it does not list, is a `placeholder` skip.
-- A `${...}` in the `type` or `clusterIP` of a Service may make it `ExternalName` or headless (`None`). A port finding that this would remove is a `placeholder` skip.
+- A `${...}` in the `type` or `clusterIP` of a Service may make it `ExternalName` or headless (`None`). A port finding that this would remove is a `placeholder` skip. So is an empty selector of a Service that may become `ExternalName`, whose selector Kubernetes ignores.
 
 `diff` reads a `${...}` name that is asked for as it is written. It reports the reference as broken only when the old input writes that exact name somewhere, or makes it, as a StatefulSet makes the names of its claims. It never lists such a reference as fixed. A declared `${...}` key, port or listener name still counts as one that may match, as in `check`. So when the change renames the key `my-key` to `${PREFIX}-key` while a Pod reads `my-key`, `diff` lists no broken reference. A `targetPort` or probe port that is a `${...}` is a number when the old or the new input also writes that `${...}` in a port number field, so `diff` does not list it as broken. With `--cluster`, every name is read as it is written.
 
