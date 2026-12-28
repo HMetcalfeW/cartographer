@@ -256,11 +256,11 @@ func (b *builder) linkSelected(
 }
 
 // mayName reports whether one of namespaces, which src looks in, may be
-// namespace once filled in. The namespace of src itself does not count: what is
-// written beside src is filled in with it.
+// namespace once every "${...}" of the two is filled in. The namespace of src
+// itself does not count, so that what looks only there matches as written.
 func mayName(src source, namespaces []string, namespace string) bool {
 	return slices.ContainsFunc(namespaces, func(name string) bool {
-		return name != src.namespace && CouldBecome(name, namespace)
+		return name != src.namespace && MayBeSame(name, namespace)
 	})
 }
 

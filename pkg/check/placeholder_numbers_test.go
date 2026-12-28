@@ -328,3 +328,34 @@ func TestRun_PlaceholderServiceNumbersDiffer(t *testing.T) {
 		})
 	}
 }
+
+// Container port numbers with different texts are different ports too.
+func TestRun_PlaceholderContainerNumbersDiffer(t *testing.T) {
+	spec := "{selector: {app: web}, ports: [{port: 80, targetPort: http, protocol: UDP}]}"
+	pod := func(port string) string { return portPod("p", "{containers: [{name: c, ports: ["+port+"]}]}") }
+	f := check.Finding{From: "shop/Service/web", To: "shop/Pod/p", Reason: "selector", Port: "http", Protocol: "UDP"}
+
+	for _, tt := range []struct {
+		name, first, second string
+		missing             bool
+	}{
+		{"filled in later", `"${B}"`, `"${A}"`, true},
+		{"written", "53", "80", true},
+		// A patch may leave out the protocol of the port that it changes.
+		{"the same port", `"${A}"`, `"${A}"`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			base := pod("{containerPort: " + tt.first + ", name: dns, protocol: UDP}")
+			patch := pod("{containerPort: " + tt.second + ", name: http}")
+
+			report := check.Run(build(t, portService(spec), base, patch), check.Options{})
+
+			assertSkips(t, report)
+			if tt.missing {
+				assertFindings(t, report, f)
+				return
+			}
+			assertFindings(t, report)
+		})
+	}
+}
