@@ -57,7 +57,7 @@ func (c *checker) missingProbePorts(g *dependency.Graph) []partCandidate {
 				continue
 			}
 			f := Finding{From: n.ID(), To: n.ID(), Reason: a.reason, Port: a.port}
-			found = append(found, partCandidate{from: n.Ref, to: n.Ref, finding: f})
+			found = append(found, partCandidate{from: n.Ref, to: n.Ref, finding: f, orNumber: true})
 		}
 	}
 	return found

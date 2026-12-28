@@ -26,10 +26,14 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 	lost := unmadeBy(before, after, renamed)
 	maps.Copy(lost, gone)
 	now := slices.Concat(after.Findings, removedExternals(after, complete, lost))
-	// A name that before neither writes nor makes was never there to lose.
+	// What either side writes where only a number fits is a number on both.
+	numbers := maps.Clone(before.numbers)
+	maps.Copy(numbers, after.numbers)
+	// A name that before neither writes nor makes was never there to lose, and a
+	// port that is asked for by its number needs no declaration.
 	now = slices.DeleteFunc(now, func(f Finding) bool {
 		name, later := after.laterAsked[f]
-		return later && !before.writes(f, name)
+		return later && (!before.writes(f, name) || after.orNumber[f] && onlyNumber(name, numbers))
 	})
 	// What before lists only once was broken in its copies too.
 	broken = newlyBroken(slices.Concat(old, copied), external, now, after, before.asked)
@@ -37,12 +41,12 @@ func Changes(before, after, complete Report, d dependency.Diff) (broken, fixed [
 }
 
 // judged returns the findings of r that check reports, which leaves out those
-// about a name that is filled in later, under the names that renamed gives. What
-// check never reported was not fixed.
+// that a "${...}" keeps it from judging, under the names that renamed gives.
+// What check never reported was not fixed.
 func (r Report) judged(renamed map[string]string) []Finding {
 	var found []Finding
 	for _, f := range r.Findings {
-		if _, later := r.laterAsked[f]; !later {
+		if _, later := r.laterAsked[f]; !later && !r.unsure[f] {
 			found = append(found, f.under(renamed))
 		}
 	}

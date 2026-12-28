@@ -165,11 +165,18 @@ type Report struct {
 	copies []Finding
 	// laterAsked holds, for each candidate that asks for a name that is filled in
 	// later, that name, and laterWritten every such name that the input writes
-	// anywhere. claimStems holds what each StatefulSet names its claims by,
-	// which it makes without writing their names. Changes needs all three.
+	// anywhere or that a candidate asks for. claimStems holds what each
+	// StatefulSet names its claims by, which it makes without writing their
+	// names. Changes needs all three.
 	laterAsked   map[Finding]string
 	laterWritten map[string]bool
 	claimStems   map[string]bool
+	// numbers holds every "${...}" that is written where only a number fits,
+	// orNumber the candidates whose name may be a port number as well, and unsure
+	// those whose object may not be at fault once a "${...}" is filled in. Changes
+	// needs these three too.
+	numbers          map[string]bool
+	orNumber, unsure map[Finding]bool
 	// made holds the IDs of what something in the input makes, declared or not.
 	// Changes needs it to see a maker go.
 	made map[string]bool
@@ -234,13 +241,18 @@ func (c candidate) finding() Finding {
 }
 
 // partCandidate is something that from reads of to, which is declared without
-// it. assumed says that something else fills it in, and unread that it may be in
-// what the run did not read.
+// it. assumed says that something else fills it in, unread that it may be in
+// what the run did not read, unsure that to may not be at fault once a "${...}"
+// is filled in, untold that not even the input as written says whether it is,
+// and orNumber that a port number may be written for the name.
 type partCandidate struct {
 	from, to dependency.Ref
 	finding  Finding
 	assumed  bool
 	unread   bool
+	unsure   bool
+	untold   bool
+	orNumber bool
 }
 
 // targetLink is a namedLink to objects of one kind.
@@ -276,7 +288,8 @@ func Run(g *dependency.Graph, opts Options) Report {
 	report := Report{Findings: []Finding{}, Skipped: []Skip{}, Warnings: c.readIgnores(g),
 		Sources: sourcesByID(g, opts.Sources), asked: c.asked, made: idsOf(c.made),
 		laterAsked: make(map[Finding]string), laterWritten: c.writtenLater(g),
-		claimStems: claimStems(g)}
+		claimStems: claimStems(g), numbers: c.writtenNumbers(g),
+		orNumber: make(map[Finding]bool), unsure: make(map[Finding]bool)}
 
 	matched := make(map[Finding]bool)
 	c.addCandidates(&report, matched, c.candidates(g))
@@ -374,6 +387,8 @@ func (c *checker) addParts(report *Report, matched map[Finding]bool, found []par
 	for _, x := range found {
 		matched[x.finding] = true
 		c.noteLater(report, x.finding, x.finding.partValue())
+		report.orNumber[x.finding] = x.orNumber
+		report.unsure[x.finding] = x.unsure
 		c.file(report, needed, x.from, x.finding, c.partEscape(x))
 	}
 }
@@ -542,7 +557,7 @@ func (c *checker) partEscape(x partCandidate) string {
 	switch {
 	case c.excluded(x.from) || c.excluded(x.to):
 		return whyExcluded
-	case !c.opts.AsWritten && c.partFilledLater(x.finding):
+	case x.untold || !c.opts.AsWritten && (x.unsure || c.partFilledLater(x.finding)):
 		return whyPlaceholder
 	case x.unread:
 		return whyUnread
@@ -564,11 +579,14 @@ func isOwner(r dependency.Reason) bool { return r.Class == dependency.OwnerLink 
 
 func isSelector(r dependency.Reason) bool { return r.Class == dependency.SelectorLink }
 
+// namesFilledLater reports whether a "${...}" is still to be filled in. A
+// cluster, or another complete input, holds every name as it is.
+func (c *checker) namesFilledLater() bool { return c.opts.Read == nil && !c.opts.Complete }
+
 // filledLater reports whether name is filled in before a cluster sees it, so
-// that it cannot be judged. A cluster, or another complete input, holds every
-// name as it is.
+// that it cannot be judged.
 func (c *checker) filledLater(name string) bool {
-	return c.opts.Read == nil && !c.opts.Complete && isPlaceholder(name)
+	return c.namesFilledLater() && isPlaceholder(name)
 }
 
 // partFilledLater reports whether f is about a key, port or listener whose name
@@ -581,7 +599,7 @@ func (c *checker) partFilledLater(f Finding) bool {
 // asked names. A name that is asked for with a "${...}" is matched as it is
 // written.
 func (c *checker) matches(declared, asked string) bool {
-	return declared == asked || c.filledLater(declared) && !isPlaceholder(asked) && couldBecome(declared, asked)
+	return declared == asked || c.filledLater(declared) && !isPlaceholder(asked) && dependency.CouldBecome(declared, asked)
 }
 
 // created reports whether something in the input makes r. That says nothing of a

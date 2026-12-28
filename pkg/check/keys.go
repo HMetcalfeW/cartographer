@@ -2,7 +2,6 @@ package check
 
 import (
 	"maps"
-	"path"
 	"slices"
 	"strings"
 
@@ -53,7 +52,7 @@ func (c *checker) missingKeys(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, n := range g.Nodes {
 		for _, obj := range g.Objects(n.Ref) {
-			for _, r := range requiredKeys(obj) {
+			for _, r := range requiredKeys(obj, c.cleanPath) {
 				for _, to := range c.targets[targetLink{r.kind, namedLink{n.Ref, r.reason, r.name}}] {
 					// A pod reads from its own namespace only, but the graph may
 					// guess that a name is meant in another.
@@ -103,12 +102,12 @@ func lacksKey(
 }
 
 // requiredKeys returns the keys that the pod spec of obj reads and is not
-// allowed to do without.
-func requiredKeys(obj *unstructured.Unstructured) []keyRead {
+// allowed to do without. clean is how a subPath is cleaned.
+func requiredKeys(obj *unstructured.Unstructured, clean func(string) string) []keyRead {
 	fields := podSpec(obj)
 	volumes := mappings(fields["volumes"])
 
-	reads := slices.Concat(envKeys(fields), itemKeys(volumes), subPathKeys(fields, volumes))
+	reads := slices.Concat(envKeys(fields), itemKeys(volumes), subPathKeys(fields, volumes, clean))
 	return slices.DeleteFunc(reads, func(r keyRead) bool { return r.key == "" })
 }
 
@@ -177,7 +176,7 @@ func keyVolumes(holder map[string]any, secretName string) []keyVolume {
 
 // subPathKeys returns the keys that a mount takes by subPath from a volume that
 // shows every key under its own name.
-func subPathKeys(spec map[string]any, volumes []map[string]any) []keyRead {
+func subPathKeys(spec map[string]any, volumes []map[string]any, clean func(string) string) []keyRead {
 	whole := make(map[string]keyVolume)
 	for _, volume := range volumes {
 		name, _ := volume["name"].(string)
@@ -197,7 +196,7 @@ func subPathKeys(spec map[string]any, volumes []map[string]any) []keyRead {
 			subPath, _ := mount["subPath"].(string)
 			// Clean makes "." of an absent one. No key starts with "..": such a
 			// path goes through the kubelet's own links.
-			if key := path.Clean(subPath); ok && expr == "" && key != "." && !strings.HasPrefix(key, "..") {
+			if key := clean(subPath); ok && expr == "" && key != "." && !strings.HasPrefix(key, "..") {
 				reads = append(reads, keyRead{kind: v.kind, name: v.name, key: key, reason: reasonVolume})
 			}
 		}

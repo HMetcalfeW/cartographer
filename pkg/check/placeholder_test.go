@@ -1097,3 +1097,69 @@ func TestChanges_PlaceholderWritten(t *testing.T) {
 		})
 	}
 }
+
+// A name that OLD asks for counts as written, even when the string that holds it
+// reads otherwise.
+func TestChanges_PlaceholderAskedRewritten(t *testing.T) {
+	const (
+		empty = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop}"
+		full  = empty + "\ndata: {a: x}"
+		line  = `shop/Pod/in -> shop/ConfigMap/cfg (volume): key "${K}" not in input`
+	)
+	mounting := func(subPath string) string {
+		return inShop("v1", "Pod", fmt.Sprintf("{containers: [{name: c, image: app:1, volumeMounts: "+
+			"[{name: v, mountPath: /x, subPath: %q}]}], volumes: [{name: v, configMap: {name: cfg}}]}", subPath))
+	}
+	idle := inShop("v1", "Pod", "{containers: [{name: c, image: app:1}]}")
+
+	for _, subPath := range []string{"${K}", "./${K}", "${K}/", "a/../${K}", ".//${K}"} {
+		asks := mounting(subPath)
+		for _, tt := range []struct {
+			name          string
+			before, after []string
+			broken        []string
+		}{
+			{"the ConfigMap gets another key", []string{asks, empty}, []string{asks, full}, []string{line}},
+			{"it stays without a key", []string{asks, empty}, []string{asks, empty}, nil},
+			{"it was broken before", []string{asks, full}, []string{asks, full}, nil},
+			{"nothing asked before", []string{idle, full}, []string{asks, full}, nil},
+			{"another name was asked before", []string{mounting("./${J}"), empty}, []string{asks, full}, nil},
+		} {
+			t.Run(subPath+" "+tt.name, func(t *testing.T) {
+				broken, fixed := changesBetween(t, tt.before, tt.after)
+
+				assert.Equal(t, tt.broken, broken)
+				assert.Empty(t, fixed)
+			})
+		}
+	}
+}
+
+// Cleaning a subPath leaves each "${...}" of it as it is written.
+func TestRun_PlaceholderSubPathCleaned(t *testing.T) {
+	const cfg = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg, namespace: shop}\ndata: {a: x}"
+	mounting := func(subPath string) string {
+		return inShop("v1", "Pod", fmt.Sprintf("{containers: [{name: c, image: app:1, volumeMounts: "+
+			"[{name: v, mountPath: /x, subPath: %q}]}], volumes: [{name: v, configMap: {name: cfg}}]}", subPath))
+	}
+
+	for _, tt := range []struct{ subPath, key, literal string }{
+		{"${F:-x//../y}", "${F:-x//../y}", "y}"},
+		{"./${F:-a/./b}/", "${F:-a/./b}", "${F:-a/b}"},
+		{"x/../${F}", "${F}", "${F}"},
+		{"${F:-..}", "${F:-..}", "${F:-..}"},
+		{"./${K}", "${K}", "${K}"},
+		{"a//b", "a/b", "a/b"},
+		{"${A}/../key", "key", "key"},
+	} {
+		t.Run(tt.subPath, func(t *testing.T) {
+			g := build(t, mounting(tt.subPath), cfg)
+			f := check.Finding{From: "shop/Pod/in", To: "shop/ConfigMap/cfg", Reason: "volume", Key: tt.key}
+
+			assertFindings(t, check.Run(g, asWritten), f)
+
+			f.Key = tt.literal
+			assertFindings(t, check.Run(g, check.Options{Complete: true}), f)
+		})
+	}
+}

@@ -114,6 +114,11 @@ type Graph struct {
 	objects map[Ref][]*unstructured.Unstructured
 	// references must be copied too.
 	references map[reasonLink][]map[string]any
+	// sure, may and fromCluster must be copied too. sure and may are those of
+	// builder.
+	sure        map[edgeKey]bool
+	may         map[Ref][]Ref
+	fromCluster bool
 	// roots are the nodes of a neighbourhood, which are drawn with or without
 	// an edge.
 	roots map[Ref]bool
@@ -147,6 +152,19 @@ type reasonLink struct {
 func (g *Graph) References(from, to Ref, reason string) []map[string]any {
 	return g.references[reasonLink{from, to, reason}]
 }
+
+// SurelySelects reports whether a selector of from chooses to however every
+// "${...}" is filled in. It is true too when no selector links them. Graphs
+// derived from g answer the same.
+func (g *Graph) SurelySelects(from, to Ref) bool {
+	surely, selects := g.sure[edgeKey{from, to}]
+	return surely || !selects
+}
+
+// MaySelect returns what a selector of from does not link it to as written, and
+// may choose once every "${...}" is filled in. Graphs derived from g answer the
+// same.
+func (g *Graph) MaySelect(from Ref) []Ref { return g.may[from] }
 
 // Connected returns the nodes that the generators draw: those that take part
 // in at least one edge, and the roots of a Neighborhood.
