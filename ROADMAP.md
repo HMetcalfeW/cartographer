@@ -4,7 +4,7 @@ What may come next. There are no dates or versions. What Cartographer does today
 
 ## Ahead
 
-**kubectl plugin.** Publish Cartographer in the krew index, so that it can be installed and run as `kubectl cartographer`.
+**krew index.** A binary named `kubectl-cartographer` already runs as `kubectl cartographer`, and the krew manifest is in the repository. Publishing it in the krew index is left, so that krew can install and update it.
 
 **Pictures without Graphviz.** PNG and SVG need Graphviz today. A renderer inside the binary would remove that need. Its size and license costs are not known yet, so Cartographer keeps using Graphviz for now.
 
