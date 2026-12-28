@@ -584,6 +584,45 @@ func TestRun_PlaceholderMonitorNamespace(t *testing.T) {
 	}
 }
 
+// matchNames may name the namespace of the monitor itself, and an object in a
+// filled in namespace may be in that one too. Without matchNames the monitor
+// looks in its own namespace as written.
+func TestRun_PlaceholderMonitorNamesOwnNamespace(t *testing.T) {
+	for _, kind := range []struct {
+		name, field, kind string
+		target            func(name, app, port string) string
+	}{
+		{"ServiceMonitor", "endpoints", "Service", labelledScraped},
+		{"PodMonitor", "podMetricsEndpoints", "Deployment", labelledApp},
+	} {
+		monitor := func(names string) string {
+			return monitorOf(kind.name, "shop",
+				"{selector: {matchLabels: {app: web}}, "+names+kind.field+": [{port: metrics}]}")
+		}
+		const named = "namespaceSelector: {matchNames: [shop]}, "
+		elsewhere := func(namespace, port string) string {
+			return strings.Replace(kind.target("c", "web", port), "namespace: shop", "namespace: "+namespace, 1)
+		}
+		f := check.Finding{From: "shop/" + kind.name + ".monitoring.coreos.com/m", To: "shop/" + kind.kind + "/b",
+			Reason: "selector", Port: "metrics"}
+		for _, tt := range []struct {
+			name, names, other string
+			why                string
+		}{
+			{"one in a filled in namespace has it", named, elsewhere(`"${NS}"`, "metrics"), "placeholder"},
+			{"one in a plain namespace has it", named, elsewhere("prod", "metrics"), ""},
+			{"one in a filled in namespace lacks it", named, elsewhere(`"${NS}"`, "other"), ""},
+			{"without matchNames", "", elsewhere(`"${NS}"`, "metrics"), ""},
+		} {
+			t.Run(kind.name+" "+tt.name, func(t *testing.T) {
+				g := build(t, monitor(tt.names), kind.target("b", "web", "other"), tt.other)
+
+				assertOutcome(t, check.Run(g, check.Options{}), f, tt.why)
+			})
+		}
+	}
+}
+
 // A StatefulSet name with a "${...}" may leave no room for a stand-in in the name
 // of its pod, which is still selected by that name.
 func TestRun_PlaceholderLongPodName(t *testing.T) {
