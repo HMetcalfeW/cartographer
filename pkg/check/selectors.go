@@ -90,11 +90,12 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 			return c.mayBeElsewhere(n.Ref, obj)
 		})
 		silenced := anywhere || unreadable[n.Namespace] || len(unreadable) > 0 && unwritten
+		ignored := c.mayIgnoreSelector(g, n.Ref)
 		for _, selector := range unmatchedSelectors(g, n.Ref, linked) {
 			f := Finding{From: n.ID(), To: selector.String(), Reason: reasonEmptySelector}
 			matched[f] = true
 			if !silenced {
-				later := c.mayChoose(selector, n.Namespace, unwritten, pods)
+				later := ignored || c.mayChoose(selector, n.Namespace, unwritten, pods)
 				report.add(f, c.selectorEscape(n.Ref, f, later, podNamespaces))
 			}
 		}
@@ -105,6 +106,18 @@ func (c *checker) checkSelectors(g *dependency.Graph, report *Report, matched ma
 // than r's: its kind has one, and neither the input nor the user said which.
 func (c *checker) mayBeElsewhere(r dependency.Ref, obj *unstructured.Unstructured) bool {
 	return !c.opts.NamespaceGiven && r.Namespace != "" && obj.GetNamespace() == ""
+}
+
+// mayIgnoreSelector reports whether filling in a "${...}" may make r an
+// ExternalName Service, whose selector Kubernetes ignores.
+func (c *checker) mayIgnoreSelector(g *dependency.Graph, r dependency.Ref) bool {
+	if r.GroupKind != serviceKind || c.opts.AsWritten || !c.namesFilledLater() {
+		return false
+	}
+	return slices.ContainsFunc(g.Objects(r), func(obj *unstructured.Unstructured) bool {
+		kind, _, _ := unstructured.NestedString(obj.Object, "spec", "type")
+		return dependency.CouldBecome(kind, "ExternalName")
+	})
 }
 
 // mayChoose reports whether selector, of an object in namespace that no link
