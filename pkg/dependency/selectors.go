@@ -241,18 +241,27 @@ func (b *builder) linkSelected(
 			continue
 		}
 		inReach := len(namespaces) == 0 || t.unwritten || slices.Contains(namespaces, t.ref.Namespace)
-		if !inReach {
+		if !inReach && (b.fromCluster || !mayName(src, namespaces, t.ref.Namespace)) {
 			continue
 		}
 		switch matched, surely := query.matches(t); {
-		case matched:
+		case matched && inReach:
 			b.link(src.ref, t.ref, Reason{Name: reason, Class: SelectorLink})
 			pair := edgeKey{src.ref, t.ref}
 			b.sure[pair] = b.sure[pair] || surely || b.fromCluster
-		case !b.fromCluster && query.mayMatch(t):
+		case !b.fromCluster && (matched || query.mayMatch(t)):
 			b.may[src.ref] = append(b.may[src.ref], t.ref)
 		}
 	}
+}
+
+// mayName reports whether one of namespaces, which src looks in, may be
+// namespace once filled in. The namespace of src itself does not count: what is
+// written beside src is filled in with it.
+func mayName(src source, namespaces []string, namespace string) bool {
+	return slices.ContainsFunc(namespaces, func(name string) bool {
+		return name != src.namespace && CouldBecome(name, namespace)
+	})
 }
 
 // newPodQuery tries each ordinal that selector names, and one that it does not,
@@ -261,6 +270,7 @@ func newPodQuery(selector labels.Selector) podQuery {
 	requirements, _ := selector.Requirements()
 	// Only a selector with a "${...}" is one that was built of stand-ins.
 	_, later := selector.(writtenSelector)
+	written := writtenValues(selector)
 	var template, numbered []labels.Requirement
 	var ordinals, owners []string
 	for _, r := range requirements {
@@ -272,11 +282,12 @@ func newPodQuery(selector labels.Selector) podQuery {
 		asked := r.Operator() == selection.Equals || r.Operator() == selection.In
 		for _, value := range r.ValuesUnsorted() {
 			if r.Key() == podNameLabel {
-				dash := strings.LastIndexByte(value, '-')
-				if asked && dash >= 0 {
-					owners = append(owners, value[:dash])
+				// The stand-in for a long name may be one word, so split what is written.
+				owner, ordinal, found := cutPodName(written(value))
+				if asked && found {
+					owners = append(owners, owner)
 				}
-				value = value[dash+1:]
+				value = ordinal
 			}
 			if isOrdinal(value) {
 				ordinals = append(ordinals, value)
@@ -301,6 +312,18 @@ func newPodQuery(selector labels.Selector) podQuery {
 	}
 }
 
+// cutPodName cuts the name of a pod of a StatefulSet at its last "-" outside a
+// "${...}". Without one, found is false and ordinal is name.
+func cutPodName(name string) (owner, ordinal string, found bool) {
+	parts := pieces(name)
+	for i, part := range slices.Backward(parts) {
+		if part == "-" {
+			return strings.Join(parts[:i], ""), strings.Join(parts[i+1:], ""), true
+		}
+	}
+	return "", name, false
+}
+
 // isOrdinal reports whether s is a decimal number without leading zeros.
 func isOrdinal(s string) bool {
 	return s != "" && (s == "0" || s[0] != '0') && strings.Trim(s, "0123456789") == ""
@@ -313,11 +336,13 @@ func (q podQuery) matches(t selectorTarget) (matched, surely bool) {
 		matched = q.selector.Matches(t.labels)
 		return matched, matched && (!q.mayFill(t) || q.surelyMatches(t.written))
 	}
-	if len(q.owners) > 0 && !slices.Contains(q.owners, t.statefulSet) || !q.template.Matches(t.labels) {
+	if len(q.owners) > 0 && !slices.Contains(q.owners, t.writtenName) || !q.template.Matches(t.labels) {
 		return false, false
 	}
 	for _, ordinal := range q.ordinals {
-		q.pod[podNameLabel], q.pod[podIndexLabel] = t.statefulSet+"-"+ordinal, ordinal
+		// Stood in as a whole, as the selector's value is.
+		name, _ := standIn(t.writtenName + "-" + ordinal)
+		q.pod[podNameLabel], q.pod[podIndexLabel] = name, ordinal
 		if !q.numbered.Matches(q.pod) {
 			continue
 		}

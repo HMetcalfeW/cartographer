@@ -817,3 +817,103 @@ spec: {ports: [{port: 81}]}
 		})
 	}
 }
+
+// A finding that filling in may remove is skipped, and the same input without
+// the "${...}" reports it.
+func TestCheckCommand_PlaceholderMonitorUnsure(t *testing.T) {
+	const (
+		neverBlamed = `apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: m, namespace: shop}
+spec:
+  selector: {matchExpressions: [{key: tier, operator: NotIn, values: [batch]}]}
+  podMetricsEndpoints: [{port: metrics}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: smoke, namespace: shop, labels: {tier: test}}
+spec: {containers: [{name: c, image: "a:1"}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: worker, namespace: shop}
+spec:
+  template:
+    metadata: {labels: {tier: "${TIER}"}}
+    spec: {containers: [{name: c, image: "a:1", ports: [{name: http, containerPort: 80}]}]}
+`
+		namespace = `apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: m, namespace: mon}
+spec:
+  selector: {matchLabels: {app: web}}
+  namespaceSelector: {matchNames: [shop, "${NS}"]}
+  endpoints: [{port: metrics}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: a, namespace: shop, labels: {app: web}}
+spec: {ports: [{name: other, port: 80}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: b, namespace: prod, labels: {app: web}}
+spec: {ports: [{name: metrics, port: 80}]}
+`
+	)
+	for name, tt := range map[string]struct{ manifests, later, plain string }{
+		"a source that is never blamed": {neverBlamed, `"${TIER}"`, "web"},
+		"a filled in namespace":         {namespace, `, "${NS}"`, ""},
+	} {
+		for _, format := range []string{formatText, formatGitHub, formatJSON} {
+			t.Run(name+" "+format, func(t *testing.T) {
+				code, stdout, stderr := run(t, tt.manifests, "check", "-o", format)
+				assert.Equal(t, exitOK, code, stderr)
+				assert.Contains(t, stdout, "placeholder")
+
+				code, stdout, stderr = run(t, strings.Replace(tt.manifests, tt.later, tt.plain, 1), "check", "-o", format)
+				assert.Equal(t, exitFound, code, stderr)
+				assert.NotContains(t, stdout, "placeholder")
+				assert.Contains(t, stdout, "metrics")
+			})
+		}
+	}
+}
+
+func TestDiffCommand_PlaceholderServiceNumbersDiffer(t *testing.T) {
+	const manifests = `apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: web}, ports: [{port: "${A}", targetPort: http}, {port: "${B}", targetPort: dns, protocol: UDP}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {app: web}, ports: [{port: "${A}", targetPort: dns}]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: p, namespace: shop, labels: {app: web}}
+spec:
+  containers:
+    - name: c
+      ports: [{name: http, containerPort: 80}, {name: dns, containerPort: 53, protocol: TCP}]
+`
+	before := writeTestInput(t, manifests)
+	moved := strings.Replace(manifests, "protocol: TCP", "protocol: UDP", 1)
+
+	for _, format := range diffFormats {
+		t.Run(format, func(t *testing.T) {
+			code, stdout, stderr := run(t, moved, "diff", "-o", format, before, "-")
+			assert.Equal(t, exitFound, code, stderr)
+			assert.Contains(t, stdout, map[string]string{
+				formatText: "TCP port dns not in input", formatJSON: `"protocol": "TCP"`,
+				formatMarkdown: "TCP port dns not in input",
+			}[format])
+
+			code, stdout, stderr = run(t, manifests, "diff", "-o", format, before, "-")
+			assert.Equal(t, exitOK, code, stderr)
+			assert.NotContains(t, stdout, "not in input")
+		})
+	}
+}

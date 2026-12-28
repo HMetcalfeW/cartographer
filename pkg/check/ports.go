@@ -310,6 +310,10 @@ func (s *servicePorts) addPorts(ports []map[string]any) bool {
 // declaration of a Service.
 func namedTargets(declared [][]map[string]any) []protocolPort {
 	key := func(p map[string]any) entryKey {
+		// Numbers that are filled in later are told apart by their text.
+		if text, _ := p["port"].(string); isPlaceholder(text) {
+			return entryKey{number: text}
+		}
 		number, _ := portNumber(p["port"])
 		return entryKey{number: number}
 	}

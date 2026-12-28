@@ -278,3 +278,53 @@ func webService(port string) string {
 	return "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop, labels: {app: web}}\n" +
 		"spec: {ports: [" + port + "]}"
 }
+
+// Port numbers with different texts are different ports, so the protocol of one
+// says nothing of another.
+func TestRun_PlaceholderServiceNumbersDiffer(t *testing.T) {
+	pod := func(dns string) string {
+		return portPod("p", "{containers: [{name: c, ports: [{containerPort: 80, name: http, protocol: UDP}, "+
+			"{containerPort: 53, name: dns, protocol: "+dns+"}]}]}")
+	}
+	service := func(ports string) string { return portService("{selector: {app: web}, ports: [" + ports + "]}") }
+	lacking := func(name, protocol string) check.Finding {
+		return check.Finding{From: "shop/Service/web", To: "shop/Pod/p", Reason: "selector", Port: name,
+			Protocol: protocol}
+	}
+	for _, numbers := range []struct{ name, first, second string }{
+		{"filled in later", `"${A}"`, `"${B}"`},
+		{"written", "80", "53"},
+	} {
+		base := service("{port: " + numbers.first + ", targetPort: http}, " +
+			"{port: " + numbers.second + ", targetPort: dns, protocol: UDP}")
+		for _, tt := range []struct {
+			name, patch, dns string
+			want             []check.Finding
+		}{
+			{"another port", "{port: " + numbers.first + ", targetPort: dns}", "UDP",
+				[]check.Finding{lacking("dns", "TCP"), lacking("http", "TCP")}},
+			{"another port whose protocol the pod has", "{port: " + numbers.first + ", targetPort: dns}", "TCP",
+				[]check.Finding{lacking("dns", "UDP"), lacking("http", "TCP")}},
+			// The patch may leave out the protocol of the port that it changes.
+			{"the same port", "{port: " + numbers.second + ", targetPort: dns}", "UDP",
+				[]check.Finding{lacking("http", "TCP")}},
+		} {
+			t.Run(numbers.name+" "+tt.name, func(t *testing.T) {
+				report := check.Run(build(t, base, service(tt.patch), pod(tt.dns)), check.Options{})
+
+				assertFindings(t, report, tt.want...)
+				assertSkips(t, report)
+			})
+		}
+
+		t.Run(numbers.name+" a break", func(t *testing.T) {
+			patch := service("{port: " + numbers.first + ", targetPort: dns}")
+
+			broken, fixed := changesOf(t, []string{base, patch, pod("TCP")}, []string{base, patch, pod("UDP")})
+
+			const from = "shop/Service/web -> shop/Pod/p (selector): "
+			assert.Equal(t, []string{from + "TCP port dns not in input"}, references(broken))
+			assert.Equal(t, []string{from + "UDP port dns not in input"}, references(fixed))
+		})
+	}
+}

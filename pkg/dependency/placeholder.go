@@ -188,15 +188,20 @@ type writtenSelector struct {
 
 func (s writtenSelector) String() string { return s.written.Replace(s.Selector.String()) }
 
+// writtenValues returns what gives a value of selector as the input wrote it.
+func writtenValues(selector labels.Selector) func(string) string {
+	if s, ok := selector.(writtenSelector); ok {
+		return s.written.Replace
+	}
+	return func(value string) string { return value }
+}
+
 // MatchFilled matches selector, from PodSelector, with the labels of set once
 // every "${...}" of the two is filled in. same says whether a value of the
 // selector and one of a label may then be the same. may is false when no filling
 // in makes selector match, and surely when some makes it not.
 func MatchFilled(selector labels.Selector, set labels.Set, same func(asked, has string) bool) (may, surely bool) {
-	written := func(value string) string { return value }
-	if s, ok := selector.(writtenSelector); ok {
-		written = s.written.Replace
-	}
+	written := writtenValues(selector)
 	// A selector that is not selectable matches nothing, whatever fills it in.
 	requirements, selectable := selector.Requirements()
 	may, surely = selectable, selectable

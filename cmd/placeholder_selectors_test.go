@@ -372,3 +372,48 @@ func TestDiffCommand_PlaceholderSameText(t *testing.T) {
 		})
 	}
 }
+
+// longPodName is a StatefulSet whose name has no room for a stand-in beside an
+// ordinal, and the Service that selects its first pod.
+func longPodName(selected string) string {
+	name := strings.Repeat("n", 52) + "${X}"
+	return `apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {selector: {statefulset.kubernetes.io/pod-name: "` + selected + name + `-0"}, ports: [{port: 80, targetPort: http}]}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: "` + name + `", namespace: shop}
+spec:
+  template:
+    metadata: {labels: {app: web}}
+    spec: {containers: [{name: c, image: "a:1", ports: [{name: web, containerPort: 80}]}]}
+`
+}
+
+func TestAnalyzeCommand_PlaceholderLongPodName(t *testing.T) {
+	links := map[string]string{"dot": " -> ", "mermaid": "-.->", "json": `"from":`, "svg": `class="edge"`}
+	for _, format := range allFormats {
+		for name, tt := range map[string]struct {
+			selected string
+			links    int
+		}{"its pod": {"", 1}, "another pod": {"m", 0}} {
+			t.Run(format+" "+name, func(t *testing.T) {
+				output := analyze(t, longPodName(tt.selected), format, false)
+
+				if format == "png" {
+					return
+				}
+				assert.Equal(t, tt.links, strings.Count(string(output), links[format]), string(output))
+			})
+		}
+	}
+}
+
+func TestCheckCommand_PlaceholderLongPodName(t *testing.T) {
+	code, stdout, stderr := run(t, longPodName(""), "check")
+
+	assert.Equal(t, exitFound, code, stderr)
+	assert.Contains(t, stdout, "port http not in input")
+}

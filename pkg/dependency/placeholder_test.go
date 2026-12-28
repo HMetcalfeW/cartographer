@@ -386,6 +386,12 @@ func TestGraph_MaySelect(t *testing.T) {
 	statefulSet := shopManifest("apps/v1", "StatefulSet", "web-${N}", "{}",
 		`{template: {metadata: {labels: {app: web}}}}`)
 	podName := "statefulset.kubernetes.io/pod-name"
+	named := func(names string) string {
+		return monitor("{matchLabels: {app: web}}, namespaceSelector: {matchNames: " + names + "}")
+	}
+	elsewhere := func(labels string) string {
+		return strings.Replace(pod(labels), "namespace: shop", "namespace: prod", 1)
+	}
 
 	for _, tt := range []struct {
 		name, selector, target string
@@ -425,6 +431,16 @@ func TestGraph_MaySelect(t *testing.T) {
 			target: pod(`{app: "${X}-a"}`), may: true},
 		{name: "two defaults of one name", selector: service(`{app: "${APP:-a}"}`),
 			target: pod(`{app: "${APP:-b}"}`), may: true},
+		{name: "a filled in namespace of a monitor", selector: named(`["${NS}"]`),
+			target: elsewhere("{app: web}"), may: true},
+		{name: "a filled in namespace and label", selector: named(`["${NS}"]`),
+			target: elsewhere(`{app: "${APP}"}`), may: true},
+		{name: "a namespace that cannot be it", selector: named(`["a-${NS}"]`), target: elsewhere("{app: web}")},
+		{name: "a namespace that is not selected", selector: named(`["${NS}"]`), target: elsewhere("{app: db}")},
+		{name: "a plain namespace of a monitor", selector: named("[shop]"), target: elsewhere("{app: web}")},
+		{name: "a filled in namespace of the object itself",
+			selector: strings.Replace(service("{app: web}"), "namespace: shop", `namespace: "${NS}"`, 1),
+			target:   elsewhere("{app: web}")},
 		{name: "no selector", selector: shopService("{}"), target: pod(`{app: "${APP}"}`)},
 		{name: "from a cluster", selector: service(`{app: web}`), target: pod(`{app: "${APP}"}`), fromCluster: true},
 	} {
@@ -455,4 +471,43 @@ func TestMatchFilled_SelectsNothing(t *testing.T) {
 
 	assert.False(t, may)
 	assert.False(t, surely)
+}
+
+// The name of a pod is that of its StatefulSet with an ordinal, which a stand-in
+// for the name may leave no room for.
+func TestBuild_PlaceholderLongPodName(t *testing.T) {
+	const key = "statefulset.kubernetes.io/pod-name"
+	prefix := strings.Repeat("n", 52)
+	name := prefix + "${X}"
+	set := shopManifest("apps/v1", "StatefulSet", name, "{}", "{template: {metadata: {labels: {app: web}}}}")
+	quoted := func(value string) string { return `"` + value + `"` }
+	service := func(value string) string { return shopService("{selector: {" + key + ": " + quoted(value) + "}}") }
+
+	for _, tt := range []struct {
+		name, selector string
+		linked         bool
+		// surely is false when some filling in makes the selector not match.
+		surely bool
+	}{
+		{"the first pod", service(name + "-0"), true, true},
+		{"another pod", service(name + "-12"), true, true},
+		{"one of two", shopPolicy("{matchExpressions: [{key: " + key + ", operator: In, values: [web-0, " +
+			quoted(name+"-1") + "]}]}"), true, true},
+		{"another name", service(strings.Repeat("m", 52) + "${X}-0"), false, true},
+		{"another placeholder", service(prefix + "${Y}-0"), false, true},
+		{"no ordinal", service(name), false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.selector+"---\n"+set, dependency.Options{})
+
+			if !tt.linked {
+				assert.Empty(t, g.Edges)
+				return
+			}
+			require.Len(t, g.Edges, 1)
+			edge := g.Edges[0]
+			assert.Equal(t, "shop/StatefulSet/"+name, edge.To.ID())
+			assert.Equal(t, tt.surely, g.SurelySelects(edge.From, edge.To))
+		})
+	}
 }
