@@ -520,3 +520,64 @@ func TestBuild_PlaceholderLongPodName(t *testing.T) {
 		})
 	}
 }
+
+// A label that nothing fills in settles a pair on its own, so no value of the
+// pair is then compared as filled in, however the keys sort. Services and
+// workloads that differ in such a label are almost every pair there is.
+func TestMatchFilled_LiteralMismatch(t *testing.T) {
+	tests := []struct {
+		name     string
+		selector string
+		set      labels.Set
+		may      bool
+		compared bool
+	}{
+		{
+			name: "a later key differs", selector: `{matchLabels: {a: "${V}", z: web}}`,
+			set: labels.Set{"a": "${V}", "z": "db"},
+		},
+		{
+			name: "an earlier key differs", selector: `{matchLabels: {a: web, z: "${V}"}}`,
+			set: labels.Set{"a": "db", "z": "${V}"},
+		},
+		{
+			name: "a key is missing", selector: `{matchLabels: {a: "${V}", z: web}}`,
+			set: labels.Set{"a": "${V}"},
+		},
+		{
+			name:     "a value that NotIn excludes",
+			selector: `{matchExpressions: [{key: a, operator: In, values: ["${V}"]}, {key: z, operator: NotIn, values: [db]}]}`,
+			set:      labels.Set{"a": "web", "z": "db"},
+		},
+		{
+			name: "literal labels agree", selector: `{matchLabels: {a: "${V}", z: web}}`,
+			set: labels.Set{"a": "one", "z": "web"}, may: true, compared: true,
+		},
+		{
+			name: "the value asked for is filled in", selector: `{matchLabels: {z: "w${E}"}}`,
+			set: labels.Set{"z": "web"}, may: true, compared: true,
+		},
+		{
+			name: "the label is filled in", selector: `{matchLabels: {z: web}}`,
+			set: labels.Set{"z": "w${E}"}, may: true, compared: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := parseOne(t, shopBudget(tc.selector))
+			selector, _, err := dependency.PodSelector(obj)
+			require.NoError(t, err)
+			compared := false
+			same := func(asked, has string) bool {
+				compared = true
+				return dependency.MayBeSame(asked, has)
+			}
+
+			may, surely := dependency.MatchFilled(selector, tc.set, same)
+
+			assert.Equal(t, tc.may, may)
+			assert.False(t, surely)
+			assert.Equal(t, tc.compared, compared)
+		})
+	}
+}
