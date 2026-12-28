@@ -92,6 +92,9 @@ type servicePorts struct {
 	// targets holds the targetPorts that are names.
 	targets            []protocolPort
 	external, headless bool
+	// mayBeExternal and mayBeHeadless are set when filling in a "${...}" may
+	// make it so.
+	mayBeExternal, mayBeHeadless bool
 }
 
 // podPorts is what the declarations of a pod source say about its ports.
@@ -137,11 +140,15 @@ func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 		}
 		for _, r := range e.Reasons {
 			for _, want := range askedPorts(g, e, r.Name) {
-				// A number has no "${...}", so only a name matches another one.
-				has := func(p port) bool { return p.named == want.named && c.matches(p.value, want.value) }
+				// A number only matches its own text: what a "${...}" of the Service
+				// stands for is skipped below, not taken as listed.
+				has := func(p port) bool {
+					return p.named == want.named && (p.value == want.value || want.named && c.matches(p.value, want.value))
+				}
 				if !slices.ContainsFunc(s.listens, has) {
 					f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
-					x := partCandidate{from: e.From, to: e.To, finding: f, untold: !want.named && s.numberLater}
+					untold := !want.named && (s.numberLater || c.filledLater(want.value))
+					x := partCandidate{from: e.From, to: e.To, finding: f, untold: untold, unsure: s.mayBeExternal}
 					found = append(found, x)
 				}
 			}
@@ -210,7 +217,7 @@ func ingressPort(backend map[string]any) (port, bool) {
 	fields, _ := backend["port"].(map[string]any)
 	name, number := fields["name"], fields["number"]
 	if name == nil || name == "" {
-		value, ok := portNumber(number)
+		value, ok := askedNumber(number)
 		return port{value: value}, ok
 	}
 	s, ok := name.(string)
@@ -229,7 +236,7 @@ func routePort(ref map[string]any) (port, bool) {
 			return port{}, false
 		}
 	}
-	value, ok := portNumber(ref["port"])
+	value, ok := askedNumber(ref["port"])
 	return port{value: value}, ok
 }
 
@@ -239,8 +246,17 @@ func defaultedPort(service map[string]any) (port, bool) {
 	if service["port"] == nil {
 		return port{value: webhookPort}, true
 	}
-	value, ok := portNumber(service["port"])
+	value, ok := askedNumber(service["port"])
 	return port{value: value}, ok
+}
+
+// askedNumber is portNumber for a port that is asked for, whose number may be
+// filled in later.
+func askedNumber(v any) (string, bool) {
+	if text, _ := v.(string); isPlaceholder(text) {
+		return text, true
+	}
+	return portNumber(v)
 }
 
 // portNumber returns v as a port number is written.
@@ -275,6 +291,9 @@ func readService(objs []*unstructured.Unstructured) (s servicePorts, ok bool) {
 		}
 		s.external = s.external || kind == "ExternalName"
 		s.headless = s.headless || spec["clusterIP"] == "None"
+		ip, _ := spec["clusterIP"].(string)
+		s.mayBeExternal = s.mayBeExternal || dependency.CouldBecome(kind, "ExternalName")
+		s.mayBeHeadless = s.mayBeHeadless || dependency.CouldBecome(ip, "None")
 		ports, listed := entries(spec["ports"])
 		if !listed || !s.addPorts(ports) {
 			return s, false
@@ -292,6 +311,7 @@ func (s *servicePorts) addPorts(ports []map[string]any) bool {
 	for _, p := range ports {
 		if text, _ := p["port"].(string); isPlaceholder(text) {
 			s.numberLater = true
+			s.listens = append(s.listens, port{value: text})
 		} else if p["port"] != nil {
 			number, isNumber := portNumber(p["port"])
 			ok = ok && isNumber
@@ -409,7 +429,7 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 				protocol = want.protocol
 			}
 			// What may be selected as well may have the name.
-			unsure := !readable || len(sourcesLacking(every, others, lacks)) == 0
+			unsure := s.mayBeExternal || s.mayBeHeadless || !readable || len(sourcesLacking(every, others, lacks)) == 0
 			for _, to := range sourcesLacking(sources, pods, lacks) {
 				f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: want.name, Protocol: protocol}
 				x := partCandidate{from: n.Ref, to: to, finding: f, unsure: unsure, orNumber: true}

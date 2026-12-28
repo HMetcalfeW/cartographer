@@ -61,7 +61,9 @@ type builder struct {
 	sure map[edgeKey]bool
 	// may holds what a selector does not link as written, and may choose once a
 	// "${...}" is filled in.
-	may      map[Ref][]Ref
+	may map[Ref][]Ref
+	// pieces holds what piecesOf has worked out, by value.
+	pieces   map[string][]string
 	mentions []mention // in input order
 	// made holds what a maker makes, which edges cannot say once a reference of
 	// the same name has joined the maker's link.

@@ -359,3 +359,121 @@ func TestRun_PlaceholderContainerNumbersDiffer(t *testing.T) {
 		})
 	}
 }
+
+// A port that is asked for by a number that is filled in later may be any number
+// of the Service, so it is skipped unless the Service writes the same text.
+func TestRun_PlaceholderAskedNumber(t *testing.T) {
+	const later = `"${PORT}"`
+	service := func(number string) string { return portService("{ports: [{name: http, port: " + number + "}]}") }
+	hooked := func(port string) string { return "{namespace: shop, name: web, port: " + port + "}" }
+
+	for _, asker := range []struct {
+		name, from, reason string
+		asks               func(port string) string
+	}{
+		{"an Ingress", "shop/Ingress/in", "ingressBackend",
+			func(port string) string { return ingress("{service: {name: web, port: {number: " + port + "}}}") }},
+		{"a route", "shop/HTTPRoute/in", "backendRef",
+			func(port string) string { return route("HTTPRoute", "{name: web, port: "+port+"}") }},
+		{"a webhook", "ValidatingWebhookConfiguration/in", "webhookService",
+			func(port string) string { return webhooks("ValidatingWebhookConfiguration", hooked(port)) }},
+		{"an APIService", "APIService/in", "apiService",
+			func(port string) string { return apiService(hooked(port)) }},
+	} {
+		asked := portFinding(asker.from, asker.reason, "${PORT}")
+		number := portFinding(asker.from, asker.reason, "81")
+		for _, tt := range []struct {
+			name, port, service string
+			want                *check.Finding
+			why                 string
+		}{
+			{"a number that is not written", later, "80", &asked, "placeholder"},
+			{"a number that another text stands for", later, `"${OTHER}"`, &asked, "placeholder"},
+			{"a number that the Service writes alike", later, later, nil, ""},
+			{"a plain number that it lacks", "81", "80", &number, ""},
+		} {
+			t.Run(asker.name+" "+tt.name, func(t *testing.T) {
+				report := check.Run(build(t, asker.asks(tt.port), service(tt.service)), check.Options{})
+
+				if tt.want == nil {
+					assertFindings(t, report)
+					assertSkips(t, report)
+					return
+				}
+				assertOutcome(t, report, *tt.want, tt.why)
+			})
+		}
+		t.Run(asker.name+" in a complete input", func(t *testing.T) {
+			g := build(t, asker.asks(later), service("80"))
+
+			assertOutcome(t, check.Run(g, check.Options{Complete: true}), asked, "")
+		})
+	}
+}
+
+// Which number is asked for cannot be told, so diff lists it neither as broken
+// nor as fixed.
+func TestChanges_PlaceholderAskedNumber(t *testing.T) {
+	const later = `"${PORT}"`
+	service := func(number string) string { return portService("{ports: [{name: http, port: " + number + "}]}") }
+	asks := ingress("{service: {name: web, port: {number: " + later + "}}}")
+	routed := route("HTTPRoute", "{name: web, port: "+later+"}")
+	writes := portDeployment("{containerPort: 80}", ", env: [{name: A, value: "+later+"}]")
+
+	for _, tt := range []struct {
+		name          string
+		before, after []string
+	}{
+		{"the Ingress comes", []string{writes, service("80")}, []string{writes, service("80"), asks}},
+		{"the route comes", []string{writes, service("80")}, []string{writes, service("80"), routed}},
+		{"the number that it asks for goes", []string{asks, service(later)}, []string{asks, service("81")}},
+		{"the number that it asks for comes", []string{asks, service("81")}, []string{asks, service(later)}},
+		{"the Ingress goes", []string{asks, service("80")}, []string{service("80")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			broken, fixed := changesOf(t, tt.before, tt.after)
+
+			assert.Empty(t, references(broken))
+			assert.Empty(t, references(fixed))
+		})
+	}
+}
+
+// Filling in may make a Service headless, whose targetPorts are ignored, or an
+// ExternalName one, whose ports are.
+func TestRun_PlaceholderServiceKind(t *testing.T) {
+	service := func(more string) string {
+		return portService("{selector: {app: web}, ports: [{port: 80, targetPort: http}]" + more + "}")
+	}
+	pod := portPod("p", listening("metrics"))
+	asks := ingress("{service: {name: web, port: {number: 81}}}")
+	target := targetFinding("p", "http")
+	backend := portFinding("shop/Ingress/in", "ingressBackend", "81")
+
+	for _, tt := range []struct {
+		name, more   string
+		target, port string
+	}{
+		{"a filled in clusterIP", `, clusterIP: "${IP}"`, "placeholder", ""},
+		{"a plain clusterIP", ", clusterIP: 10.0.0.1", "", ""},
+		{"a clusterIP that cannot be None", `, clusterIP: "10.0.0.${N}"`, "", ""},
+		{"a filled in type", `, type: "${TYPE}"`, "placeholder", "placeholder"},
+		{"a plain type", ", type: ClusterIP", "", ""},
+		{"a type that cannot be ExternalName", `, type: "Node${KIND}"`, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, service(tt.more), pod), check.Options{})
+			assertOutcome(t, report, target, tt.target)
+
+			report = check.Run(build(t, portService("{ports: [{port: 80}]"+tt.more+"}"), asks), check.Options{})
+			assertOutcome(t, report, backend, tt.port)
+		})
+	}
+
+	t.Run("a finding that was skipped as unsure is not fixed", func(t *testing.T) {
+		_, fixed := changesOf(t, []string{service(`, type: "${TYPE}"`), pod},
+			[]string{service(""), portPod("p", listening("http"))})
+
+		assert.Empty(t, references(fixed))
+	})
+}

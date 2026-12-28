@@ -43,6 +43,8 @@ type podQuery struct {
 	selector labels.Selector
 	// later is set when the selector has a "${...}" to fill in.
 	later bool
+	// same says whether two values may be the same, for mayMatch.
+	same func(a, b string) bool
 	// ordinals are those to try, and empty when selector asks about neither
 	// label. Only when there are some are the other fields set.
 	ordinals []string
@@ -215,7 +217,7 @@ func (b *builder) addSelectorEdges(src source, obj *unstructured.Unstructured) {
 	if reason == "" {
 		return
 	}
-	b.linkSelected(src, ownNamespace(src), false, selector, reason)
+	b.linkSelected(src, ownNamespace(src), nil, false, selector, reason)
 }
 
 // ownNamespace returns the namespace that src wrote as the ones to look in, and
@@ -228,21 +230,24 @@ func ownNamespace(src source) []string {
 }
 
 // linkSelected links src to the targets that selector matches in namespaces, or
-// in any when there are none to name. services says which targets those are: the
-// Services, or else the pod sources. Unless the namespace was given, an omitted
-// one on either side matches any: rendered charts often set it on only some
-// objects, and a lost edge is worse than an uncertain one.
+// in any when there are none to name. named are those that src names, which may
+// be filled in; where it names none it matches its own namespace as written.
+// services says which targets those are: the Services, or else the pod sources.
+// Unless the namespace was given, an omitted one on either side matches any:
+// rendered charts often set it on only some objects, and a lost edge is worse
+// than an uncertain one.
 func (b *builder) linkSelected(
-	src source, namespaces []string, services bool, selector labels.Selector, reason string,
+	src source, namespaces, named []string, services bool, selector labels.Selector, reason string,
 ) {
 	query := newPodQuery(selector)
+	query.same = b.mayBeSame
 	for _, t := range b.targets {
 		if t.service != services {
 			continue
 		}
 		inReach := len(namespaces) == 0 || t.unwritten && !b.namespaceGiven ||
 			slices.Contains(namespaces, t.ref.Namespace)
-		if !inReach && (b.fromCluster || !mayName(src, namespaces, t.ref.Namespace)) {
+		if !inReach && (b.fromCluster || !mayName(named, t.ref.Namespace)) {
 			continue
 		}
 		switch matched, surely := query.matches(t); {
@@ -256,13 +261,26 @@ func (b *builder) linkSelected(
 	}
 }
 
-// mayName reports whether one of namespaces, which src looks in, may be
-// namespace once every "${...}" of the two is filled in. The namespace of src
-// itself does not count, so that what looks only there matches as written.
-func mayName(src source, namespaces []string, namespace string) bool {
-	return slices.ContainsFunc(namespaces, func(name string) bool {
-		return name != src.namespace && MayBeSame(name, namespace)
-	})
+// mayBeSame is MayBeSame with the pieces of each value worked out once, because
+// every selector is compared with every target.
+func (b *builder) mayBeSame(x, y string) bool { return mayBeSame(x, y, b.piecesOf) }
+
+func (b *builder) piecesOf(value string) []string {
+	found, ok := b.pieces[value]
+	if !ok {
+		if b.pieces == nil {
+			b.pieces = make(map[string][]string)
+		}
+		found = pieces(value)
+		b.pieces[value] = found
+	}
+	return found
+}
+
+// mayName reports whether one of named may be namespace once every "${...}" of
+// the two is filled in.
+func mayName(named []string, namespace string) bool {
+	return slices.ContainsFunc(named, func(name string) bool { return MayBeSame(name, namespace) })
 }
 
 // newPodQuery tries each ordinal that selector names, and one that it does not,
@@ -296,7 +314,7 @@ func newPodQuery(selector labels.Selector) podQuery {
 		}
 	}
 	if len(numbered) == 0 {
-		return podQuery{selector: selector, later: later}
+		return podQuery{selector: selector, later: later, same: MayBeSame}
 	}
 	other := 0
 	for slices.Contains(ordinals, strconv.Itoa(other)) {
@@ -305,6 +323,7 @@ func newPodQuery(selector labels.Selector) podQuery {
 	return podQuery{
 		selector: selector,
 		later:    later,
+		same:     MayBeSame,
 		ordinals: append(ordinals, strconv.Itoa(other)),
 		template: labels.NewSelector().Add(template...),
 		numbered: labels.NewSelector().Add(numbered...),
@@ -366,7 +385,7 @@ func (q podQuery) mayMatch(t selectorTarget) bool {
 		return false
 	}
 	may := func(pod labels.Set) bool {
-		may, _ := MatchFilled(q.selector, pod, MayBeSame)
+		may, _ := MatchFilled(q.selector, pod, q.same)
 		return may
 	}
 	if t.statefulSet == "" || len(q.ordinals) == 0 {
