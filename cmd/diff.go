@@ -36,40 +36,56 @@ func newDiffCmd(global *globalOptions) *cobra.Command {
 	}}
 	cmd := &cobra.Command{
 		Use:   "diff OLD NEW",
-		Short: "Show which resources and links a change adds, removes or changes",
-		Long: `Show which resources and links a change adds and removes, which resources it
-changes, and which references it breaks and fixes.
+		Short: "Show which objects and links a change adds, removes or changes",
+		Long: `Show what a change does to manifests: which objects and links it adds and
+removes, which objects it changes, and which references it breaks and fixes.
 
 OLD and NEW are each a manifest file or a directory of them. One of the two may
-be "-" for stdin.
+be "-" for stdin. diff prints the changes, and its text output is empty when
+there are none.
 
-A link is one reason that a resource depends on another. Resources are matched
-by namespace, kind and name. A resource has changed when anything outside its
-metadata and status differs, or its annotations do; its own labels do not count.
-Each changed resource is listed with the resources of NEW that need it, but not
-with the fields that changed.
+The output calls an object a "resource". Here a link is one reason that an
+object depends on another, so two reasons between the same two objects are two
+links.
+
+Objects are matched by namespace, kind and name. An object has changed when
+anything outside its metadata and status differs, or its annotations do.
+Its own labels do not count. Each changed object is listed with the objects of
+NEW that need it, but not with the fields that changed.
 
 ConfigMaps and Secrets whose names differ only in a Kustomize hash are matched
-too, and listed as one changed resource with its old name. They are not when NEW
-still refers to the old name, or when it is not clear which name replaced which.
+too, and listed as one changed object with its old name. They are not matched
+when NEW still refers to the old name, or when it is not clear which name
+replaced which.
 
-The default rules of check run on OLD and on NEW, without --images, --selectors
-or a baseline. A CustomResourceDefinition in either OLD or NEW counts for both.
+diff runs the default rules of check on OLD and on NEW, without --images,
+--selectors or a baseline. A CustomResourceDefinition in either OLD or NEW
+counts for both. The cartographer/ignore-missing annotation applies as it does
+in check.
+
 A reference is listed as broken when check reports it for NEW, and for OLD
-neither reports it nor skips it as external. So is one to a resource that the
-change removes, when check skips it for NEW as external because NEW has nothing
-else in its namespace, or of its cluster-scoped kind. A reference is listed as
-fixed when check reports it for OLD, and for NEW neither reports nor skips it.
-The cartographer/ignore-missing annotation applies as it does in check.
+neither reports it nor skips it as external. A reference is listed as fixed
+when check reports it for OLD, and for NEW neither reports nor skips it.
 
-A name with a "${...}", which is filled in later, is read here as it is
-written, where check skips it, but is not listed as broken when OLD neither
-writes nor makes that exact name. Nor is a reference to such a name ever listed
-as fixed.
+check skips a reference as external when NEW declares no object in the
+namespace that it points to, or none of its cluster-scoped kind. diff still
+lists it as broken when the change removed the object that it needs, or stopped
+that object from being made.
+
+check leaves out a finding that only repeats one about a controller. diff does
+not list it either, but counts it as reported. So a reference that was left out
+of OLD this way is not broken in NEW, and one that is left out of NEW is not
+fixed.
+
+When the missing object, key, port or listener has a "${...}", which is filled
+in later, check skips the reference. diff reads the name as it is written. It
+lists the reference as broken only when OLD writes or makes that exact name,
+and never lists it as fixed.
 
 A missing key, port or listener is not fixed while NEW lacks the whole object.
-An object that OLD lacks and NEW has without such a part is neither broken nor
-fixed.
+When check reports for OLD that an object is missing, and NEW has the object
+without the key, port or listener that is needed, the reference is neither
+broken nor fixed.
 
 A port that a Service or monitor selects is the same reference whichever object
 is named for it. It is not fixed when the Service or monitor stays and no longer
@@ -127,12 +143,12 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 		return err
 	}
 
-	// Both sides get the scope that either declares, or a CRD that one adds would
-	// change the ID of every object of its kind.
+	// Both sides get the scope that either declares. Else a CRD that one side adds
+	// would change the ID of every object of its kind.
 	inputs[0].scopeFrom, inputs[1].scopeFrom = inputs[1].objs, inputs[0].objs
 	d := dependency.Compare(inputs[0].graph(), inputs[1].graph())
 	old, report := checkInput(inputs[0], false), checkInput(inputs[1], false)
-	// Of NEW only: what is wrong in OLD cannot be fixed there.
+	// Only the warnings of NEW: nobody can act on those of OLD.
 	printNotices(cmd, global, report.Warnings)
 	d.Broken, d.Fixed = check.Changes(old, report, checkInput(inputs[1], true), d)
 	if err := writeOutput(cmd.OutOrStdout(), opts.output.out, renderDiff(d, opts.output.format)); err != nil {
@@ -144,8 +160,8 @@ func runDiff(cmd *cobra.Command, global *globalOptions, opts *diffOptions, befor
 	return nil
 }
 
-// checkInput is what check reports for in by its default rules. With complete,
-// no target counts as outside the input.
+// checkInput runs the default rules of check on in. With complete, no target
+// counts as outside the input.
 func checkInput(in *input, complete bool) check.Report {
 	g := in.fullGraph()
 	return check.Run(g, check.Options{

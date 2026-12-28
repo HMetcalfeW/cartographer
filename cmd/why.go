@@ -25,18 +25,21 @@ func newWhyCmd(global *globalOptions) *cobra.Command {
 	opts := &whyOptions{}
 	cmd := &cobra.Command{
 		Use:   "why TARGET [SOURCE]",
-		Short: "Show what depends on a resource, and through what",
-		Long: `Show what depends on a resource, and through what.
+		Short: "Show what depends on an object, and through what",
+		Long: `Show what depends on an object, and through what.
 
-TARGET and SOURCE name resources: a name, Kind/name or namespace/Kind/name.
-Each part may be a glob.
+TARGET and SOURCE name objects: a name, Kind/name or namespace/Kind/name. Each
+part may be a glob. An object that the input refers to but lacks can be named
+too.
 
-"why TARGET" draws a tree under each resource that matches TARGET: what depends
-on it, what depends on that, and so on. "why TARGET SOURCE" shows the shortest
-chain of links that leads from SOURCE to TARGET. There each argument must mean
-one resource: the one that it names in full, or else the only one it matches.
+"why TARGET" prints a tree under each object that matches TARGET: what depends
+on it, what depends on that, and so on. "why TARGET SOURCE" prints the shortest
+chain of links that leads from SOURCE to TARGET. In this form each argument
+must mean one object: the one that it names in full, or else the only one it
+matches. A link goes from an object to one that it depends on, and is shown as
+one row, with all its reasons.
 
-Excluded resources, by default Pods and ReplicaSets that belong to another
+Excluded objects, by default Pods and ReplicaSets that belong to another
 object, are not shown.
 
 The manifests are read from stdin, from the files and directories that --file
@@ -99,7 +102,7 @@ func (o *whyOptions) validate(cmd *cobra.Command, args []string) ([]dependency.P
 	return patterns, nil
 }
 
-// writeDependents draws what depends on each node that target matches.
+// writeDependents draws what depends on each object that target matches.
 func writeDependents(w io.Writer, in *input, g *dependency.Graph, target dependency.Pattern) error {
 	targets, err := mustMatch(in, g, target, "")
 	if err != nil {
@@ -165,9 +168,9 @@ func writePath(cmd *cobra.Command, in *input, g *dependency.Graph, target, sourc
 	return writeOutput(cmd.OutOrStdout(), "", []byte(tree))
 }
 
-// onlyMatch is the one node that p means. An entry that is the ID or the tree's
-// name of a node means that node even when it is a glob that matches others, as
-// the ID of a generateName object holds a "*".
+// onlyMatch is the one object that p means. An entry that is the ID or the
+// tree's name of an object means that object even when it is a glob that matches
+// others, as the ID of a generateName object holds a "*".
 func onlyMatch(in *input, g *dependency.Graph, p dependency.Pattern) (dependency.Ref, error) {
 	names := g.DisplayNames()
 	for _, n := range g.Nodes {

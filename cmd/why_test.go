@@ -593,7 +593,7 @@ func TestWhyCommand_Help(t *testing.T) {
 	assert.Contains(t, out, "--file")
 	assert.Contains(t, out, "Examples:")
 	assert.Contains(t, out, "The exit code is 0 on an answer, 1 when no path leads from SOURCE to TARGET,\nand 2 on an error")
-	assert.Contains(t, out, "Excluded resources, by default Pods and ReplicaSets that belong to another\nobject, are not shown.\n")
+	assert.Contains(t, out, "Excluded objects, by default Pods and ReplicaSets that belong to another\nobject, are not shown.\n")
 }
 
 func TestWhyCommand_ControlCharacters(t *testing.T) {

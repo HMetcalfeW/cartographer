@@ -49,33 +49,58 @@ func newCheckCmd(global *globalOptions) *cobra.Command {
 PATH is a manifest file or a directory of them. Without it, or with "-", the
 manifests are read from stdin. Several paths, of which one may be "-", are read
 as one input. A file among several that holds no Kubernetes object gives a
-warning instead of an error.
+warning instead of an error. With --cluster, check reads a live cluster
+instead, and takes no PATH.
+
+check prints each finding, and then a line that counts the findings and the
+skipped references. -o json lists each skipped reference too. The text output
+is empty when there is no finding, no skipped reference and no baseline entry
+that no longer applies.
 
 A key is reported when a pod reads it from a ConfigMap or Secret that is in the
-input and has no such key. A port is reported when an Ingress, a Gateway API
-route, a webhook, an APIService or a CRD conversion webhook names one that its
-Service does not have, and when a Service has a named targetPort that no pod it
-selects has.
+input and has no such key.
+
+A port is reported when an Ingress, a Gateway API route, a webhook, an
+APIService or a CRD conversion webhook names one that its Service does not
+have. It is also reported when a Service has a named targetPort that no pod it
+selects has under the protocol of that Service port. An init container counts
+for this only as a sidecar, with restartPolicy Always.
 
 A port is also reported when a probe or lifecycle hook names one that its own
 container does not have, and when a ServiceMonitor or PodMonitor names one that
 nothing it selects has. A route's sectionName is reported when its Gateway or
-ListenerSet is in the input and has no listener of that name.
+ListenerSet is in the input, lists listeners and has none of that name.
 
-A reference to a name with a "${...}", which is filled in later, is skipped as
-placeholder, and so is an image without a tag that has one. An object that
-declares such a port, listener or key may have the one that is asked for, so
-nothing is said of it. With --cluster, every name is read as it is written.
+Some ports are not checked: a targetPort or backend port of an ExternalName
+Service, and a targetPort of a headless Service. A port that a selector looks
+for is not reported on a Pod, Job or CronJob that lists no ports. The operator
+of a custom workload may add ports, so nothing is reported for a probe of a
+container there that lists none, or for a selector that finds such a workload
+without any port. A probe or lifecycle hook is not checked in a container that
+no file gives an image, as in a patch without its base.
 
-Some references are skipped, such as optional ones and those that point
-outside the input. To skip a target of one object, annotate that object:
+A "${...}" in a name is filled in later. When the missing object, key, port or
+listener has one, check skips the reference, as placeholder if no other reason
+comes first. A declared key, port or listener name with a "${...}" may stand
+for the name that is asked for, but only where the text around each "${...}"
+fits. Then nothing is said of it. With --cluster, every name is read as it is
+written.
+
+check skips other references too, such as optional ones, those that point
+outside the input, and a key of a ConfigMap or Secret that has no keys at all.
+To skip what one object needs from another, annotate the object that needs it:
   cartographer/ignore-missing: "Secret/db-password: added by the deploy job"
 
 With --images, it also reports the images of containers and init containers
 that have no digest and either no tag or the tag "latest", because what they
-name can change. An image that a controller gave to what it made, as a CronJob
-does to its Jobs, is reported for the controller only. --exclude and --baseline
-apply to these too.
+name can change. An image without a tag is skipped as placeholder when the part
+after its last "/" has a "${...}". --exclude and --baseline apply to these
+findings. The annotation does not.
+
+A controller makes objects from its pod template, as a CronJob makes Jobs. A
+finding about such an object that only repeats one about its controller is left
+out, unless --exclude leaves out the controller. This holds for findings about
+objects, keys, ports and images.
 
 With --selectors, it also reports a Service, PodDisruptionBudget or
 NetworkPolicy whose selector matches no pods in the input. It is off by default
@@ -87,13 +112,13 @@ sets on running pods, such as statefulset.kubernetes.io/pod-name, is not
 checked.
 
 Each finding names the file and line where the object that it is about begins,
-and the Helm template if the manifest names one. What --cluster read has no
-file. With -o github, each finding is a GitHub workflow command, which marks
-that line of a pull request. Paths are written as given, so run it from the root
-of the repository.
+and the Helm template if the manifest names one. An object that --cluster read
+has no file. With -o github, each finding is a GitHub workflow command, which
+marks that line of a pull request. A finding about stdin marks no line. Paths
+are written as given, so run check from the root of the repository.
 
-The exit code is 0 when nothing is found, 1 when something is, and 2 on an
-error.`,
+The exit code is 0 without findings, 1 with findings, which include WARN lines,
+and 2 on an error.`,
 		Example: `  cartographer check ./manifests
   helm template ./chart | cartographer check -
   cartographer check k8s/*.yaml
@@ -257,9 +282,9 @@ func readBaseline(path string) ([]check.Finding, error) {
 	return known, nil
 }
 
-// readKinds is check.Options.Read for a run that listed these kinds, and not the
-// unlisted ones that the cluster has too. It is nil for files, where every kind
-// was read.
+// readKinds returns check.Options.Read, which says whether the run read a kind.
+// The run listed the kinds in listed. The cluster also has those in unlisted,
+// which were not listed. It is nil for files, where every kind was read.
 func readKinds(listed, unlisted []schema.GroupKind) func(schema.GroupKind) bool {
 	if listed == nil {
 		return nil

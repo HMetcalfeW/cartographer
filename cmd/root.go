@@ -297,7 +297,7 @@ func newRootCmd() (*cobra.Command, *globalOptions) {
 	opts := &globalOptions{}
 	root := &cobra.Command{
 		Use:   "cartographer",
-		Short: "Visualize dependencies between Kubernetes resources",
+		Short: "Visualize dependencies between Kubernetes objects",
 		Example: `  cartographer analyze manifests.yaml
   helm template ./chart | cartographer analyze -
   helm template ./chart | cartographer check -
