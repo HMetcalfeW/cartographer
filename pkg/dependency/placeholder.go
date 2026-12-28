@@ -39,9 +39,12 @@ func PlaceholderSpans(s string) [][2]int {
 // MayBeSame reports whether two names may be the same once every "${...}" of
 // them is filled in, the same text in the same way. Where neither has one, that
 // is whether they are.
-func MayBeSame(a, b string) bool {
+func MayBeSame(a, b string) bool { return mayBeSame(a, b, pieces) }
+
+// mayBeSame is MayBeSame with split for pieces.
+func mayBeSame(a, b string, split func(string) []string) bool {
 	if len(PlaceholderSpans(a)) > 0 && len(PlaceholderSpans(b)) > 0 {
-		a, b = unshared(a, b)
+		a, b = unshared(split(a), split(b))
 	}
 	switch x, y := len(PlaceholderSpans(a)) > 0, len(PlaceholderSpans(b)) > 0; {
 	case x && y:
@@ -68,10 +71,10 @@ func CouldBecome(declared, asked string) bool {
 	return fits && strings.HasSuffix(rest, declared[spans[len(spans)-1][1]:])
 }
 
-// unshared returns a and b without what both begin and end with. That is filled
-// in alike, so the two are the same exactly when what is left of them is.
-func unshared(a, b string) (string, string) {
-	x, y := pieces(a), pieces(b)
+// unshared returns the names of the pieces x and y without what both begin and
+// end with. That is filled in alike, so the two are the same exactly when what is
+// left of them is.
+func unshared(x, y []string) (string, string) {
 	for len(x) > 0 && len(y) > 0 && x[0] == y[0] {
 		x, y = x[1:], y[1:]
 	}
