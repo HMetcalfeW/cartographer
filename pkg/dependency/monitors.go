@@ -29,8 +29,7 @@ func (b *builder) addServiceTarget(ref Ref, obj *unstructured.Unstructured) {
 			"id", ref.ID(), "error", shapeError(obj.Object, path...))
 		return
 	}
-	b.targets = append(b.targets,
-		selectorTarget{ref: ref, service: true, unwritten: unwritten(ref, obj), labels: set})
+	b.record(selectorTarget{ref: ref, service: true, unwritten: unwritten(ref, obj), labels: set})
 }
 
 // addMonitorEdges links a ServiceMonitor to the Services it selects, and a
@@ -42,43 +41,44 @@ func (b *builder) addMonitorEdges(src source, obj *unstructured.Unstructured) {
 	if gk != serviceMonitorKind && gk != podMonitorKind {
 		return
 	}
-	selector, err := labelSelector(obj, labels.Everything(), "spec", "selector")
+	selector, err := labelSelector(obj, b.fromCluster, labels.Everything(), "spec", "selector")
 	if err != nil {
 		slog.Warn("Ignoring invalid selector", "id", src.ref.ID(), "error", err)
 		return
 	}
-	namespaces, err := monitoredNamespaces(src, obj)
+	namespaces, named, err := monitoredNamespaces(src, obj)
 	if err != nil {
 		slog.Warn("Ignoring invalid namespaceSelector", "id", src.ref.ID(), "error", err)
 		return
 	}
-	b.linkSelected(src, namespaces, gk == serviceMonitorKind, selector, "selector")
+	b.linkSelected(src, namespaces, named, gk == serviceMonitorKind, selector, "selector")
 }
 
 // monitoredNamespaces returns the namespaces that the namespaceSelector of
-// monitor names, else its own. None stands for every namespace.
-func monitoredNamespaces(src source, monitor *unstructured.Unstructured) ([]string, error) {
+// monitor names, else its own. None stands for every namespace. named are those
+// of its matchNames.
+func monitoredNamespaces(src source, monitor *unstructured.Unstructured) (namespaces, named []string, err error) {
 	path := []string{"spec", "namespaceSelector"}
 	raw, _, _ := unstructured.NestedFieldNoCopy(monitor.Object, path...)
 	if raw == nil {
-		return ownNamespace(src), nil
+		return ownNamespace(src), nil, nil
 	}
 	m, ok := raw.(map[string]any)
 	if !ok {
-		return nil, shapeError(monitor.Object, path...)
+		return nil, nil, shapeError(monitor.Object, path...)
 	}
 	var selector struct {
 		Any        bool     `json:"any"`
 		MatchNames []string `json:"matchNames"`
 	}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &selector); err != nil {
-		return nil, errors.New(".spec.namespaceSelector has a field of the wrong type")
+		return nil, nil, errors.New(".spec.namespaceSelector has a field of the wrong type")
 	}
 	switch {
 	case selector.Any:
-		return nil, nil
+		return nil, nil, nil
 	case len(selector.MatchNames) > 0:
-		return selector.MatchNames, nil
+		return selector.MatchNames, selector.MatchNames, nil
 	}
-	return ownNamespace(src), nil
+	return ownNamespace(src), nil, nil
 }

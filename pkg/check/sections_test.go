@@ -37,6 +37,11 @@ func sectionFinding(from, to, section string) check.Finding {
 
 var httpsSection = sectionFinding("shop/HTTPRoute/in", "shop/Gateway/gw", "https")
 
+// listenerSet is listenerGateway for a ListenerSet named gw.
+func listenerSet(namespace string, listeners ...string) string {
+	return strings.Replace(listenerGateway(namespace, listeners...), "kind: Gateway", "kind: ListenerSet", 1)
+}
+
 // assertNoSections is for inputs that lack a whole object, which is a finding
 // of its own.
 func assertNoSections(t *testing.T, report check.Report) {
@@ -61,6 +66,43 @@ func TestRun_Sections(t *testing.T) {
 			assertNothing(t, right)
 		})
 	}
+}
+
+// The listeners of a ListenerSet and of its Gateway are not those of each other.
+func TestRun_SectionsOfAListenerSet(t *testing.T) {
+	gateway, set := listenerGateway("shop", "http"), listenerSet("shop", "tls")
+	ofSet := func(section string) string { return "{name: gw, kind: ListenerSet, sectionName: " + section + "}" }
+	missing := func(kind, section string) check.Finding {
+		return sectionFinding("shop/HTTPRoute/in", "shop/"+kind+"/gw", section)
+	}
+
+	for _, kind := range []string{"HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute", "UDPRoute"} {
+		t.Run(kind, func(t *testing.T) {
+			wrong := check.Run(build(t, attached(kind, "shop", ofSet("https")), set), check.Options{})
+
+			assertOutcome(t, wrong, sectionFinding("shop/"+kind+"/in", "shop/ListenerSet/gw", "https"), "")
+			assertNothing(t, check.Run(build(t, attached(kind, "shop", ofSet("tls")), set), check.Options{}))
+		})
+	}
+
+	t.Run("a listener of the Gateway", func(t *testing.T) {
+		report := check.Run(build(t, attached("HTTPRoute", "shop", ofSet("http")), gateway, set), check.Options{})
+
+		assertOutcome(t, report, missing("ListenerSet", "http"), "")
+	})
+
+	t.Run("a listener of the ListenerSet", func(t *testing.T) {
+		route := attached("HTTPRoute", "shop", "{name: gw, sectionName: tls}")
+
+		assertOutcome(t, check.Run(build(t, route, gateway, set), check.Options{}), missing("Gateway", "tls"), "")
+	})
+
+	t.Run("each parent by its own", func(t *testing.T) {
+		route := attached("HTTPRoute", "shop", "{name: gw, sectionName: a}", ofSet("b"))
+
+		assertFindings(t, check.Run(build(t, route, gateway, set), check.Options{}),
+			missing("Gateway", "a"), missing("ListenerSet", "b"))
+	})
 }
 
 func TestRun_SectionsFound(t *testing.T) {
@@ -120,9 +162,11 @@ func TestRun_SectionsNotReported(t *testing.T) {
 		{"Gateway without a namespace", []string{https(""), listenerGateway("", "http")}},
 		{"another namespace written", []string{https(", namespace: ops"), http}},
 		{"namespace is not a string", []string{https(", namespace: 7"), http}},
-		{"ListenerSet", []string{https(", kind: ListenerSet"), http,
-			"apiVersion: gateway.networking.k8s.io/v1\nkind: ListenerSet\nmetadata: {name: gw, namespace: shop}\n" +
-				"spec: {listeners: [{name: http}]}"}},
+		{"ListenerSet with the listener", []string{https(", kind: ListenerSet"), listenerSet("shop", "https")}},
+		{"ListenerSet not in input", []string{https(", kind: ListenerSet"), http}},
+		{"ListenerSet only in another namespace", []string{https(", kind: ListenerSet"), listenerSet("ops", "http")}},
+		{"ListenerSet without listeners", []string{https(", kind: ListenerSet"), listenerSet("shop")}},
+		{"ListenerSet of another group", []string{https(", kind: ListenerSet, group: example.com"), listenerSet("shop", "http")}},
 		{"section in the parentRef of a ListenerSet", []string{
 			"apiVersion: gateway.networking.k8s.io/v1\nkind: ListenerSet\nmetadata: {name: in, namespace: shop}\n" +
 				"spec: {parentRef: {name: gw, sectionName: https}}", http}},
@@ -135,7 +179,6 @@ func TestRun_SectionsNotReported(t *testing.T) {
 		{"core group", []string{https(`, group: ""`), http}},
 		{"route of another group", []string{
 			strings.Replace(https(""), "gateway.networking.k8s.io/v1", "example.com/v1", 1), http}},
-		{"section filled in later", []string{attached("HTTPRoute", "shop", `{name: gw, sectionName: "${SECTION}"}`), http}},
 		{"listener filled in later", []string{https(""), listenerGateway("shop", "http", `"${NAME}"`)}},
 		{"no listeners", []string{https(""), listenerGateway("shop")}},
 		{"empty listeners", []string{https(""), withListeners("[]")}},

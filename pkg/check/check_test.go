@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
@@ -364,6 +365,15 @@ spec:
   volumes: [{name: c, configMap: {name: ` + name + `}}]
 `
 	}
+	backend := func(namespace, name string) string {
+		return `
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: api, namespace: ` + namespace + `}
+spec:
+  defaultBackend: {service: {name: ` + name + `, port: {number: 443}}}
+`
+	}
 	authReader := func(namespace string) string {
 		return `
 apiVersion: rbac.authorization.k8s.io/v1
@@ -403,6 +413,9 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: extension-apise
 		{"auth reader elsewhere", authReader("shop"), false},
 		{"auth ConfigMap in kube-system", configVolume("kube-system", "extension-apiserver-authentication"), true},
 		{"auth ConfigMap elsewhere", configVolume("shop", "extension-apiserver-authentication"), false},
+		{"kubernetes Service in default", backend("default", "kubernetes"), true},
+		{"kubernetes Service elsewhere", backend("shop", "kubernetes"), false},
+		{"other Service in default", backend("default", "kubernetes-api"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -418,6 +431,172 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: extension-apise
 			assert.Empty(t, report.Skipped)
 		})
 	}
+}
+
+// A custom object that writes no namespace may be cluster-scoped unless its CRD
+// is in the input, so it says nothing of the namespace "default".
+func TestRun_ScopeOfCustomObjects(t *testing.T) {
+	const prod = `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: reader, namespace: prod}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: read, namespace: prod}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}
+subjects:
+  - {kind: ServiceAccount, name: x, namespace: default}
+`
+	custom := func(apiVersion, kind, metadata string) string {
+		return "apiVersion: " + apiVersion + "\nkind: " + kind + "\nmetadata: {" + metadata + "}\n"
+	}
+	policy := custom("kyverno.io/v1", "ClusterPolicy", "name: labels")
+	crd := func(scope string) string {
+		return "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+			"metadata: {name: clusterpolicies.kyverno.io}\n" +
+			"spec: {group: kyverno.io, scope: " + scope + ", names: {kind: ClusterPolicy}}\n"
+	}
+	subject := check.Finding{From: "prod/RoleBinding/read", To: "default/ServiceAccount/x", Reason: "subject"}
+
+	tests := []struct {
+		name      string
+		manifests []string
+		why       string
+	}{
+		{name: "a custom object without its CRD", manifests: []string{policy}, why: "external"},
+		{name: "a ClusterIssuer without its CRD", manifests: []string{custom("cert-manager.io/v1", "ClusterIssuer", "name: ca")}, why: "external"},
+		{name: "its CRD says cluster-scoped", manifests: []string{policy, crd("Cluster")}, why: "external"},
+		{name: "its CRD says namespaced", manifests: []string{policy, crd("Namespaced")}},
+		{name: "a CRD of another kind", manifests: []string{policy,
+			strings.Replace(crd("Namespaced"), "kind: ClusterPolicy}", "kind: Policy}", 1)}, why: "external"},
+		{name: "a custom object that writes default", manifests: []string{custom("kyverno.io/v1", "ClusterPolicy", "name: labels, namespace: default")}},
+		{name: "one of its two declarations writes default", manifests: []string{policy,
+			custom("kyverno.io/v1", "ClusterPolicy", "name: labels, namespace: default")}},
+		{name: "a built-in object without a namespace", manifests: []string{custom("v1", "ConfigMap", "name: c")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, append(tt.manifests, prod)...), check.Options{})
+
+			assertOutcome(t, report, subject, tt.why)
+		})
+	}
+
+	t.Run("a CRD of ScopeFrom", func(t *testing.T) {
+		parse := func(manifest string) []*unstructured.Unstructured {
+			objs, _, err := parser.ParseYAML([]byte(manifest))
+			require.NoError(t, err)
+			return objs
+		}
+		other := strings.Replace(crd("Namespaced"), "kind: ClusterPolicy}", "kind: Policy}", 1)
+		lookalike := custom("example.com/v1", "Definition", "name: d") +
+			"spec: {group: kyverno.io, names: {kind: ClusterPolicy}}\n"
+
+		for _, tt := range []struct {
+			name      string
+			scopeFrom []*unstructured.Unstructured
+			why       string
+		}{
+			{name: "of the kind", scopeFrom: parse(crd("Namespaced"))},
+			{name: "of another kind", scopeFrom: parse(other), why: "external"},
+			{name: "not a CRD", scopeFrom: parse(lookalike), why: "external"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				report := check.Run(build(t, policy, prod), check.Options{ScopeFrom: tt.scopeFrom})
+
+				assertOutcome(t, report, subject, tt.why)
+			})
+		}
+	})
+
+	// The groups of these kinds end in ".k8s.io", as a built-in group does.
+	t.Run("a custom kind of a Kubernetes project", func(t *testing.T) {
+		for _, tt := range []struct {
+			apiVersion, kind, why string
+		}{
+			{"snapshot.storage.k8s.io/v1", "VolumeSnapshotClass", "external"},
+			{"snapshot.storage.k8s.io/v1", "VolumeSnapshotContent", "external"},
+			{"groupsnapshot.storage.k8s.io/v1beta1", "VolumeGroupSnapshotClass", "external"},
+			{"groupsnapshot.storage.k8s.io/v1beta1", "VolumeGroupSnapshotContent", "external"},
+			{"policy.networking.k8s.io/v1alpha1", "AdminNetworkPolicy", "external"},
+			{"policy.networking.k8s.io/v1alpha1", "BaselineAdminNetworkPolicy", "external"},
+			{"policy.networking.k8s.io/v1alpha2", "ClusterNetworkPolicy", "external"},
+			{"objectstorage.k8s.io/v1alpha1", "Bucket", "external"},
+			{"objectstorage.k8s.io/v1alpha1", "BucketClass", "external"},
+			{"objectstorage.k8s.io/v1alpha1", "BucketAccessClass", "external"},
+			{"populator.storage.k8s.io/v1beta1", "VolumePopulator", "external"},
+			{"metacontroller.k8s.io/v1alpha1", "CompositeController", "external"},
+			{"metacontroller.k8s.io/v1alpha1", "DecoratorController", "external"},
+			{"cbt.storage.k8s.io/v1alpha1", "SnapshotMetadataService", "external"},
+			{"topology.node.k8s.io/v1alpha2", "NodeResourceTopology", "external"},
+			{"windows.k8s.io/v1", "GMSACredentialSpec", "external"},
+			{"migration.k8s.io/v1alpha1", "StorageVersionMigration", "external"},
+			{"migration.k8s.io/v1alpha1", "StorageState", "external"},
+			{"gateway.networking.k8s.io/v1", "GatewayClass", "external"},
+			// Built in and cluster-scoped.
+			{"storage.k8s.io/v1", "StorageClass", "external"},
+			// Namespaced kinds, built in or not, still bring their namespace in.
+			{"networking.k8s.io/v1", "Ingress", ""},
+			{"gateway.networking.k8s.io/v1", "HTTPRoute", ""},
+			{"snapshot.storage.k8s.io/v1", "VolumeSnapshot", ""},
+			// A listed kind is listed for its group only.
+			{"other.storage.k8s.io/v1", "VolumeSnapshotClass", ""},
+			{"other.storage.k8s.io/v1", "Bucket", ""},
+			{"other.k8s.io/v1", "CompositeController", ""},
+			{"other.k8s.io/v1", "DecoratorController", ""},
+			{"other.storage.k8s.io/v1", "SnapshotMetadataService", ""},
+			{"other.node.k8s.io/v1", "NodeResourceTopology", ""},
+			{"other.windows.k8s.io/v1", "GMSACredentialSpec", ""},
+			{"other.k8s.io/v1", "StorageVersionMigration", ""},
+			{"other.k8s.io/v1", "StorageState", ""},
+			// Another kind of a listed group.
+			{"metacontroller.k8s.io/v1alpha1", "ControllerRevision", ""},
+			// A custom kind of any other group says nothing of a namespace, as
+			// ever.
+			{"source.toolkit.fluxcd.io/v1", "Bucket", "external"},
+		} {
+			t.Run(tt.kind+" "+tt.apiVersion, func(t *testing.T) {
+				report := check.Run(build(t, custom(tt.apiVersion, tt.kind, "name: c"), prod), check.Options{})
+
+				assertOutcome(t, report, subject, tt.why)
+			})
+		}
+
+		const class = "name: fast"
+		definition := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+			"metadata: {name: volumesnapshotclasses.snapshot.storage.k8s.io}\n" +
+			"spec: {group: snapshot.storage.k8s.io, scope: Namespaced, names: {kind: VolumeSnapshotClass}}\n"
+		for name, manifests := range map[string][]string{
+			"its CRD says namespaced": {custom("snapshot.storage.k8s.io/v1", "VolumeSnapshotClass", class), definition},
+			"it writes default": {custom("snapshot.storage.k8s.io/v1", "VolumeSnapshotClass",
+				class+", namespace: default")},
+		} {
+			t.Run(name, func(t *testing.T) {
+				report := check.Run(build(t, append(manifests, prod)...), check.Options{})
+
+				assertOutcome(t, report, subject, "")
+			})
+		}
+	})
+
+	const scaled = `
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: api}
+spec: {scaleTargetRef: {name: api}}
+`
+	missing := check.Finding{From: "default/ScaledObject.keda.sh/api", To: "default/Deployment/api", Reason: "scaleTargetRef"}
+
+	t.Run("a custom object alone still reports what it names in its namespace", func(t *testing.T) {
+		rules := []string{"{kind: Deployment, group: apps, fieldSpecs: [{kind: ScaledObject, path: spec/scaleTargetRef/name}]}"}
+
+		assertOutcome(t, check.Run(buildRefs(t, rules, scaled), check.Options{}), missing, "")
+	})
+
+	t.Run("a cluster-scoped referrer has no namespace of its own", func(t *testing.T) {
+		assertOutcome(t, check.Run(build(t, clusterBinding), check.Options{}), missingRole, "external")
+	})
 }
 
 // Each step switches off the escape that took the candidate before. No candidate

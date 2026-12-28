@@ -37,10 +37,20 @@ func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
 		if len(linked) == 0 || !meansAll(n.Namespace, objs, linked) {
 			continue
 		}
-		blame, unread := blameServices(g, linked), c.readTooFew(n.Namespace, objs)
+		blamer, unread := c.blameServices, c.readTooFew(n.Namespace, objs)
 		if n.GroupKind == podMonitorKind {
-			blame, unread = blameSources(g, linked, c.owners), unread || !c.readsPodSources()
+			blamer, unread = c.blameSources, unread || !c.readsPodSources()
 		}
+		blame := blamer(g, linked)
+		// What may be selected as well may have the name.
+		every := blamer(g, slices.Concat(linked, c.maybeSelected(g, n.Ref)))
+		// What is left when filling in deselects all that it may.
+		left := linked
+		if c.namesFilledLater() {
+			unsurely := func(to dependency.Ref) bool { return !g.SurelySelects(n.Ref, to) }
+			left = slices.DeleteFunc(slices.Clone(linked), unsurely)
+		}
+		blameLeft := blamer(g, left)
 		for _, name := range scrapedPorts(objs, field) {
 			at := blame(name)
 			if len(at) == 0 {
@@ -50,7 +60,9 @@ func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
 			// a finding for each.
 			to := at[max(0, slices.IndexFunc(at, included))]
 			f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: name}
-			found = append(found, partCandidate{from: n.Ref, to: to, finding: f, unread: unread})
+			unsure := len(blameLeft(name)) == 0 || len(every(name)) == 0
+			x := partCandidate{from: n.Ref, to: to, finding: f, unread: unread, unsure: unsure}
+			found = append(found, x)
 		}
 	}
 	return found
@@ -62,7 +74,7 @@ func scrapedPorts(objs []*unstructured.Unstructured, field string) []string {
 	var names []string
 	for _, obj := range objs {
 		for _, endpoint := range mappingsAt(obj.Object, []string{"spec", field}) {
-			if name, _ := endpoint["port"].(string); name != "" && !isPlaceholder(name) {
+			if name, _ := endpoint["port"].(string); name != "" {
 				names = append(names, name)
 			}
 		}
@@ -116,17 +128,17 @@ func (c *checker) readTooFew(own string, monitors []*unstructured.Unstructured) 
 
 // blameServices returns what to blame for a port name: every Service of linked
 // when none has it, and nothing when one has it or cannot be read.
-func blameServices(g *dependency.Graph, linked []dependency.Ref) func(string) []dependency.Ref {
+func (c *checker) blameServices(g *dependency.Graph, linked []dependency.Ref) func(string) []dependency.Ref {
 	var has []port
 	for _, ref := range linked {
 		s, ok := readService(g.Objects(ref))
-		if !ok || slices.ContainsFunc(s.listens, func(p port) bool { return isPlaceholder(p.value) }) {
+		if !ok {
 			return blameNothing
 		}
 		has = append(has, s.listens...)
 	}
 	return func(name string) []dependency.Ref {
-		if slices.Contains(has, port{value: name, named: true}) {
+		if slices.ContainsFunc(has, func(p port) bool { return p.named && c.matches(p.value, name) }) {
 			return nil
 		}
 		return linked
@@ -135,14 +147,12 @@ func blameServices(g *dependency.Graph, linked []dependency.Ref) func(string) []
 
 // blameSources is blameServices for the container ports of pod sources, and
 // blames those that a targetPort would.
-func blameSources(
-	g *dependency.Graph, linked []dependency.Ref, owners map[dependency.Ref][]dependency.Ref,
-) func(string) []dependency.Ref {
-	pods, ok := readSources(g, linked, owners)
-	if !ok || slices.ContainsFunc(pods, func(p podPorts) bool { return slices.ContainsFunc(p.names, isPlaceholder) }) {
+func (c *checker) blameSources(g *dependency.Graph, linked []dependency.Ref) func(string) []dependency.Ref {
+	pods, ok := readSources(g, linked, c.owners)
+	if !ok {
 		return blameNothing
 	}
-	return func(name string) []dependency.Ref { return sourcesWithout(linked, pods, name) }
+	return func(name string) []dependency.Ref { return sourcesWithout(linked, pods, name, c.matches) }
 }
 
 func blameNothing(string) []dependency.Ref { return nil }

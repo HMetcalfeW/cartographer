@@ -16,6 +16,11 @@ type Options struct {
 	// DefaultNamespace is given to namespaced objects that omit
 	// metadata.namespace, as kubectl apply -n does. Empty means "default".
 	DefaultNamespace string
+	// NamespaceGiven says that the user named DefaultNamespace, as with -n, so
+	// an object that omits its namespace is known to be in it. No reference or
+	// selector is then guessed across namespaces, except a reference that a
+	// cluster-scoped object writes without one, which this says nothing about.
+	NamespaceGiven bool
 	// Rules are applied after the built-in ones. LoadRules returns them.
 	Rules []Rule
 	// ScopeFrom holds further objects whose CustomResourceDefinitions say which
@@ -26,12 +31,13 @@ type Options struct {
 	ClusterScoped []schema.GroupKind
 	// FromCluster says that objects were read from a cluster, where what is not
 	// among them does not exist, whatever was meant to make it. No Node is then
-	// Created.
+	// Created, and no "${...}" is filled in later.
 	FromCluster bool
 }
 
 type builder struct {
 	defaultNamespace string
+	namespaceGiven   bool
 	rules            []Rule
 	// customCluster holds the kinds that a CRD or Options.ClusterScoped says are
 	// cluster-scoped.
@@ -39,12 +45,26 @@ type builder struct {
 	// declared holds the objects in the input. The value is true when no
 	// declaration of the object wrote its namespace.
 	declared     map[Ref]bool
-	declarations []declaration     // in input order
-	generated    map[string]int    // objects seen per generateName prefix
-	byName       map[nameKey][]Ref // declared, whatever the API group and namespace
-	targets      []selectorTarget
-	edges        map[edgeKey][]Reason
-	mentions     []mention // in input order
+	declarations []declaration // in input order
+	// byRef holds the declarations of each object, written the answers of
+	// anyWrites, and volumeClasses the storage classes of the declared
+	// PersistentVolumes.
+	byRef         map[Ref][]*unstructured.Unstructured
+	written       map[refField]bool
+	volumeClasses map[string]bool
+	generated     map[string]int    // objects seen per generateName prefix
+	byName        map[nameKey][]Ref // declared, whatever the API group and namespace
+	targets       []selectorTarget
+	edges         map[edgeKey][]Reason
+	// sure holds the links that selectors make. The value is false when each is
+	// in doubt until a "${...}" is filled in.
+	sure map[edgeKey]bool
+	// may holds what a selector does not link as written, and may choose once a
+	// "${...}" is filled in.
+	may map[Ref][]Ref
+	// pieces holds what piecesOf has worked out, by value.
+	pieces   map[string][]string
+	mentions []mention // in input order
 	// made holds what a maker makes, which edges cannot say once a reference of
 	// the same name has joined the maker's link.
 	made        map[Ref]bool
@@ -53,8 +73,8 @@ type builder struct {
 	// of its reasons is required. The rules of refs files mostly do not repeat
 	// them.
 	builtIn map[idPair]bool
-	// grouped holds what rulesByPath has worked out, by the kind of the source.
-	grouped map[schema.GroupKind][]pathRules
+	// byKind holds what rulesFor has worked out, by the kind of the source.
+	byKind map[schema.GroupKind][]rule
 }
 
 // idPair is a link by the IDs of its ends, which are what tell nodes apart.
@@ -67,6 +87,12 @@ type declaration struct {
 
 type nameKey struct{ kind, name string }
 
+// refField is a field of one object.
+type refField struct {
+	ref   Ref
+	field string
+}
+
 type edgeKey struct{ from, to Ref }
 
 // mention is a mapping that names the target of a link.
@@ -78,7 +104,8 @@ type mention struct {
 // source is an object whose references are being read.
 type source struct {
 	ref Ref
-	// namespace is the one the input wrote, and empty for a cluster-scoped kind.
+	// namespace is the one the input wrote, or with Options.NamespaceGiven the one
+	// the object is in. It is empty for a cluster-scoped kind.
 	namespace string
 }
 
@@ -109,6 +136,8 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 		b.addFileReferences(sources[i], obj)
 		b.addSelectorEdges(sources[i], obj)
 	}
+	// Last, because it takes the claims that the links above refer to.
+	b.addStatefulSetClaims()
 
 	return b.graph()
 }
@@ -116,14 +145,20 @@ func Build(objs []*unstructured.Unstructured, opts Options) *Graph {
 func newBuilder(opts Options) *builder {
 	return &builder{
 		defaultNamespace: cmp.Or(opts.DefaultNamespace, defaultNamespace),
+		namespaceGiven:   opts.NamespaceGiven,
 		rules:            opts.Rules,
 		declared:         make(map[Ref]bool),
+		byRef:            make(map[Ref][]*unstructured.Unstructured),
+		written:          make(map[refField]bool),
+		volumeClasses:    make(map[string]bool),
 		generated:        make(map[string]int),
 		byName:           make(map[nameKey][]Ref),
 		edges:            make(map[edgeKey][]Reason),
 		made:             make(map[Ref]bool),
+		sure:             make(map[edgeKey]bool),
+		may:              make(map[Ref][]Ref),
 		fromCluster:      opts.FromCluster,
-		grouped:          make(map[schema.GroupKind][]pathRules),
+		byKind:           make(map[schema.GroupKind][]rule),
 	}
 }
 
@@ -139,9 +174,16 @@ func (b *builder) declare(obj *unstructured.Unstructured) source {
 	}
 
 	b.declarations = append(b.declarations, declaration{r, obj})
+	b.byRef[r] = append(b.byRef[r], obj)
+	if r.GroupKind == pvKind {
+		b.volumeClasses[text(obj.Object, "spec", "storageClassName")] = true
+	}
 
 	src := source{ref: r}
-	if r.Namespace != "" {
+	switch {
+	case b.namespaceGiven:
+		src.namespace = r.Namespace
+	case r.Namespace != "":
 		src.namespace = obj.GetNamespace()
 	}
 
@@ -238,6 +280,7 @@ func (b *builder) graph() *Graph {
 	}
 	g.objects = b.objectsByNode(one)
 	g.references = b.referencesByLink(one)
+	g.sure, g.may, g.fromCluster = b.sureByLink(one), b.mayByNode(one), b.fromCluster
 	g.sort()
 	return g
 }
@@ -251,6 +294,27 @@ func (b *builder) objectsByNode(one map[Ref]Ref) map[Ref][]*unstructured.Unstruc
 		objects[node] = append(objects[node], d.obj)
 	}
 	return objects
+}
+
+// sureByLink keys sure by the nodes that the ends of each link became.
+func (b *builder) sureByLink(one map[Ref]Ref) map[edgeKey]bool {
+	sure := make(map[edgeKey]bool, len(b.sure))
+	for k, surely := range b.sure {
+		merged := edgeKey{one[k.from], one[k.to]}
+		sure[merged] = sure[merged] || surely
+	}
+	return sure
+}
+
+// mayByNode keys may by the nodes that the ends became.
+func (b *builder) mayByNode(one map[Ref]Ref) map[Ref][]Ref {
+	may := make(map[Ref][]Ref, len(b.may))
+	for from, targets := range b.may {
+		for _, to := range targets {
+			may[one[from]] = append(may[one[from]], one[to])
+		}
+	}
+	return may
 }
 
 // referencesByLink keys the mentions by the nodes that their ends became.

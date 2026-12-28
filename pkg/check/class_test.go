@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/cartographer/pkg/check"
@@ -167,5 +168,45 @@ func TestRun_ClaimRefOfOtherKinds(t *testing.T) {
 		report := check.Run(build(t, reservedVolume, claim), check.Options{})
 
 		assertOutcome(t, report, missingClaim, "optional")
+	})
+}
+
+// A refs file names a reason after its field, which may be the reason of an
+// opt-in rule. The reference stays a broken reference.
+func TestRun_ClassOfRefsRulesNamedAsOptInRules(t *testing.T) {
+	const gadget = "apiVersion: example.com/v1\nkind: Gadget\nmetadata: {name: g, namespace: shop}\n" +
+		"spec: {unpinnedImage: a, emptySelector: {name: b}, secretName: c}"
+	rules := []string{"{kind: Secret, fieldSpecs: [{kind: Gadget, path: spec/unpinnedImage}, " +
+		"{kind: Gadget, path: spec/emptySelector/name}, {kind: Gadget, path: spec/secretName}]}"}
+	missing := func(to, reason string) check.Finding {
+		return check.Finding{From: "shop/Gadget.example.com/g", To: "shop/Secret/" + to, Reason: reason}
+	}
+	want := []check.Finding{
+		missing("a", "refs:unpinnedImage"), missing("b", "refs:emptySelector"), missing("c", "secretName"),
+	}
+
+	for _, opts := range []check.Options{{}, {Images: true, Selectors: true}} {
+		report := check.Run(buildRefs(t, rules, gadget), opts)
+
+		assertFindings(t, report, want...)
+		assert.Equal(t, "ERROR shop/Gadget.example.com/g -> shop/Secret/a (refs:unpinnedImage): not in input\n"+
+			"ERROR shop/Gadget.example.com/g -> shop/Secret/b (refs:emptySelector): not in input\n"+
+			"ERROR shop/Gadget.example.com/g -> shop/Secret/c (secretName): not in input\n"+
+			"3 broken references\n", report.Text())
+	}
+
+	t.Run("in a baseline", func(t *testing.T) {
+		report := check.Run(buildRefs(t, rules, gadget), check.Options{Baseline: want})
+
+		assertFindings(t, report)
+		assert.Len(t, report.Skipped, 3)
+		assert.Zero(t, report.Stale)
+	})
+
+	t.Run("the opt-in rules still warn", func(t *testing.T) {
+		report := check.Run(build(t, podWith("nginx")), images)
+
+		assert.Equal(t, "WARN shop/Pod/p -> nginx: image has no fixed tag or digest\n"+
+			"0 broken references; 1 unpinned image\n", report.Text())
 	})
 }

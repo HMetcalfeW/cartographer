@@ -148,7 +148,6 @@ func TestRun_ProbePortsNotReported(t *testing.T) {
 		"sleep":                           deploymentWith(container("app", ", lifecycle: {preStop: {sleep: {seconds: 5}}}")),
 		"empty port":                      probe(`{httpGet: {port: ""}}`),
 		"no port":                         probe("{httpGet: {path: /}}"),
-		"filled in later":                 probe(`{httpGet: {port: "${PORT_NAME}"}}`),
 		"a declared name filled in later": withPorts(`[{name: "${PORT_NAME}", containerPort: 80}]`),
 		"ports is a mapping":              withPorts("{name: http}"),
 		"a port entry is a value":         withPorts("[80]"),

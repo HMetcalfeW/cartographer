@@ -349,7 +349,7 @@ func TestRules_ObjectRows(t *testing.T) {
 		{"19 claim storageClassName", pvc("{storageClassName: x}"),
 			claim + "storageClass-> StorageClass/x", pvc("{selector: {storageClassName: x}}")},
 		{"20 volume storageClassName", volume("{storageClassName: x}"),
-			pv + "storageClass-> StorageClass/x", volume("{csi: {storageClassName: x}}")},
+			pv + "storageClass?-> StorageClass/x", volume("{csi: {storageClassName: x}}")},
 		{"21 claimRef", volume("{claimRef: {name: x, namespace: shop}}"),
 			pv + "claimRef-> shop/PersistentVolumeClaim/x", volume("{claimRef: {claimName: x, namespace: shop}}")},
 		{"23 ServiceAccount imagePullSecrets", account("imagePullSecrets: [{name: x}]"),
@@ -505,7 +505,8 @@ func TestRules_StrayNamespaceOnObjectRows(t *testing.T) {
 	}
 }
 
-// None of these fields has an "optional" next to the name in the API.
+// None of these fields has an "optional" next to the name in the API. The class
+// of a volume and of a bound claim is optional without one.
 func TestRules_StrayOptionalOnObjectRows(t *testing.T) {
 	g := buildYAML(t, object("apps/v1", "StatefulSet", "s", "",
 		"spec: {optional: true, serviceName: x, volumeClaimTemplates: [{spec: {optional: true, storageClassName: s1}}]}")+
@@ -521,11 +522,11 @@ func TestRules_StrayOptionalOnObjectRows(t *testing.T) {
 		dependency.Options{})
 
 	assert.Equal(t, []string{
-		"PersistentVolume/v -storageClass-> StorageClass/s3",
+		"PersistentVolume/v -storageClass?-> StorageClass/s3",
 		"PersistentVolume/v -claimRef-> shop/PersistentVolumeClaim/x",
 		"PersistentVolume/v -csiSecret-> shop/Secret/x",
 		"default/PersistentVolumeClaim/c -volumeName-> PersistentVolume/x",
-		"default/PersistentVolumeClaim/c -storageClass-> StorageClass/s2",
+		"default/PersistentVolumeClaim/c -storageClass?-> StorageClass/s2",
 		"default/PersistentVolumeClaim/c -dataSource-> default/PersistentVolumeClaim/d1",
 		"default/PersistentVolumeClaim/c -dataSource-> default/PersistentVolumeClaim/d2",
 		"default/ServiceAccount/a -imagePullSecret-> default/Secret/pull",
@@ -597,12 +598,12 @@ func TestRules_StorageChainEveryFormat(t *testing.T) {
 	g := buildYAML(t, chainYAML(), dependency.Options{})
 
 	assert.Equal(t, []string{
-		"PersistentVolume/vol-0001 -storageClass-> StorageClass/fast",
+		"PersistentVolume/vol-0001 -storageClass?-> StorageClass/fast",
 		"PersistentVolume/vol-0001 -claimRef-> shop/PersistentVolumeClaim/data-db-0",
 		"PersistentVolume/vol-0001 -csiSecret-> storage/Secret/stage-key",
 		"shop/PersistentVolumeClaim/data-db-0 -volumeName-> PersistentVolume/vol-0001",
-		"shop/PersistentVolumeClaim/data-db-0 -storageClass-> StorageClass/fast",
-		"shop/StatefulSet/db -storageClass-> StorageClass/fast",
+		"shop/PersistentVolumeClaim/data-db-0 -storageClass?-> StorageClass/fast",
+		"shop/StatefulSet/db -storageClass?-> StorageClass/fast",
 		"shop/StatefulSet/db -volume-> shop/PersistentVolumeClaim/data-db-0",
 		"shop/StatefulSet/db -serviceName-> shop/Service/db-headless",
 	}, edgeList(g))

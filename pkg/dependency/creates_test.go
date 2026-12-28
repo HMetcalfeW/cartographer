@@ -118,6 +118,7 @@ func TestBuild_Creates_Ingress(t *testing.T) {
 		tls           = "{tls: [{hosts: [a.example.com], secretName: web-tls}]}"
 		creates       = "default/Ingress/web -creates-> default/Secret/web-tls"
 		reads         = "default/Ingress/web -tlsSecret-> default/Secret/web-tls"
+		acme          = `kubernetes.io/tls-acme: "true"`
 	)
 	tests := []struct {
 		name                          string
@@ -157,7 +158,32 @@ func TestBuild_Creates_Ingress(t *testing.T) {
 			issuer + ", cert-manager.io/issuer-kind: Vault, cert-manager.io/issuer-group: example.com", tls,
 			[]string{creates, reads},
 		},
-		{"another annotation", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "true"`, tls, []string{reads}},
+		{"tls-acme", "networking.k8s.io/v1", acme, tls, []string{creates, reads}},
+		{"tls-acme, extensions", "extensions/v1beta1", acme, tls, []string{creates, reads}},
+		{"tls-acme beside an issuer", "networking.k8s.io/v1", acme + ", " + issuer, tls, []string{creates, reads}},
+		{"tls-acme false", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "false"`, tls, []string{reads}},
+		{"tls-acme True", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "True"`, tls, []string{creates, reads}},
+		{"tls-acme TRUE", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "TRUE"`, tls, []string{creates, reads}},
+		{"tls-acme t", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "t"`, tls, []string{creates, reads}},
+		{"tls-acme 1", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "1"`, tls, []string{creates, reads}},
+		{"tls-acme 0", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "0"`, tls, []string{reads}},
+		{"tls-acme yes", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "yes"`, tls, []string{reads}},
+		{"tls-acme in mixed case", "networking.k8s.io/v1", `kubernetes.io/tls-acme: "tRue"`, tls, []string{reads}},
+		{"tls-acme not a string", "networking.k8s.io/v1", "kubernetes.io/tls-acme: true", tls, []string{reads}},
+		{"tls-acme without hosts", "networking.k8s.io/v1", acme, "{tls: [{secretName: web-tls}]}", []string{reads}},
+		// cert-manager rejects these for what the issuer annotations say.
+		{
+			"tls-acme beside both annotations", "networking.k8s.io/v1",
+			acme + ", " + issuer + ", " + clusterIssuer, tls, []string{reads},
+		},
+		{
+			"tls-acme beside an empty issuer", "networking.k8s.io/v1",
+			acme + `, cert-manager.io/issuer: ""`, tls, []string{reads},
+		},
+		{
+			"tls-acme beside an empty cluster issuer", "networking.k8s.io/v1",
+			acme + `, cert-manager.io/cluster-issuer: ""`, tls, []string{reads},
+		},
 		{"no hosts", "networking.k8s.io/v1", issuer, "{tls: [{secretName: web-tls}]}", []string{reads}},
 		{"empty hosts", "networking.k8s.io/v1", issuer, "{tls: [{hosts: [], secretName: web-tls}]}", []string{reads}},
 		{
@@ -230,6 +256,7 @@ func TestBuild_Creates_Listeners(t *testing.T) {
 		{"kind and group written", annotation, https(`{group: "", kind: Secret, name: web-tls}`), true},
 		{"its own namespace written", annotation, https("{name: web-tls, namespace: default}"), true},
 		{"no annotation", "", https("{name: web-tls}"), false},
+		{"tls-acme, which is for an Ingress", `kubernetes.io/tls-acme: "true"`, https("{name: web-tls}"), false},
 		{"empty annotation", `cert-manager.io/cluster-issuer: ""`, https("{name: web-tls}"), false},
 		{"another kind", annotation, https("{kind: ConfigMap, name: web-tls}"), false},
 		{"a Secret of another group", annotation, https("{group: example.com, name: web-tls}"), false},
@@ -385,6 +412,8 @@ func TestBuild_Creates_OwnNamespace(t *testing.T) {
 		{"ExternalSecret", madeBy("external-secrets.io/v1", "ExternalSecret", "",
 			"{target: {name: web-tls}}"), "default/ExternalSecret.external-secrets.io/web"},
 		{"Ingress", webTLSIngressWithIssuer, "default/Ingress/web"},
+		{"SealedSecret", strings.Replace(madeBy("bitnami.com/v1alpha1", "SealedSecret", "", "{}"),
+			"name: web,", "name: web-tls,", 1), "default/SealedSecret.bitnami.com/web-tls"},
 		{"Gateway", madeBy("gateway.networking.k8s.io/v1", "Gateway", annotations,
 			"{listeners: [{name: l, protocol: HTTPS, hostname: a.example.com, "+
 				"tls: {certificateRefs: [{name: web-tls}]}}]}"), "default/Gateway/web"},
@@ -397,6 +426,143 @@ func TestBuild_Creates_OwnNamespace(t *testing.T) {
 			assert.Equal(t, []string{"default/Secret/web-tls"}, createdIDs(g))
 		})
 	}
+}
+
+func TestBuild_Creates_SealedSecret(t *testing.T) {
+	const creates = "shop/SealedSecret.bitnami.com/db -creates-> shop/Secret/db"
+	sealed := func(apiVersion, spec string) string {
+		return object(apiVersion, "SealedSecret", "db", "shop", "spec: "+spec)
+	}
+
+	tests := []struct {
+		name, input string
+		want        []string
+	}{
+		{"its own name and namespace", sealed("bitnami.com/v1alpha1", "{encryptedData: {a: b}}"), []string{creates}},
+		// Unseal sets the name and namespace after it copies the template.
+		{
+			"a template that names another",
+			sealed("bitnami.com/v1alpha1", "{template: {metadata: {name: other, namespace: prod}}}"),
+			[]string{creates},
+		},
+		{"another group", sealed("example.com/v1", "{}"), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.input, dependency.Options{})
+
+			assert.Equal(t, tt.want, edgeList(g))
+		})
+	}
+}
+
+// statefulSet is a StatefulSet "pg" with the claim template "data".
+func statefulSet(apiVersion, namespace string) string {
+	return object(apiVersion, "StatefulSet", "pg", namespace,
+		"spec: {volumeClaimTemplates: [{metadata: {name: data}}]}")
+}
+
+// claimant is a Pod "p" that mounts the claim name.
+func claimant(namespace, name string) string {
+	return object("v1", "Pod", "p", namespace,
+		"spec: {volumes: [{name: v, persistentVolumeClaim: {claimName: \""+name+"\"}}]}")
+}
+
+func TestBuild_Creates_ClaimTemplate(t *testing.T) {
+	const creates = "default/StatefulSet/pg -creates-> default/PersistentVolumeClaim/"
+	reads := func(namespace, name string) string {
+		return namespace + "/Pod/p -volume-> " + namespace + "/PersistentVolumeClaim/" + name
+	}
+	missing := func(set, name string) []string { return []string{reads("default", name), set} }
+	made := func(name string) []string { return missing(creates+name, name) }
+	notMade := func(name string) []string { return []string{reads("default", name)} }
+	set := statefulSet("apps/v1", "")
+
+	tests := []struct {
+		name, input string
+		want        []string
+		created     []string
+	}{
+		{"the first", set + claimant("", "data-pg-0"), made("data-pg-0"), []string{"default/PersistentVolumeClaim/data-pg-0"}},
+		{"a later one", set + claimant("", "data-pg-12"), made("data-pg-12"), []string{"default/PersistentVolumeClaim/data-pg-12"}},
+		{"no ordinal", set + claimant("", "data-pg-x"), notMade("data-pg-x"), nil},
+		{"an empty ordinal", set + claimant("", "data-pg-"), notMade("data-pg-"), nil},
+		{"an ordinal with a leading zero", set + claimant("", "data-pg-01"), notMade("data-pg-01"), nil},
+		{"an ordinal with a sign", set + claimant("", "data-pg-+1"), notMade("data-pg-+1"), nil},
+		{"no dash", set + claimant("", "data"), notMade("data"), nil},
+		{"another template", set + claimant("", "logs-pg-0"), notMade("logs-pg-0"), nil},
+		{"another StatefulSet", set + claimant("", "data-my-0"), notMade("data-my-0"), nil},
+		{
+			"another namespace", statefulSet("apps/v1", "other") + claimant("", "data-pg-0"),
+			notMade("data-pg-0"), nil,
+		},
+		{
+			"a StatefulSet without that template", object("apps/v1", "StatefulSet", "pg", "", "spec: {}") +
+				claimant("", "data-pg-0"), notMade("data-pg-0"), nil,
+		},
+		{
+			"a custom StatefulSet", statefulSet("apps.kruise.io/v1beta1", "") + claimant("", "data-pg-0"),
+			notMade("data-pg-0"), nil,
+		},
+		{"a claim that nothing refers to", set, nil, nil},
+		{
+			"a declared claim", set + claimant("", "data-pg-0") +
+				object("v1", "PersistentVolumeClaim", "data-pg-0", ""),
+			notMade("data-pg-0"), nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := buildYAML(t, tt.input, dependency.Options{})
+
+			assert.ElementsMatch(t, tt.want, edgeList(g))
+			assert.Equal(t, tt.created, createdIDs(g))
+		})
+	}
+
+	t.Run("outside the default namespace", func(t *testing.T) {
+		g := buildYAML(t, statefulSet("apps/v1", "shop")+claimant("shop", "data-pg-0"), dependency.Options{})
+
+		assert.ElementsMatch(t, []string{
+			reads("shop", "data-pg-0"),
+			"shop/StatefulSet/pg -creates-> shop/PersistentVolumeClaim/data-pg-0",
+		}, edgeList(g))
+		assert.Equal(t, []string{"shop/PersistentVolumeClaim/data-pg-0"}, createdIDs(g))
+	})
+
+	t.Run("a rule of a refs file refers to it", func(t *testing.T) {
+		rules := loadRules(t, `
+nameReference:
+  - kind: PersistentVolumeClaim
+    fieldSpecs:
+      - {kind: Backup, group: example.com, path: spec/claim}
+`)
+		backup := object("example.com/v1", "Backup", "b", "", "spec: {claim: data-pg-0}")
+
+		g := buildYAML(t, set+backup, dependency.Options{Rules: rules})
+
+		assert.Contains(t, edgeList(g), creates+"data-pg-0")
+		assert.Equal(t, []string{"default/PersistentVolumeClaim/data-pg-0"}, createdIDs(g))
+	})
+
+	t.Run("two StatefulSets name claims alike", func(t *testing.T) {
+		other := object("apps/v1", "StatefulSet", "a-pg", "",
+			"spec: {volumeClaimTemplates: [{metadata: {name: data}}]}")
+		third := object("apps/v1", "StatefulSet", "pg", "",
+			"spec: {volumeClaimTemplates: [{metadata: {name: data-a}}]}")
+
+		g := buildYAML(t, other+third+claimant("", "data-a-pg-0"), dependency.Options{})
+
+		assert.Contains(t, edgeList(g), "default/StatefulSet/a-pg -creates-> default/PersistentVolumeClaim/data-a-pg-0")
+		assert.Contains(t, edgeList(g), creates+"data-a-pg-0")
+	})
+
+	t.Run("from a cluster", func(t *testing.T) {
+		g := buildYAML(t, set+claimant("", "data-pg-0"), dependency.Options{FromCluster: true})
+
+		assert.Contains(t, edgeList(g), creates+"data-pg-0")
+		assert.Empty(t, createdIDs(g))
+	})
 }
 
 // What a cluster does not hold does not exist, whatever was meant to make it.

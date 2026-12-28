@@ -303,6 +303,136 @@ func TestParseDir_Symlinks(t *testing.T) {
 	})
 }
 
+// "link/.." is the parent of what link points at, so a name that drops the two
+// is that of another file.
+func TestParseDir_DotDotAfterALink(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"real/manifests/a.yaml":      configMap("read"),
+		"real/manifests/values.yaml": valuesYAML,
+		"manifests/a.yaml":           configMap("decoy"),
+	})
+	require.NoError(t, os.Mkdir(filepath.Join(root, "real", "sub"), 0o700))
+	symlink(t, "real/sub", filepath.Join(root, "link"))
+	symlink(t, "real", filepath.Join(root, "near"))
+
+	tests := []struct {
+		name string
+		dir  string
+		// named is the directory in the names of what was read there.
+		named string
+		want  string
+	}{
+		{name: "kept as written", dir: "link/../manifests", named: "link/../manifests", want: "read"},
+		{name: "at the end of the path", dir: "link/..", named: "link/../manifests", want: "read"},
+		{name: "with a trailing separator", dir: "link/../manifests/", named: "link/../manifests", want: "read"},
+		{name: "in an absolute path", dir: root + "/link/../manifests", named: root + "/link/../manifests", want: "read"},
+		{name: "cleaned after a directory", dir: "real/sub/../manifests", named: "real/manifests", want: "read"},
+		{name: "cleaned after a link beside its target", dir: "near/../manifests/", named: "manifests", want: "decoy"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(root)
+
+			objs, skipped, sources, err := parser.ParseDir(tt.dir)
+
+			require.NoError(t, err)
+			require.Equal(t, []string{tt.want}, objectNames(objs))
+			assert.Equal(t, tt.named+"/a.yaml", sources[objs[0]].File)
+			data, err := os.ReadFile(sources[objs[0]].File)
+			require.NoError(t, err)
+			assert.Equal(t, configMap(tt.want), string(data))
+			if tt.want == "read" {
+				require.Len(t, skipped, 1)
+				assert.Equal(t, tt.named+"/values.yaml", skipped[0].Path)
+			}
+		})
+	}
+}
+
+func TestCleanPath(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"real/manifests/a.yaml": configMap("read"),
+		"real/only.yaml":        configMap("only"),
+		"manifests/a.yaml":      configMap("decoy"),
+	})
+	require.NoError(t, os.Mkdir(filepath.Join(root, "real", "sub"), 0o700))
+	symlink(t, "real/sub", filepath.Join(root, "link"))
+
+	tests := []struct{ name, path, want string }{
+		{name: "nothing to clean", path: "manifests/a.yaml", want: "manifests/a.yaml"},
+		{name: "a file that is there", path: "./real//sub/../manifests/a.yaml", want: "real/manifests/a.yaml"},
+		{name: "a file that is not there", path: "./gone//base/../a.yaml", want: "gone/a.yaml"},
+		{name: "another file once cleaned", path: "link/../manifests/a.yaml", want: "link/../manifests/a.yaml"},
+		{name: "another directory once cleaned", path: "./link/..", want: "./link/.."},
+		{name: "no file once cleaned", path: "link/../only.yaml", want: "link/../only.yaml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(root)
+
+			assert.Equal(t, filepath.FromSlash(tt.want), filepath.FromSlash(parser.CleanPath(tt.path)))
+		})
+	}
+}
+
+func TestManifestFiles(t *testing.T) {
+	t.Run("those that ParseDir reads, with or without an object", func(t *testing.T) {
+		outside, dir := t.TempDir(), t.TempDir()
+		writeFiles(t, outside, map[string]string{"file.yaml": configMap("linked"), "more/b.yaml": configMap("b")})
+		writeFiles(t, dir, map[string]string{
+			"a.yaml": configMap("a"), "empty.yaml": "", "kustomization.yaml": "resources: [a.yaml]\n",
+			"sub/values.yml": valuesYAML, "report.json": "{}",
+			"notes.txt": "x", ".hidden.yaml": valuesYAML, ".git/c.yaml": valuesYAML,
+		})
+		symlink(t, filepath.Join(outside, "file.yaml"), filepath.Join(dir, "link.yaml"))
+		symlink(t, filepath.Join(outside, "more"), filepath.Join(dir, "more"))
+		mkfifo(t, filepath.Join(dir, "pipe.yaml"))
+
+		var (
+			files []string
+			err   error
+		)
+		finishes(t, func() { files, err = parser.ManifestFiles(dir) })
+
+		require.NoError(t, err)
+		var want []string
+		for _, name := range []string{"a.yaml", "empty.yaml", "kustomization.yaml", "link.yaml", "report.json", "sub/values.yml"} {
+			want = append(want, filepath.Join(dir, name))
+		}
+		assert.Equal(t, want, files)
+	})
+
+	t.Run("named as ParseDir names them", func(t *testing.T) {
+		root := t.TempDir()
+		writeFiles(t, root, map[string]string{"real/manifests/a.yaml": configMap("a")})
+		require.NoError(t, os.Mkdir(filepath.Join(root, "real", "sub"), 0o700))
+		symlink(t, "real/sub", filepath.Join(root, "link"))
+		t.Chdir(root)
+
+		files, err := parser.ManifestFiles("link/../manifests")
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"link/../manifests/a.yaml"}, files)
+	})
+
+	t.Run("a directory that ParseDir refuses", func(t *testing.T) {
+		for name, dir := range map[string]string{"absent": filepath.Join(t.TempDir(), "absent"), "a chart": t.TempDir()} {
+			t.Run(name, func(t *testing.T) {
+				if name == "a chart" {
+					writeFiles(t, dir, map[string]string{"Chart.yaml": "name: c\n"})
+				}
+
+				files, err := parser.ManifestFiles(dir)
+
+				require.Error(t, err)
+				assert.Empty(t, files)
+			})
+		}
+	})
+}
+
 // Reading a pipe or a device may never end.
 func TestParseDir_NotARegularFile(t *testing.T) {
 	skippedEntry := []parser.Skipped{{Path: "b.yaml", Reason: irregularSkip}}

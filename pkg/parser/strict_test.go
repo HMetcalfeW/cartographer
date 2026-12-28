@@ -1,6 +1,9 @@
 package parser_test
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +11,7 @@ import (
 	"github.com/HMetcalfeW/cartographer/pkg/parser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 const (
@@ -20,9 +24,19 @@ const (
 	flowA = "{apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n"
 	flowB = "{apiVersion: v1, kind: ConfigMap, metadata: {name: b}}\n"
 
-	lostMessage = "content would be dropped: missing `---` between objects, or repeated `kind` or `metadata` key"
+	lostMessage = "content would be dropped: "
 
 	indentedTwice = "  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  apiVersion: v1\n  kind: ConfigMap\n"
+
+	// crB is cmB with the line breaks of classic Mac OS, which only YAML knows.
+	crB = "apiVersion: v1\rkind: ConfigMap\rmetadata:\r  name: b\r"
+
+	lostHead = "apiVersion: v1\nkind: List\nitems:\n"
+	itemA    = "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n"
+	itemB    = "- {apiVersion: v1, kind: ConfigMap, metadata: {name: b}}\n"
+
+	jsonItemA = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"}}`
+	jsonItemB = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"b"}}`
 )
 
 func TestParseYAML_LostObject(t *testing.T) {
@@ -112,6 +126,94 @@ func TestParseYAML_LostObject(t *testing.T) {
 			input: cmA + "---\n" + cmA + cmB + "... # e\n@x\n",
 			doc:   "document 2:",
 		},
+		{name: "%YAML directive without a separator", input: cmA + "%YAML 1.1\n" + cmB, doc: "document 1:"},
+		{name: "%TAG directive without a separator", input: cmA + "%TAG ! tag:x,2000:\n" + cmB, doc: "document 1:"},
+		{
+			name:  "%TAG directive after a BOM, then an indented object",
+			input: cmA + "\ufeff%TAG ! tag:x,2000:\n  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: b}\n",
+			doc:   "document 1:",
+		},
+		{name: "directive in a later document", input: cmA + "---\n" + cmA + "%YAML 1.1\n" + cmB, doc: "document 2:"},
+		{name: "marker, then a separator after a BOM", input: cmA + "...\n\ufeff---\n" + cmB, doc: "document 1:"},
+		{name: "flow mapping, then a separator after a BOM", input: "---\n" + flowA + "\ufeff---\n" + cmB, doc: "document 1:"},
+		{name: "JSON after a separator, then one after a BOM", input: "---\n" + jsonA + "\ufeff---\n" + cmB, doc: "document 1:"},
+		{name: "marker, then a line with only a tab", input: cmA + "...\n\t\n" + cmB, doc: "document 1:"},
+		{
+			name:  "marker, stray text, then an object",
+			input: cmA + "... # e\n@x\n" + cmB,
+			doc:   "document 1:",
+		},
+		{
+			name:  "marker, directive, then an object without a separator",
+			input: cmA + "...\n%YAML 1.1\n" + cmB,
+			doc:   "document 1:",
+		},
+		{name: "object on a directive line after a marker", input: cmA + "...\n%YAML 1.1" + flowB, doc: "document 1:"},
+		{name: "object on a TAG directive line after a marker", input: cmA + "...\n%TAG ! " + jsonB, doc: "document 1:"},
+		{
+			name:  "object that starts on a directive line",
+			input: cmA + "... \r%YAML 1.1apiVersion: v1\rkind: ConfigMap\rmetadata:\r  name: b\r",
+			doc:   "document 1:",
+		},
+		{name: "%YAML 1.2 directive without a separator", input: cmA + "%YAML 1.2\n" + cmB, doc: "document 1:"},
+		{name: "%YAML directive, then JSON", input: cmA + "%YAML 1.2\n" + jsonB, doc: "document 1:"},
+		{name: "directive and separator, then no separator", input: "%YAML 1.1\n---\n" + cmA + "%YAML 1.1\n" + cmB, doc: "document 2:"},
+		{name: "no separator, then a directive and a tab", input: cmA + cmB + "%YAML 1.1\n\t\n", doc: "document 1:"},
+		{name: "no separator, then a directive and a BOM", input: cmA + cmB + "%YAML 1.2\n\ufeff", doc: "document 1:"},
+		{name: "CR line breaks after a comment", input: "# c\r" + strings.ReplaceAll(cmA, "\n", "\r") + "---\r" + crB, doc: "document 1:"},
+		{name: "CR line breaks", input: strings.ReplaceAll(cmA, "\n", "\r") + "---\r" + crB, doc: "document 1:"},
+		{name: "CR in the comment of a separator", input: cmA + "--- # c\r" + crB, doc: "document 1:"},
+		{name: "CR after a bare separator", input: cmA + "---\r# c\r" + crB, doc: "document 1:"},
+		{name: "NEL in the comment of a separator", input: cmA + "--- # c\u0085" + crB, doc: "document 1:"},
+		{name: "line separator in the comment of a separator", input: cmA + "--- # c\u2028" + crB, doc: "document 1:"},
+		{name: "paragraph separator in the comment of a separator", input: cmA + "--- # c\u2029" + crB, doc: "document 1:"},
+		{name: "a later separator hides an object", input: cmA + "---\n" + cmA + "--- # c\r" + crB, doc: "document 2:"},
+		{name: "separator hides an object after JSON", input: jsonA + "---\n" + cmA + "--- # c\r" + crB, doc: "document 2:"},
+		{
+			name:  "list item without its dash",
+			input: lostHead + "- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: b}\n",
+			doc:   "document 1:",
+		},
+		{
+			name:  "typed list item without its dash",
+			input: "apiVersion: v1\nkind: ConfigMapList\nitems:\n- metadata: {name: a}\n  metadata: {name: b}\n",
+			doc:   "document 1:",
+		},
+		{
+			name:  "item without its dash in a list in a list",
+			input: lostHead + "- apiVersion: v1\n  kind: List\n  items:\n  - apiVersion: v1\n    kind: ConfigMap\n    metadata: {name: a}\n    kind: Secret\n",
+			doc:   "document 1:",
+		},
+		{name: "two items keys", input: lostHead + itemA + "items:\n" + itemB, doc: "document 1:"},
+		{name: "items, then empty items", input: lostHead + itemA + "items: []\n", doc: "document 1:"},
+		{name: "items that are no list, then a list", input: lostHead + "  a: {kind: Pod}\nitems:\n" + itemB, doc: "document 1:"},
+		{name: "two items keys in a later list", input: cmA + "---\n" + lostHead + itemA + "items:\n" + itemB, doc: "document 2:"},
+		{
+			name:  "two items keys in a list whose kind is merged in",
+			input: "apiVersion: v1\n<<: {kind: List}\nitems:\n" + itemA + "items:\n" + itemB,
+			doc:   "document 1:",
+		},
+		{
+			name:  "JSON with two items keys",
+			input: `{"apiVersion":"v1","kind":"List","items":[` + jsonItemA + `],"items":[` + jsonItemB + `]}`,
+			doc:   "document 1:",
+		},
+		{
+			name:  "JSON that repeats kind and metadata",
+			input: strings.TrimSuffix(jsonItemA, "}") + "," + strings.TrimPrefix(jsonItemB, "{"),
+			doc:   "document 1:",
+		},
+		{name: "JSON that repeats metadata in escapes", input: `{"apiVersion":"v1","kind":"A","metadata":{"name":"a"},"meta\u0064ata":{"name":"b"}}`, doc: "document 1:"},
+		{
+			name:  "second JSON value repeats a key",
+			input: jsonA + `{"apiVersion":"v1","kind":"A","kind":"B","metadata":{"name":"b"}}`,
+			doc:   "document 2:",
+		},
+		{
+			name:  "JSON list item that repeats a key",
+			input: `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"v1","kind":"A","metadata":{"name":"a"},"metadata":{"name":"b"}}]}`,
+			doc:   "document 1:",
+		},
 	}
 
 	for _, tt := range tests {
@@ -185,7 +287,7 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 			want:  []string{"a"},
 		},
 		{name: "comment after the separator", input: cmA + "--- # Source: x\n" + cmB, want: []string{"a", "b"}},
-		{name: "merge key that brings in another kind", input: cmA + "<<: {kind: Secret}\n", want: []string{"a"}},
+		{name: "merge key with another kind, written first", input: "<<: {kind: Secret}\n" + cmA, want: []string{"a"}},
 		{name: "document end marker", input: cmA + "...\n", want: []string{"a"}},
 		{name: "document end marker with a comment", input: cmA + "... # e\n", want: []string{"a"}},
 		{
@@ -198,8 +300,54 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 			input: cmA + "data: {x: \"one\n%two\"}\n",
 			want:  []string{"a"},
 		},
-		// One object: nothing of it is dropped with the text that follows.
+		// Nothing that follows the one object can be read.
 		{name: "one object, commented marker, then stray text", input: cmA + "... # e\n@x\n", want: []string{"a"}},
+		{name: "marker, stray text, marker", input: cmA + "...\n@x\n...\n", want: []string{"a"}},
+		{name: "directive, then stray text", input: cmA + "%YAML 1.1\n@x\n", want: []string{"a"}},
+		{name: "directive at the end", input: cmA + "%YAML 1.2\n", want: []string{"a"}},
+		{name: "TAG directive at the end", input: cmA + "%TAG ! tag:x,2000:\n# c: d\n", want: []string{"a"}},
+		{name: "marker, then a comment after a tab", input: cmA + "...\n\t# Source: a: b: c: d: e\n", want: []string{"a"}},
+		{name: "marker, then a BOM and a separator", input: cmA + "...\n\ufeff---\n", want: []string{"a"}},
+		{name: "flow mappings around a BOM separator", input: flowA + "---\n\ufeff---\n" + flowB, want: []string{"a", "b"}},
+		{
+			name:  "percent line that ends a quoted scalar, then a directive",
+			input: cmA + "data: {x: \"one\n%two\"}\n...\n%YAML 1.2\n",
+			want:  []string{"a"},
+		},
+		{name: "CR line breaks, one object", input: "# c\r" + crB, want: []string{"b"}},
+		{name: "CR in the comment of a leading separator", input: "--- # c\r" + crB, want: []string{"b"}},
+		{name: "comments after a CR on a separator", input: cmA + "--- # c\r# d: e: f: g: h\n" + cmB, want: []string{"a", "b"}},
+		{name: "version directive before the first document", input: "%YAML 1.1\n---\n" + cmA, want: []string{"a"}},
+		{name: "version directive with comments", input: "# c\n%YAML 1.1 # c\n# c\n--- # c\n" + cmA, want: []string{"a"}},
+		{name: "BOM, then a version directive", input: "\ufeff%YAML 1.1\n---\n" + cmA, want: []string{"a"}},
+		{name: "version directive with CRLF", input: strings.ReplaceAll("%YAML 1.1\n---\n"+cmA, "\n", "\r\n"), want: []string{"a"}},
+		{name: "version directive between two separators", input: cmA + "---\n%YAML 1.1\n---\n" + cmB, want: []string{"a", "b"}},
+		{name: "version directive after JSON", input: jsonA + "---\n%YAML 1.1\n---\n" + cmB, want: []string{"a", "b"}},
+		{name: "key that starts with a BOM", input: cmA + "\ufeffdata: {}\n", want: []string{"a"}},
+		{name: "list", input: lostHead + itemA + itemB, want: []string{"a", "b"}},
+		{name: "empty items, then items", input: lostHead + "items: []\nitems:\n" + itemA, want: []string{"a"}},
+		{name: "items with no value, then items", input: lostHead + "items:\n" + itemA, want: []string{"a"}},
+		{name: "two items keys outside a list", input: cmA + "items: [x]\nitems: [y]\n", want: []string{"a"}},
+		{
+			name:  "two items keys in a custom resource named like a list",
+			input: "apiVersion: example.com/v1\nkind: AllowList\nmetadata: {name: a}\nitems: [x]\nitems: [y]\n",
+			want:  []string{"a"},
+		},
+		{
+			name:  "duplicate key in a list item other than kind and metadata",
+			input: lostHead + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}, data: {}, data: {}}\n",
+			want:  []string{"a"},
+		},
+		{
+			name:  "JSON with two items keys outside a list",
+			input: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"},"items":[1],"items":[2]}`,
+			want:  []string{"a"},
+		},
+		{
+			name:  "JSON with a duplicate key other than kind and metadata",
+			input: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"},"data":{},"data":{"x":1e400}}`,
+			want:  []string{"a"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -216,6 +364,50 @@ func TestParseYAML_NoLostObject(t *testing.T) {
 	}
 }
 
+// JSON takes a tab for white space, and YAML refuses one on a line of its own.
+// What the decoder leaves unread there holds nothing to lose.
+func TestParseYAML_JSONThenBlankLines(t *testing.T) {
+	bodies := map[string]string{
+		"compact": strings.TrimSuffix(jsonA, "\n"),
+		"pretty":  "{\n  \"apiVersion\": \"v1\",\n  \"kind\": \"ConfigMap\",\n  \"metadata\": {\n    \"name\": \"a\"\n  }\n}",
+		"List":    "{\n  \"apiVersion\": \"v1\",\n  \"kind\": \"List\",\n  \"items\": [\n    " + jsonItemA + "\n  ]\n}",
+	}
+	tails := []string{"\n\t\n", "\n\t", "\n\n\t\n", "\n  \t\n", "\r\n\t\r\n"}
+
+	t.Run("read", func(t *testing.T) {
+		for name, body := range bodies {
+			for _, tail := range tails {
+				t.Run(fmt.Sprintf("%s then %q", name, tail), func(t *testing.T) {
+					assertReads(t, body+tail, "ConfigMap/a")
+				})
+			}
+		}
+		t.Run("two values", func(t *testing.T) {
+			assertReads(t, jsonA+jsonB+"\t\n", "ConfigMap/a", "ConfigMap/b")
+		})
+	})
+
+	t.Run("lost", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "a repeated kind, then a tab line", input: `{"apiVersion":"v1","kind":"A","kind":"B","metadata":{"name":"a"}}` + "\n\t\n"},
+			{
+				name:  "a List item that repeats a key, then a tab line",
+				input: `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"v1","kind":"A","metadata":{"name":"a"},"metadata":{"name":"b"}}]}` + "\n\t\n",
+			},
+			{name: "a marker, a tab line, then an object", input: cmA + "...\n\t\n" + cmB},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assertRefuses(t, tt.input, lostMessage)
+			})
+		}
+	})
+}
+
 // Each `%` line of the quoted value could be where the document ends. Reading it
 // again from each of them takes minutes; reading it once, about a second.
 func TestParseYAML_ManyLinesLikeADocumentEnd(t *testing.T) {
@@ -226,7 +418,8 @@ func TestParseYAML_ManyLinesLikeADocumentEnd(t *testing.T) {
 		input string
 		lost  bool
 	}{
-		{name: "directive, then a key", input: cmA + value + "%YAML 1.2\nfoo: bar\n"},
+		{name: "directive, then stray text", input: cmA + value + "%YAML 1.2\n@x\n"},
+		{name: "directive, then a key", input: cmA + value + "%YAML 1.2\nfoo: bar\n", lost: true},
 		{name: "commented marker, then stray text", input: cmA + value + "... # e\n@x\n"},
 		{name: "repeated kind, then stray text", input: cmA + "kind: Secret\n" + value + "... # e\n@x\n", lost: true},
 	}
@@ -287,5 +480,116 @@ func TestParseYAML_LostObjectCheckKeepsDecoderErrors(t *testing.T) {
 			require.ErrorContains(t, err, tt.wantErr)
 			assert.NotContains(t, err.Error(), lostMessage)
 		})
+	}
+}
+
+func TestParseYAML_VersionDirective(t *testing.T) {
+	const hint = "found incompatible YAML document: only YAML 1.1 is read; remove the `%YAML` directive"
+
+	tests := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		{name: "1.2 before the first document", input: "%YAML 1.2\n---\n" + cmA, wantErr: "document 1: error converting YAML to JSON: yaml: " + hint},
+		{name: "1.2 before a later document", input: cmA + "---\n%YAML 1.2\n---\n" + cmB, wantErr: hint},
+		{name: "1.1 with no separator after it", input: "%YAML 1.1\n" + cmA, wantErr: "document 1: error converting YAML to JSON"},
+		{name: "1.1 at the end, with no document", input: cmA + "---\n%YAML 1.1\n", wantErr: "did not find expected <document start>"},
+		{name: "1.1 with more than a comment", input: "%YAML 1.1 x\n---\n" + cmA, wantErr: "document 1: error converting YAML to JSON"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objs, _, err := parser.ParseYAML([]byte(tt.input))
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Nil(t, objs)
+		})
+	}
+
+	t.Run("lines stay where they are", func(t *testing.T) {
+		objs, sources, err := parser.ParseYAML([]byte("%YAML 1.1\n---\n" + cmA))
+		require.NoError(t, err)
+		require.Len(t, objs, 1)
+		assert.Equal(t, 3, sources[objs[0]].Line)
+	})
+}
+
+func TestParseFiles_LostObject(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "two.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(cmA+"%YAML 1.1\n"+cmB), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "one.yaml"), []byte(cmA), 0o600))
+
+	parse := map[string]func() ([]*unstructured.Unstructured, []parser.Skipped, parser.Sources, error){
+		"folder": func() ([]*unstructured.Unstructured, []parser.Skipped, parser.Sources, error) {
+			return parser.ParseDir(dir)
+		},
+		"file": func() ([]*unstructured.Unstructured, []parser.Skipped, parser.Sources, error) {
+			return parser.ParseFile(path)
+		},
+	}
+
+	for name, read := range parse {
+		t.Run(name, func(t *testing.T) {
+			objs, _, _, err := read()
+			require.ErrorContains(t, err, lostMessage)
+			require.ErrorContains(t, err, "two.yaml")
+			assert.Nil(t, objs)
+		})
+	}
+}
+
+// Whatever stands before, between and after two objects, ParseYAML returns both
+// of them or an error.
+func TestParseYAML_SeparatorCombinations(t *testing.T) {
+	forms := map[string]string{
+		"block":          "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s}\n",
+		"block metadata": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n",
+		"indented":       "  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: %s}\n",
+		"JSON":           `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"%s"}}` + "\n",
+		"flow":           "{apiVersion: v1, kind: ConfigMap, metadata: {name: %s}}\n",
+		"CR":             "apiVersion: v1\rkind: ConfigMap\rmetadata: {name: %s}\r",
+	}
+	lines := []string{
+		"---\n", "--- # c\n", "---\r\n", "---\t\n", " ---\n", "--- # c\r", "---\r# c\n", "--- # c\u2028",
+		"...\n", "... # c\n", " ...\n", "...\r",
+		"%YAML 1.1\n", "%YAML 1.2\n", "%YAML 2.0\n", "%TAG ! tag:x,2000:\n", "%FOO bar\n", "%\n",
+		"# c\n", "  # c\n", "# c\r", "# c\u0085", "# c\u2028", "# c\u2029",
+		"\n", "\t\n", "\t# c\n", "\f\n", "\u00a0\n", "\r", "\u2028", "\u0085", "\x00",
+		"\ufeff", "\ufeff---\n",
+		"%YAML 1.1", "%TAG ! ", "... ", "... \r",
+		"@x\n", "\"x\"\n", "x: y\n", "- a\n", "}\n", ",\n", "&a\n", "!t\n", "? \n",
+	}
+	starts := []string{"", "---\n", "\ufeff", "# c\n", "# c\r", "%YAML 1.1\n---\n", "%YAML 1.2\n---\n", "...\n"}
+
+	both := func(t *testing.T, input string) {
+		t.Helper()
+		objs, _, err := parser.ParseYAML([]byte(input))
+		if err != nil {
+			return
+		}
+		var names []string
+		for _, o := range objs {
+			names = append(names, o.GetName())
+		}
+		require.Equal(t, []string{"a", "b"}, names, "input %q", input)
+	}
+
+	for firstName, first := range forms {
+		for secondName, second := range forms {
+			t.Run(firstName+" then "+secondName, func(t *testing.T) {
+				t.Parallel()
+				a, b := fmt.Sprintf(first, "a"), fmt.Sprintf(second, "b")
+				for _, line := range lines {
+					for _, start := range starts {
+						both(t, start+a+line+b)
+					}
+					for _, next := range lines {
+						both(t, a+line+next+b)
+						both(t, a+b+line+next)
+					}
+				}
+			})
+		}
 	}
 }

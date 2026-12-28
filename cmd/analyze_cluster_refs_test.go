@@ -68,7 +68,10 @@ nameReference:
 		`"template":{"metadata":{"labels":{"app":"checkout"}},"spec":{"containers":[` +
 		`{"name":"app","envFrom":[{"secretRef":{"name":"checkout-env"}}]}]}}}}`
 
-	discoveryNotice = "warning: discovery: forbidden, so --cluster read only the built-in kinds\n"
+	// customKinds are those of refsArgs that discovery looks up.
+	customKinds = "Rollout, Certificate.pki.example.com, ClusterIssuer.pki.example.com, Issuer.pki.example.com"
+
+	discoveryNotice = "warning: discovery: forbidden, so --cluster did not read " + customKinds + "\n"
 	customUnread    = "warning: --cluster did not read Certificate.pki.example.com, Rollout, " +
 		"so the --refs rules for these kinds do nothing\n"
 )
@@ -602,7 +605,8 @@ nameReference:
 			notice:  "warning: virtualservices.networking.istio.io: forbidden",
 		},
 		{
-			name: "one fails", mode: []string{"-A"}, scope: "Namespaced", unread: true,
+			name: "one fails and is excluded", scope: "Namespaced", unread: true,
+			mode:    []string{"-A", "--exclude", "VirtualService.networking.istio.io"},
 			replies: broken(http.StatusInternalServerError),
 			notice:  "warning: virtualservices.networking.istio.io: 500",
 		},
@@ -666,13 +670,18 @@ func TestWhyCommand_ClusterRefs_NamesTheCertificate(t *testing.T) {
 func TestAnalyzeCommand_ClusterRefs_Notices(t *testing.T) {
 	const (
 		noLinks = "warning: no links found among 2 resources\n"
-		builtIn = ", so --cluster read only the built-in kinds\n"
+		failed  = "Error: failed to read the cluster in full, so nothing is written:\n\tdiscovery: "
+		hint    = ", so --cluster did not read " + customKinds + "\n" +
+			"To run without a kind, name it in --exclude or in the config's exclude.kinds, as in --exclude " +
+			"Rollout,Certificate.pki.example.com,ClusterIssuer.pki.example.com,Issuer.pki.example.com\n"
 	)
 	groups := answer(http.StatusOK, `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"apps"}]}`)
 	tests := []struct {
 		name    string
 		replies map[string]http.HandlerFunc
 		want    string
+		// fails is the error, which --quiet leaves.
+		fails string
 	}{
 		{name: "every source kind was read"},
 		{
@@ -689,14 +698,15 @@ func TestAnalyzeCommand_ClusterRefs_Notices(t *testing.T) {
 		{
 			name:    "the server answers with an APIGroupList",
 			replies: map[string]http.HandlerFunc{"/apis": groups},
-			want: "warning: discovery: unsupported: no aggregated discovery, which needs Kubernetes 1.30 or newer" +
-				builtIn + customUnread + noLinks,
+			want:    customUnread,
+			fails:   failed + "unsupported: no aggregated discovery, which needs Kubernetes 1.27 or newer" + hint,
 		},
 		{
 			name: "discovery is unavailable",
 			replies: map[string]http.HandlerFunc{"/api": answer(http.StatusServiceUnavailable,
 				`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"the backend is down","code":503}`)},
-			want: "warning: discovery: 503: the backend is down" + builtIn + customUnread + noLinks,
+			want:  customUnread,
+			fails: failed + "503: the backend is down" + hint,
 		},
 	}
 	for _, tt := range tests {
@@ -705,17 +715,22 @@ func TestAnalyzeCommand_ClusterRefs_Notices(t *testing.T) {
 			serveCustom(t, customShop(), tt.replies)
 			args := append([]string{"analyze", "--cluster", "-A"}, refsArgs(t)...)
 
+			wantCode := exitOK
+			if tt.fails != "" {
+				wantCode = exitError
+			}
+
 			code, _, stderr := call("", args...)
 
-			require.Equal(t, 0, code, stderr)
-			assert.Equal(t, tt.want, stderr)
+			require.Equal(t, wantCode, code, stderr)
+			assert.Equal(t, tt.want+tt.fails, stderr)
 			assert.NotContains(t, stderr, "alice")
 			assert.NotContains(t, stderr, urlUser)
 
 			code, _, stderr = call("", append(args, "-q")...)
 
-			require.Equal(t, 0, code, stderr)
-			assert.Empty(t, stderr)
+			require.Equal(t, wantCode, code, stderr)
+			assert.Equal(t, tt.fails, stderr)
 		})
 	}
 }
@@ -856,9 +871,10 @@ func TestAnalyzeCommand_Cluster_WarningHeaders(t *testing.T) {
 
 func TestAnalyzeCommand_Cluster_FailedAnswers(t *testing.T) {
 	const (
-		noLinks = "warning: no links found among 1 resource\n"
-		total   = "Error: failed to fetch cluster resources: failed to list any resource type (19 failed): " +
+		total = "Error: failed to fetch cluster resources: failed to list any resource type (21 failed): " +
 			"failed to list deployments: "
+		secrets = "Error: failed to read the cluster in full, so nothing is written:\n\tsecrets: "
+		hint    = "\nTo run without a kind, name it in --exclude or in the config's exclude.kinds, as in --exclude Secret\n"
 	)
 	page := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -879,7 +895,7 @@ func TestAnalyzeCommand_Cluster_FailedAnswers(t *testing.T) {
 	}{
 		{
 			name: "an error page for one kind", reply: page,
-			want: "warning: secrets: 502 Bad Gateway\n" + noLinks,
+			code: exitError, want: secrets + "502 Bad Gateway" + hint,
 		},
 		{
 			name: "an error page for every kind", reply: page, every: true,
@@ -887,7 +903,7 @@ func TestAnalyzeCommand_Cluster_FailedAnswers(t *testing.T) {
 		},
 		{
 			name: "a Status for one kind", reply: status("etcdserver: request timed out"),
-			want: "warning: secrets: 500: etcdserver: request timed out\n" + noLinks,
+			code: exitError, want: secrets + "500: etcdserver: request timed out" + hint,
 		},
 		{
 			name: "a Status for every kind", reply: status("etcdserver: request timed out"), every: true,
@@ -899,15 +915,15 @@ func TestAnalyzeCommand_Cluster_FailedAnswers(t *testing.T) {
 		},
 		{
 			name: "a body without a kind is not quoted", reply: answer(http.StatusOK, `{"page":"<html>"}`),
-			want: "warning: secrets: unreadable: the answer cannot be decoded\n" + noLinks,
+			code: exitError, want: secrets + "unreadable: the answer cannot be decoded" + hint,
 		},
 		{
 			name: "an HTML page as a list", reply: answer(http.StatusOK, "<html></html>"),
-			want: "warning: secrets: unreadable: the answer cannot be decoded\n" + noLinks,
+			code: exitError, want: secrets + "unreadable: the answer cannot be decoded" + hint,
 		},
 		{
 			name: "a list of the wrong shape", reply: answer(http.StatusOK, `{"kind":"List","items":"<html>"}`),
-			want: "warning: secrets: unreadable: the answer cannot be decoded\n" + noLinks,
+			code: exitError, want: secrets + "unreadable: the answer cannot be decoded" + hint,
 		},
 		{
 			name: "an HTML page for every kind", reply: answer(http.StatusOK, "<html></html>"), every: true,
@@ -960,9 +976,11 @@ func TestAnalyzeCommand_Cluster_FailedAnswers(t *testing.T) {
 
 			code, _, stderr := call("", append([]string{"analyze", "--cluster", "-A"}, refsArgs(t)...)...)
 
-			require.Equal(t, 0, code, stderr)
-			assert.Equal(t, "warning: discovery: "+tt.want+", so --cluster read only the built-in kinds\n"+
-				customUnread+"warning: no links found among 2 resources\n", stderr)
+			require.Equal(t, exitError, code, stderr)
+			assert.Equal(t, customUnread+"Error: failed to read the cluster in full, so nothing is written:\n"+
+				"\tdiscovery: "+tt.want+", so --cluster did not read "+customKinds+"\n"+
+				"To run without a kind, name it in --exclude or in the config's exclude.kinds, as in --exclude "+
+				"Rollout,Certificate.pki.example.com,ClusterIssuer.pki.example.com,Issuer.pki.example.com\n", stderr)
 		})
 	}
 }

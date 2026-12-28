@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 
 	"github.com/HMetcalfeW/cartographer/internal/logtest"
 )
@@ -87,6 +88,11 @@ func TestFetch_FailedAnswers(t *testing.T) {
 			reason: "503", message: `down\nforged`, total: `down\nforged`,
 		},
 		{
+			name:   "a Status with other control characters",
+			reply:  status(http.StatusServiceUnavailable, "down\r\x1b[2K\u2028forged"),
+			reason: "503", message: `down\r\x1b[2K\u2028forged`, total: `down\r\x1b[2K\u2028forged`,
+		},
+		{
 			name: "a Status with an empty message", reply: status(http.StatusServiceUnavailable, ""),
 			reason: "503", message: "503 Service Unavailable", total: "503 Service Unavailable",
 		},
@@ -147,7 +153,7 @@ func TestFetch_FailedAnswers(t *testing.T) {
 				_, err := Fetch(context.Background(), connectTo(t, server.URL), Options{AllNamespaces: true})
 
 				require.Error(t, err)
-				assert.Equal(t, "failed to list any resource type (24 failed): failed to list deployments: "+tc.total,
+				assert.Equal(t, "failed to list any resource type (27 failed): failed to list deployments: "+tc.total,
 					err.Error())
 			})
 		})
@@ -169,13 +175,27 @@ func TestFetch_FailedAnswers(t *testing.T) {
 
 	t.Run("an error page where a type is not served", func(t *testing.T) {
 		_, conn := newAPIServer(t, map[string]http.HandlerFunc{
-			"/api/v1/namespaces/default/secrets": reply(http.StatusNotFound, "text/html", errorPage),
+			ingressesPath: reply(http.StatusNotFound, "text/html", errorPage),
 		})
 
 		result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
 
 		require.NoError(t, err)
 		assert.Empty(t, result.Skipped)
+	})
+
+	t.Run("an error page for a kind of the core group", func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelDebug)
+		_, conn := newAPIServer(t, map[string]http.HandlerFunc{
+			"/api/v1/namespaces/default/secrets": reply(http.StatusNotFound, "text/html", errorPage),
+		})
+
+		result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+
+		require.NoError(t, err)
+		require.Len(t, result.Skipped, 1)
+		check(t, "404 Not Found", result.Skipped[0], "404")
+		assertNoPage(t, logs)
 	})
 }
 
@@ -231,7 +251,7 @@ func TestFetch_UndecodableAnswers(t *testing.T) {
 				_, err := Fetch(context.Background(), connectTo(t, server.URL), Options{AllNamespaces: true})
 
 				require.ErrorIs(t, err, errUndecodable)
-				assert.Equal(t, "failed to list any resource type (24 failed): failed to list deployments: "+fixed,
+				assert.Equal(t, "failed to list any resource type (27 failed): failed to list deployments: "+fixed,
 					err.Error())
 			})
 		})
@@ -260,6 +280,96 @@ func TestFetch_UndecodableAnswers(t *testing.T) {
 		require.NotNil(t, result.Discovery)
 		assert.Equal(t, "unsupported", result.Discovery.Reason)
 	})
+}
+
+// A document without items is no list, though apimachinery reads it as an empty
+// one.
+func TestFetch_AnswerWithoutItems(t *testing.T) {
+	const secrets = "/api/v1/namespaces/default/secrets"
+	failed := []struct {
+		name string
+		body string
+	}{
+		{name: "the answer of a sign-in page", body: `{"kind":"Login","apiVersion":"v1"}`},
+		{name: "a Status with a code of 404", body: `{"kind":"Status","apiVersion":"v1","status":"Failure","code":404}`},
+		{name: "a list without items", body: `{"kind":"List","apiVersion":"v1","metadata":{}}`},
+		{name: "items in another case", body: `{"kind":"List","apiVersion":"v1","Items":[]}`},
+		{name: "items further down", body: `{"kind":"List","apiVersion":"v1","metadata":{"items":[]}}`},
+	}
+	for _, tc := range failed {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := reply(http.StatusOK, "application/json", tc.body)
+			t.Run("one list", func(t *testing.T) {
+				_, conn := newAPIServer(t, map[string]http.HandlerFunc{secrets: answer})
+
+				result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+
+				require.NoError(t, err)
+				assert.Equal(t, []string{"Secret unreadable"}, skippedReasons(result.Skipped))
+				assert.NotContains(t, result.Listed, kind("", "Secret"))
+			})
+			t.Run("the second page", func(t *testing.T) {
+				_, conn := newAPIServer(t, map[string]http.HandlerFunc{
+					secrets: func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Query().Get("continue") != "" {
+							answer(w, r)
+							return
+						}
+						writeList(w, "page-2", "first")
+					},
+				})
+
+				result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+
+				require.NoError(t, err)
+				assert.Equal(t, []string{"Secret unreadable"}, skippedReasons(result.Skipped))
+				assert.NotContains(t, orderedNames(result.Objects), "first")
+			})
+			t.Run("every list", func(t *testing.T) {
+				server := httptest.NewServer(answer)
+				t.Cleanup(server.Close)
+
+				result, err := Fetch(context.Background(), connectTo(t, server.URL), Options{AllNamespaces: true})
+
+				require.ErrorIs(t, err, errUndecodable)
+				assert.Zero(t, result)
+			})
+		})
+	}
+
+	empty := []struct {
+		name string
+		body string
+	}{
+		{name: "no items", body: `{"kind":"List","apiVersion":"v1","items":[]}`},
+		{name: "null items", body: `{"kind":"List","apiVersion":"v1","items":null}`},
+	}
+	for _, tc := range empty {
+		t.Run(tc.name, func(t *testing.T) {
+			_, conn := newAPIServer(t, map[string]http.HandlerFunc{
+				secrets: reply(http.StatusOK, "application/json", tc.body),
+			})
+
+			result, err := Fetch(context.Background(), conn, Options{Namespace: "default"})
+
+			require.NoError(t, err)
+			assert.Empty(t, result.Skipped)
+			assert.Contains(t, result.Listed, kind("", "Secret"))
+		})
+	}
+}
+
+// The CBOR that a feature gate of client-go adds would pass the check of a list
+// by.
+func TestAnswerSerializer_JSONOnly(t *testing.T) {
+	codecs := serializer.NewCodecFactory(runtime.NewScheme())
+	require.Greater(t, len(codecs.SupportedMediaTypes()), 1)
+
+	got := answerSerializer{codecs}.SupportedMediaTypes()
+
+	require.Len(t, got, 1)
+	assert.Equal(t, runtime.ContentTypeJSON, got[0].MediaType)
+	assert.IsType(t, listDecoder{}, got[0].Serializer)
 }
 
 func TestWithoutAnswer(t *testing.T) {

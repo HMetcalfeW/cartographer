@@ -1,6 +1,8 @@
 package check_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,6 +71,34 @@ func TestReport_GitHub(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want+"\n"+backupSummary, backup(tt.source).GitHub())
+		})
+	}
+}
+
+// "link/.." is the parent of what link points at, so a mark that drops the two
+// is on another file.
+func TestReport_GitHub_DotDotAfterALink(t *testing.T) {
+	root := t.TempDir()
+	for _, file := range []string{"real/shop.yaml", "shop.yaml"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, filepath.Dir(file)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(root, file), nil, 0o600))
+	}
+	require.NoError(t, os.Mkdir(filepath.Join(root, "real", "sub"), 0o700))
+	if err := os.Symlink("real/sub", filepath.Join(root, "link")); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+
+	tests := []struct{ name, file, mark string }{
+		{name: "after a link", file: "link/../shop.yaml", mark: "link/../shop.yaml"},
+		{name: "after a directory", file: "./real/sub/../shop.yaml", mark: "real/shop.yaml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(root)
+
+			out := backup(&parser.Source{File: tt.file, Line: 4}).GitHub()
+
+			assert.True(t, strings.HasPrefix(out, "::error file="+tt.mark+",line=4,"), out)
 		})
 	}
 }

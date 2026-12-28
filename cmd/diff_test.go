@@ -327,7 +327,7 @@ func TestDiffCommand_Help(t *testing.T) {
 	assert.Contains(t, out, "Examples:")
 	assert.Contains(t, out, "The exit code is 0 when nothing changed, 1 when something did, and 2 on an\nerror.")
 	assert.Contains(t, out, "Namespace of objects that name none")
-	assert.Contains(t, out, "its own labels do not count")
+	assert.Contains(t, out, "Its own labels do not")
 	assert.Contains(t, out, "Compare rendered manifests on both sides")
 	assert.Contains(t, out, "helm get manifest shop > old.yaml")
 	assert.Contains(t, out, "-f values.yaml --no-hooks | cartographer diff old.yaml -")

@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -525,6 +528,165 @@ func TestWithoutPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, withoutPath(tt.err))
+		})
+	}
+}
+
+// A kubeconfig can be a pipe, as with KUBECONFIG=<(...), which gives its content
+// once: a second read finds nothing, or waits for a writer that does not come.
+func TestMain_KubeconfigIsReadOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no /dev/fd and no named pipes")
+	}
+	// cluster returns a kubeconfig for a server that has one Pod called name,
+	// which reads a ConfigMap, and the count of the requests to it.
+	cluster := func(t *testing.T, name string) (string, *atomic.Int32) {
+		t.Helper()
+		requests := new(atomic.Int32)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			items := ""
+			switch filepath.Base(r.URL.Path) {
+			case "pods":
+				items = fmt.Sprintf(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":%q,"namespace":"default"},`+
+					`"spec":{"containers":[{"name":"c","envFrom":[{"configMapRef":{"name":"settings"}}]}]}}`, name)
+			case "configmaps":
+				items = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"settings","namespace":"default"}}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"List","items":[%s]}`, items)
+		}))
+		t.Cleanup(server.Close)
+		return writeKubeconfig(t, server.URL), requests
+	}
+	// pipes each return the path of a pipe that gives content once.
+	pipes := []struct {
+		name string
+		make func(t *testing.T, content []byte) string
+	}{
+		{name: "an open pipe", make: func(t *testing.T, content []byte) string {
+			t.Helper()
+			reader, writer, err := os.Pipe()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = reader.Close() })
+			_, err = writer.Write(content)
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			return fmt.Sprintf("/dev/fd/%d", reader.Fd())
+		}},
+		{name: "a named pipe", make: func(t *testing.T, content []byte) string {
+			t.Helper()
+			path := filepath.Join(t.TempDir(), "kubeconfig")
+			mkfifo(t, path)
+			go func() { _ = os.WriteFile(path, content, 0o600) }()
+			return path
+		}},
+	}
+	// places each make the run read pipe, and return the flags that do so.
+	places := []struct {
+		name  string
+		place func(t *testing.T, pipe string) []string
+		// behind adds a second file of $KUBECONFIG, for another cluster.
+		behind bool
+	}{
+		{name: "$KUBECONFIG", place: func(t *testing.T, pipe string) []string {
+			t.Helper()
+			t.Setenv("KUBECONFIG", pipe)
+			return nil
+		}},
+		{name: "cluster.kubeconfig", place: func(t *testing.T, pipe string) []string {
+			t.Helper()
+			given := filepath.Join(t.TempDir(), "given.yaml")
+			writeFile(t, given, fmt.Sprintf("cluster: {kubeconfig: %q}\n", pipe))
+			return []string{"--config", given}
+		}},
+		{name: "$KUBECONFIG in front of a file", behind: true},
+	}
+	// start makes the clusters and returns the flags of a run that reads the
+	// kubeconfig of the first from a pipe.
+	type run struct {
+		flags        []string
+		file         string // behind the pipe, or empty
+		used, unused *atomic.Int32
+	}
+	start := func(t *testing.T, pipe func(*testing.T, []byte) string,
+		place func(*testing.T, string) []string, behind bool,
+	) run {
+		t.Helper()
+		isolate(t)
+		first, used := cluster(t, "of-the-pipe")
+		content, err := os.ReadFile(first)
+		require.NoError(t, err)
+		path := pipe(t, content)
+		if !behind {
+			return run{flags: place(t, path), used: used}
+		}
+		file, unused := cluster(t, "of-the-file")
+		t.Setenv("KUBECONFIG", path+string(filepath.ListSeparator)+file)
+		return run{file: file, used: used, unused: unused}
+	}
+
+	for _, p := range pipes {
+		for _, pl := range places {
+			for _, command := range []string{"analyze", "check"} {
+				for _, over := range []bool{false, true} {
+					name := command + " " + p.name + " as " + pl.name
+					if over {
+						name += " with --out over a report"
+					}
+					t.Run(name, func(t *testing.T) {
+						r := start(t, p.make, pl.place, pl.behind)
+						args := append([]string{command, "--cluster", "-o", "json"}, r.flags...)
+						out := ""
+						// Only an --out with content makes the run look at
+						// what it read.
+						if over {
+							out = tempFile(t, "report-*.json", "left from an earlier run")
+							args = append(args, "--out", out)
+						}
+
+						var (
+							code           int
+							stdout, stderr string
+						)
+						finishes(t, func() { code, stdout, stderr = call("", args...) })
+
+						require.Equal(t, exitOK, code, stderr)
+						assert.Positive(t, r.used.Load(), "the cluster of the pipe was not read")
+						if r.unused != nil {
+							assert.Zero(t, r.unused.Load(), "the cluster of the file behind the pipe was read")
+						}
+						report := []byte(stdout)
+						if over {
+							var err error
+							report, err = os.ReadFile(out)
+							require.NoError(t, err)
+						}
+						assert.Contains(t, string(report), `"schemaVersion"`)
+						if command == "analyze" {
+							assert.Contains(t, string(report), "of-the-pipe")
+							assert.NotContains(t, string(report), "of-the-file")
+						}
+					})
+				}
+			}
+		}
+
+		t.Run(p.name+" in front of a file that is --out", func(t *testing.T) {
+			r := start(t, p.make, nil, true)
+			content, err := os.ReadFile(r.file)
+			require.NoError(t, err)
+
+			var (
+				code           int
+				stdout, stderr string
+			)
+			finishes(t, func() { code, stdout, stderr = call("", "check", "--cluster", "--out", r.file) })
+
+			assert.Equal(t, exitError, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, refusedOut(r.file))
+			assertContent(t, r.file, string(content))
 		})
 	}
 }

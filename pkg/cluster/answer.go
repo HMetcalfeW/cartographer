@@ -14,7 +14,11 @@ import (
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/HMetcalfeW/cartographer/internal/printable"
 )
 
 const (
@@ -39,11 +43,49 @@ func (w *warningLog) HandleWarningHeaderWithContext(ctx context.Context, _ int, 
 	}
 }
 
+// answerSerializer is the serializer of the dynamic client with JSON alone and a
+// stricter reading of a list.
+type answerSerializer struct{ runtime.NegotiatedSerializer }
+
+func (s answerSerializer) SupportedMediaTypes() []runtime.SerializerInfo {
+	info, _ := runtime.SerializerInfoForMediaType(s.NegotiatedSerializer.SupportedMediaTypes(), runtime.ContentTypeJSON)
+	info.Serializer = listDecoder{info.Serializer}
+	return []runtime.SerializerInfo{info}
+}
+
+// listDecoder refuses a list without items. apimachinery reads any object with a
+// kind as a list, such as a Status or the answer of a sign-in page, and one
+// without items as an empty list.
+type listDecoder struct{ runtime.Serializer }
+
+func (d listDecoder) Decode(
+	data []byte,
+	defaults *schema.GroupVersionKind,
+	into runtime.Object,
+) (runtime.Object, *schema.GroupVersionKind, error) {
+	obj, gvk, err := d.Serializer.Decode(data, defaults, into)
+	if _, list := into.(*unstructured.UnstructuredList); !list || err != nil {
+		return obj, gvk, err
+	}
+	// The decoded list does not tell whether the document had items.
+	var members map[string]anyValue
+	err = json.Unmarshal(data, &members)
+	if _, ok := members["items"]; err != nil || !ok {
+		return nil, gvk, errUndecodable
+	}
+	return obj, gvk, nil
+}
+
+// anyValue takes any JSON value, null included, and keeps none of it.
+type anyValue struct{}
+
+func (*anyValue) UnmarshalJSON([]byte) error { return nil }
+
 // withoutAnswer removes what client-go copied into err from an answer. A body
 // that is not a Status, such as the error page of a proxy, is dropped for the
 // status code. What the decoders say of a document quotes it or names Go types,
-// so they get one text. A Status keeps its message, on one line because an error is
-// printed with its line breaks. httpCode stands in for a code that the Status
+// so they get one text. A Status keeps its message, escaped as one line because an
+// error is printed with its line breaks. httpCode stands in for a code that the Status
 // does not have, and is 0 where the answer is not at hand.
 func withoutAnswer(err error, httpCode int) error {
 	// A Status is read first: its message may say anything.
@@ -63,7 +105,7 @@ func withoutAnswer(err error, httpCode int) error {
 		}
 		status.Details = nil
 	}
-	status.Message = strings.ReplaceAll(status.Message, "\n", `\n`)
+	status.Message = printable.Text(status.Message)
 	if status.Message == statusErr.ErrStatus.Message && status.Code == statusErr.ErrStatus.Code {
 		return err
 	}

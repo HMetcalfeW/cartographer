@@ -452,11 +452,14 @@ func TestDiffCommand_Broken_Size(t *testing.T) {
 func TestDiffCommand_Broken_Help(t *testing.T) {
 	out := strings.Join(strings.Fields(assertDiff(t, exitOK, "", "--help")), " ")
 
+	assert.Contains(t, out, "without --images, --selectors or a baseline. "+
+		"A CustomResourceDefinition in either OLD or NEW counts for both.")
 	assert.Contains(t, out, "A reference is listed as broken when check reports it for NEW, "+
 		"and for OLD neither reports it nor skips it as external.")
 	assert.Contains(t, out, "A reference is listed as fixed when check reports it for OLD, "+
 		"and for NEW neither reports nor skips it.")
-	assert.Contains(t, out, "So is one to a resource that the change removes, when check skips it for NEW as external")
+	assert.Contains(t, out, "check skips a reference as external when NEW declares no object in the namespace that it "+
+		"points to, or none of its cluster-scoped kind.")
 	assert.Contains(t, out, "A port that a Service or monitor selects is the same reference whichever object is named for it.")
 	assert.Contains(t, out, "It is not fixed when the Service or monitor stays and no longer selects that object.")
 	assert.Contains(t, out, "ConfigMaps and Secrets whose names differ only in a Kustomize hash are matched too")

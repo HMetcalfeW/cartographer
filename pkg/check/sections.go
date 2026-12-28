@@ -12,7 +12,11 @@ import (
 const reasonParentRef = "parentRef"
 
 var (
-	gatewayKind = schema.GroupKind{Group: gatewayGroup, Kind: "Gateway"}
+	// listenerKinds are the parents of a route that have listeners.
+	listenerKinds = []schema.GroupKind{
+		{Group: gatewayGroup, Kind: "Gateway"},
+		{Group: gatewayGroup, Kind: "ListenerSet"},
+	}
 
 	routeKinds = []schema.GroupKind{
 		{Group: gatewayGroup, Kind: "HTTPRoute"},
@@ -23,18 +27,18 @@ var (
 	}
 )
 
-// missingSections returns the listener names that a route asks a Gateway for
-// and the Gateway does not have.
-func missingSections(g *dependency.Graph) []partCandidate {
+// missingSections returns the listener names that a route asks a Gateway or a
+// ListenerSet for and it does not have.
+func (c *checker) missingSections(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, e := range g.Edges {
-		if e.To.GroupKind != gatewayKind || !slices.Contains(routeKinds, e.From.GroupKind) {
+		if !slices.Contains(listenerKinds, e.To.GroupKind) || !slices.Contains(routeKinds, e.From.GroupKind) {
 			continue
 		}
 		for _, ref := range g.References(e.From, e.To, reasonParentRef) {
 			section, _ := ref["sectionName"].(string)
-			if section == "" || isPlaceholder(section) || !inNamespace(e, ref["namespace"]) ||
-				!lacksListener(g.Objects(e.To), section) {
+			if section == "" || !inNamespace(e, ref["namespace"]) ||
+				!lacksListener(g.Objects(e.To), section, c.matches) {
 				continue
 			}
 			f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: reasonParentRef, Section: section}
@@ -44,10 +48,12 @@ func missingSections(g *dependency.Graph) []partCandidate {
 	return found
 }
 
-// lacksListener reports whether a Gateway surely has no listener name. Any of
-// its declarations may have it: several files often declare a Gateway of one
-// name. Without any listener it was not read whole, as a patch is not.
-func lacksListener(objs []*unstructured.Unstructured, name string) bool {
+// lacksListener reports whether a Gateway or ListenerSet surely has no listener
+// name. Any of its declarations may have it: several files often declare one of
+// one name. Without any listener it was not read whole, as a patch is not.
+func lacksListener(
+	objs []*unstructured.Unstructured, name string, matches func(declared, asked string) bool,
+) bool {
 	listeners := 0
 	for _, obj := range objs {
 		spec, _ := obj.Object["spec"].(map[string]any)
@@ -57,7 +63,7 @@ func lacksListener(objs []*unstructured.Unstructured, name string) bool {
 		}
 		for _, l := range list {
 			has, isString := l["name"].(string)
-			if !isString || has == name || isPlaceholder(has) {
+			if !isString || matches(has, name) {
 				return false
 			}
 			listeners++

@@ -48,7 +48,7 @@ func (o *drawOptions) addFlags(cmd *cobra.Command) {
 		"Output `format`: tree, dot, mermaid, json, png or svg (default: from the extension of --out, else tree)",
 		"Write to this `file`, or to stdout with -; png and svg need it (default: stdout)")
 	fs.StringVar(&o.focus, "focus", "",
-		"Show only what surrounds the resources that match this `pattern` ([[namespace/]Kind/]name globs)")
+		"Show only what surrounds the objects that match this `pattern` ([[namespace/]Kind/]name globs)")
 	fs.IntVar(&o.depth, "depth", 1, "How many links to follow from a --focus match, in each direction")
 }
 
@@ -61,7 +61,7 @@ func (o *drawOptions) validate(cmd *cobra.Command) error {
 	return o.parseFocus(cmd.Flags().Changed("focus"), cmd.Flags().Changed("depth"))
 }
 
-// resolveFormat is outputOptions.resolve with what analyze is stricter about.
+// resolveFormat is outputOptions.resolve and the stricter rules of analyze.
 func (o *drawOptions) resolveFormat(cmd *cobra.Command) error {
 	if err := o.output.resolve(cmd); err != nil {
 		return err
@@ -100,25 +100,34 @@ func newAnalyzeCmd(global *globalOptions) *cobra.Command {
 	opts := &inputOptions{}
 	draw := &drawOptions{output: outputOptions{
 		formats: graphFormats, extensions: extensionFormats,
+		reportKeys: []string{"schemaVersion", "nodes", "edges"},
 	}}
 	cmd := &cobra.Command{
 		Use:   "analyze [PATH... | -]",
 		Short: "Analyze Kubernetes manifests and generate a dependency graph",
-		Long: `Show how the resources in Kubernetes manifests depend on each other.
+		Long: `Show how the objects in Kubernetes manifests depend on each other.
 
 PATH is a manifest file or a directory of them. Without it, or with "-", the
 manifests are read from stdin. Several paths, of which one may be "-", are read
 as one input. A file among several that holds no Kubernetes object gives a
-warning instead of an error.
+warning instead of an error. With --cluster, analyze reads a live cluster
+instead, and takes no PATH.
 
-The result is a tree on stdout. Use -o for another format and --out to write a
-file. Without -o, the extension of the file picks the format: .txt (tree),
-.dot, .gv, .mmd, .mermaid, .json, .png or .svg. The png and svg formats need
-Graphviz.
+By default, analyze prints a tree on stdout. A link goes from an object to one
+that it depends on. The tree shows a link as one row, with all its reasons.
+Pods and ReplicaSets that belong to another object are left out unless
+--exclude or the config says otherwise.
 
-Use --focus to see only some resources, what they need and what needs them,
-up to --depth links away. A pattern is a name, Kind/name or
-namespace/Kind/name. Each part may be a glob.`,
+Use -o for another format and --out to write a file. Without -o, the extension
+of the file picks the format: .txt (tree), .dot, .gv, .mmd, .mermaid, .json,
+.png or .svg. The png and svg formats need Graphviz, and --out.
+
+Use --focus to see only some objects, what they need and what needs them, up
+to --depth links away. A pattern is a name, Kind/name or namespace/Kind/name.
+Each part may be a glob.
+
+The exit code is 0 when the result is written, and 2 on an error, such as a
+--focus pattern that matches nothing.`,
 		Example: `  cartographer analyze manifests.yaml
   cartographer analyze ./manifests --out graph.svg
   cartographer analyze manifests.yaml --focus Deployment/api --depth 2

@@ -125,6 +125,8 @@ func (f Finding) part() string {
 	switch {
 	case f.Key != "":
 		return `key "` + printable.Text(f.Key) + `" `
+	case f.Protocol != "":
+		return printable.Text(f.Protocol) + " port " + printable.Text(f.Port) + " "
 	case f.Port != "":
 		return "port " + printable.Text(f.Port) + " "
 	case f.Section != "":

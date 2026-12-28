@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -347,6 +348,52 @@ func TestBorrowLogger_Format(t *testing.T) {
 
 			assert.Equal(t, tt.want, out.String())
 		})
+	}
+}
+
+// A logger that a library derives, as klog does to add values, keeps the lower
+// standing of what it logs.
+func TestBorrowLogger_DerivedLibraryLogger(t *testing.T) {
+	derived := map[string]struct {
+		logger func(*slog.Logger) *slog.Logger
+		attrs  []any
+	}{
+		"with attributes": {logger: func(l *slog.Logger) *slog.Logger { return l.With("k", "v") }},
+		"with a group": {
+			logger: func(l *slog.Logger) *slog.Logger { return l.WithGroup("g") },
+			attrs:  []any{"k", "v"},
+		},
+	}
+	keys := map[string]string{"with attributes": "k=v", "with a group": "g.k=v"}
+
+	tests := []struct {
+		name  string
+		level slog.Level // that of cartographer
+		log   slog.Level // that of the library
+		want  string     // the level written, none when empty
+	}{
+		{name: "an error is a warning", level: slog.LevelWarn, log: slog.LevelError, want: "WARN"},
+		{name: "an error is hidden by -q", level: slog.LevelError, log: slog.LevelError},
+		{name: "a warning is hidden by default", level: slog.LevelWarn, log: slog.LevelWarn},
+		{name: "a warning is for --verbose", level: slog.LevelDebug, log: slog.LevelWarn, want: "DEBUG"},
+		{name: "a verbose level is dropped", level: slog.LevelDebug, log: slog.LevelInfo - 1},
+	}
+
+	for kind, d := range derived {
+		for _, tt := range tests {
+			t.Run(kind+"/"+tt.name, func(t *testing.T) {
+				var out bytes.Buffer
+				handler := slog.NewTextHandler(&out, &slog.HandlerOptions{Level: tt.level, ReplaceAttr: withoutTime})
+
+				d.logger(slog.New(libraryLogs{handler})).Log(context.Background(), tt.log, "m", d.attrs...)
+
+				want := ""
+				if tt.want != "" {
+					want = "level=" + tt.want + " msg=m " + keys[kind] + "\n"
+				}
+				assert.Equal(t, want, out.String())
+			})
+		}
 	}
 }
 

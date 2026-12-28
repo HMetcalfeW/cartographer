@@ -22,6 +22,7 @@ var (
 		}},
 		{"config", "Config & Storage", "#FFF2CC", []string{
 			"ConfigMap", "Secret", "PersistentVolumeClaim", "PersistentVolume", "StorageClass",
+			"VolumeAttributesClass",
 		}},
 		{"rbac", "RBAC", "#E2D9F3", []string{
 			"Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding", "ServiceAccount",

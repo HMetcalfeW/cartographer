@@ -57,7 +57,7 @@ func (o *inputOptions) addFlags(cmd *cobra.Command) {
 
 func (o *inputOptions) addClusterFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
-	fs.BoolVar(&o.cluster, "cluster", false, "Read resources from a live Kubernetes cluster")
+	fs.BoolVar(&o.cluster, "cluster", false, "Read objects from a live Kubernetes cluster")
 	fs.BoolVarP(&o.allNamespaces, "all-namespaces", "A", false, "Read all namespaces (requires --cluster)")
 	fs.StringVar(&o.context, "context", "", "Kubeconfig context to read (requires --cluster)")
 }
@@ -74,7 +74,7 @@ func (o *inputOptions) addObjectFlags(cmd *cobra.Command, namespaceUsage string)
 			"belong to another object ('' leaves out nothing)")
 	fs.StringArrayVar(&o.refs, "refs", nil,
 		"Kustomize configuration `file` whose nameReference list adds references, such as those of "+
-			"custom resources; repeatable")
+			"custom kinds; repeatable")
 }
 
 // validate rejects flags that do not go with each other or with paths.
@@ -114,7 +114,12 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	if err != nil {
 		return nil, err
 	}
-	in := &input{defaultNamespace: cmp.Or(o.namespace, defaultNamespace), exclude: exclude}
+	in := &input{
+		defaultNamespace: cmp.Or(o.namespace, defaultNamespace),
+		namespaceGiven:   !o.cluster && o.namespace != "",
+		exclude:          exclude,
+		files:            slices.Concat(cfg.files, o.refs),
+	}
 
 	switch {
 	case o.cluster:
@@ -122,8 +127,10 @@ func (o *inputOptions) load(ctx context.Context, cfg config, stdin io.Reader, pa
 	case path == "" && isTerminal(stdin):
 		err = usagef(noInput)
 	case path == "" || path == stdinPath:
+		in.files = append(in.files, "")
 		err = in.readStdin(stdin)
 	default:
+		in.files = append(in.files, path)
 		err = in.readPath(path, o.asFound)
 	}
 	return in, err
@@ -180,6 +187,7 @@ func merge(inputs []*input) (*input, error) {
 	for _, next := range inputs[1:] {
 		in.objs = append(in.objs, next.objs...)
 		maps.Copy(in.sources, next.sources)
+		in.files = append(in.files, next.files...)
 		in.notices = append(in.notices, next.notices...)
 	}
 	if len(in.objs) == 0 {
@@ -252,6 +260,8 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 	if err != nil {
 		return fmt.Errorf("failed to create cluster client: %w", err)
 	}
+	// Not by loading the kubeconfig again: a pipe gives its content once.
+	in.files = append(in.files, conn.Files...)
 
 	opts := cluster.Options{AllNamespaces: o.allNamespaces, Kinds: o.kinds}
 	source := "the cluster"
@@ -268,16 +278,82 @@ func (o *inputOptions) readCluster(ctx context.Context, cfg clusterConfig, in *i
 	in.title, in.objs, in.listed = conn.Context, result.Objects, result.Listed
 	in.unlisted = unlistedKinds(result)
 	in.clusterScoped = result.ClusterScoped
-	if d := result.Discovery; d != nil {
-		in.notices = append(in.notices, skipNotice("discovery", *d)+", so --cluster read only the built-in kinds")
-	}
-	for _, s := range result.Skipped {
-		in.notices = append(in.notices, skipNotice(s.Resource.String(), s))
+	if err := in.noteUnread(result); err != nil {
+		return err
 	}
 	if len(in.objs) == 0 {
 		return fmt.Errorf("no Kubernetes objects in %s", source)
 	}
 	return nil
+}
+
+// noteUnread gives in a notice for what a cluster read left out and may leave
+// out: a refusal, which a user limited to a namespace meets, and a kind that
+// --exclude or the config names. Any other kind that was not read is an error,
+// so that half a cluster is never taken for the whole. --quiet hides the notices
+// and not the error.
+func (in *input) noteUnread(result cluster.Result) error {
+	var (
+		failed []string
+		unread []string // the kinds to exclude, to run without them
+		// ungrouped are those that a group would limit to groups that are not stale.
+		ungrouped []string
+	)
+	note := func(line string, s cluster.Skipped, kinds ...schema.GroupKind) {
+		kinds = slices.DeleteFunc(slices.Clone(kinds), in.exclude.ofKind)
+		if s.Forbidden() || len(kinds) == 0 {
+			in.notices = append(in.notices, line)
+			return
+		}
+		failed = append(failed, "\t"+printable.Text(line))
+		unread = append(unread, kindNames(kinds)...)
+	}
+	if d := result.Discovery; d != nil {
+		line := skipNotice("discovery", *d) + ", so --cluster did not read " +
+			strings.Join(kindNames(result.NotLookedUp), ", ")
+		note(line, *d, result.NotLookedUp...)
+		if d.Stale() {
+			ungrouped = ungroupedKinds(result.NotLookedUp, in.exclude)
+		}
+	}
+	if u := result.Unsearched; u != nil {
+		in.notices = append(in.notices, skipNotice("discovery", *u))
+	}
+	for _, s := range result.Skipped {
+		note(skipNotice(s.Resource.String(), s), s, s.Kind)
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	hint := ""
+	if len(ungrouped) > 0 {
+		hint = "\nOr give " + printable.Text(strings.Join(ungrouped, ", ")) +
+			" its group in the --refs file, so that no other group is looked at for it"
+	}
+	return fmt.Errorf("failed to read the cluster in full, so nothing is written:\n%s\n"+
+		"To run without a kind, name it in --exclude or in the config's exclude.kinds, as in --exclude %s%s",
+		strings.Join(failed, "\n"), printable.Text(strings.Join(unread, ",")), hint)
+}
+
+// ungroupedKinds returns those of kinds that have no group and that exclude does
+// not leave out.
+func ungroupedKinds(kinds []schema.GroupKind, exclude exclusions) []string {
+	var names []string
+	for _, gk := range kinds {
+		if gk.Group == "" && !exclude.ofKind(gk) {
+			names = append(names, gk.Kind)
+		}
+	}
+	return names
+}
+
+// kindNames writes each of kinds as --exclude takes it.
+func kindNames(kinds []schema.GroupKind) []string {
+	names := make([]string, len(kinds))
+	for i, gk := range kinds {
+		names[i] = gk.String()
+	}
+	return names
 }
 
 // unlistedKinds returns the kinds that the server has and whose objects were not
@@ -314,6 +390,10 @@ type input struct {
 	objs []*unstructured.Unstructured // not filtered
 	// sources says where each of objs is declared. A cluster read has none.
 	sources parser.Sources
+	// files are what the run read for this input besides the files of sources:
+	// the config, the --refs files and the PATH, "" for stdin, or the kubeconfig
+	// files and those that they name. Some of them may have held no object.
+	files []string
 	// title is the file or directory base name, "stdin", or the context name,
 	// and counts the other paths when there are several.
 	title   string
@@ -326,8 +406,11 @@ type input struct {
 	clusterScoped []schema.GroupKind
 
 	defaultNamespace string
-	exclude          exclusions
-	rules            []dependency.Rule
+	// namespaceGiven is set when -n says where the objects of files are that
+	// name no namespace.
+	namespaceGiven bool
+	exclude        exclusions
+	rules          []dependency.Rule
 	// scopeFrom holds objects of another input whose CRDs count for this one.
 	// Set it before the graph is built.
 	scopeFrom []*unstructured.Unstructured
@@ -349,6 +432,7 @@ func (in *input) fullGraph() *dependency.Graph {
 	if in.full == nil {
 		in.full = dependency.Build(in.objs, dependency.Options{
 			DefaultNamespace: in.defaultNamespace,
+			NamespaceGiven:   in.namespaceGiven,
 			Rules:            in.rules,
 			ScopeFrom:        in.scopeFrom,
 			ClusterScoped:    in.clusterScoped,
@@ -483,10 +567,40 @@ func (in *input) parse(data []byte, source string) error {
 
 // baseName is the last element of path, also when that is written "." or "..".
 func baseName(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	name := filepath.Base(path)
+	if name != "." && name != ".." {
+		return name
 	}
-	return filepath.Base(path)
+	if dir, err := absolute(path); err == nil {
+		return filepath.Base(dir)
+	}
+	return name
+}
+
+// absolute is filepath.Abs, except where that would name another directory than
+// the system reads: it drops "link/.." as text.
+func absolute(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	given, givenErr := os.Stat(path)
+	cleaned, cleanedErr := os.Stat(abs)
+	if givenErr == nil && cleanedErr == nil && os.SameFile(given, cleaned) {
+		return abs, nil
+	}
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err == nil {
+			wd, err = filepath.EvalSymlinks(wd)
+		}
+		if err != nil {
+			return "", err
+		}
+		// Not Join, which cleans.
+		path = wd + string(filepath.Separator) + path
+	}
+	return filepath.EvalSymlinks(path)
 }
 
 // isTerminal reports whether r is a terminal. The null device is a character
@@ -587,14 +701,18 @@ func parsePatterns(entries []string) ([]dependency.Pattern, error) {
 	return patterns, nil
 }
 
+// ofKind reports whether e leaves out every object of gk.
+func (e exclusions) ofKind(gk schema.GroupKind) bool {
+	return slices.ContainsFunc(e.kinds, func(kind string) bool {
+		return strings.EqualFold(kind, gk.Kind) || strings.EqualFold(kind, gk.String())
+	})
+}
+
 // matches reports whether r is left out. obj is the object that r stands for,
 // and nil when the input does not have it.
 func (e exclusions) matches(r dependency.Ref, obj *unstructured.Unstructured) bool {
-	ofKind := func(kind string) bool {
-		return strings.EqualFold(kind, r.Kind) || strings.EqualFold(kind, r.GroupKind.String())
-	}
 	byName := func(p dependency.Pattern) bool { return p.Matches(r) }
-	if slices.ContainsFunc(e.kinds, ofKind) || slices.ContainsFunc(e.patterns, byName) {
+	if e.ofKind(r.GroupKind) || slices.ContainsFunc(e.patterns, byName) {
 		return true
 	}
 	return e.owned && (r.Kind == "ReplicaSet" || r.Kind == "Pod") &&

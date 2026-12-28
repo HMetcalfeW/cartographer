@@ -19,6 +19,8 @@ const (
 	// takes the port from an annotation.
 	useAnnotation = "use-annotation"
 	webhookPort   = "443"
+	// defaultProtocol is that of a port that writes none.
+	defaultProtocol = "TCP"
 )
 
 var (
@@ -26,6 +28,9 @@ var (
 
 	// workloadGroups are the groups of the built-in kinds that have pods.
 	workloadGroups = []string{"", "apps", "batch"}
+	// legacyConfigKind is OpenShift's DeploymentConfig in the core group, where
+	// it is served too.
+	legacyConfigKind = schema.GroupKind{Kind: "DeploymentConfig"}
 	// runOnce holds the kinds whose pods are not kept running.
 	runOnce = map[schema.GroupKind]bool{
 		{Kind: "Pod"}:                     true,
@@ -56,26 +61,63 @@ type namedLink struct {
 	reason, name string
 }
 
+// protocolPort is a port name with its protocol, which is "" where it cannot be
+// told. A targetPort that is a name finds a container port by both.
+type protocolPort struct{ name, protocol string }
+
+// entryKey is what tells which declarations are of one port: for a Service its
+// number, and for a container port the name of the container too. It has no
+// protocol, so that one left out can be told from those written elsewhere.
+type entryKey struct{ container, number string }
+
+// writtenProtocols holds, by merge key, the declarations of an object that write
+// a protocol other than TCP for a port.
+type writtenProtocols map[entryKey][]int
+
+// sourceContainer is a container as one declaration of a pod source writes it.
+type sourceContainer struct {
+	declaration   int
+	init          bool
+	name          string
+	restartPolicy any
+	ports         []map[string]any
+}
+
 // servicePorts is what the declarations of a Service say about its ports.
 type servicePorts struct {
 	listens []port
+	// numberLater is set when a port number is filled in later, so that the
+	// Service may have any number.
+	numberLater bool
 	// targets holds the targetPorts that are names.
-	targets            []string
+	targets            []protocolPort
 	external, headless bool
+	// mayBeExternal and mayBeHeadless are set when filling in a "${...}" may
+	// make it so.
+	mayBeExternal, mayBeHeadless bool
 }
 
 // podPorts is what the declarations of a pod source say about its ports.
 type podPorts struct {
+	// names holds the port names of every container, and ports those that a
+	// targetPort can find, each with its protocol.
 	names    []string
+	ports    []protocolPort
 	declares bool
 	// owned is set when another source of the same Service that can be blamed is
 	// its owner.
 	owned bool
 }
 
+// isCustom reports whether gk is a kind that an operator serves, and no
+// built-in controller.
+func isCustom(gk schema.GroupKind) bool {
+	return gk == legacyConfigKind || !slices.Contains(workloadGroups, gk.Group)
+}
+
 // missingPorts returns the ports that are named and not there.
 func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
-	found := missingBackendPorts(g)
+	found := c.missingBackendPorts(g)
 	unread := !c.readsPodSources()
 	for _, x := range c.missingTargetPorts(g) {
 		x.unread = unread
@@ -86,7 +128,7 @@ func (c *checker) missingPorts(g *dependency.Graph) []partCandidate {
 
 // missingBackendPorts returns the ports that an object names and the Service it
 // names does not have.
-func missingBackendPorts(g *dependency.Graph) []partCandidate {
+func (c *checker) missingBackendPorts(g *dependency.Graph) []partCandidate {
 	var found []partCandidate
 	for _, e := range g.Edges {
 		if e.To.GroupKind != serviceKind {
@@ -98,9 +140,16 @@ func missingBackendPorts(g *dependency.Graph) []partCandidate {
 		}
 		for _, r := range e.Reasons {
 			for _, want := range askedPorts(g, e, r.Name) {
-				if !slices.Contains(s.listens, want) {
+				// A number only matches its own text: what a "${...}" of the Service
+				// stands for is skipped below, not taken as listed.
+				has := func(p port) bool {
+					return p.named == want.named && (p.value == want.value || want.named && c.matches(p.value, want.value))
+				}
+				if !slices.ContainsFunc(s.listens, has) {
 					f := Finding{From: e.From.ID(), To: e.To.ID(), Reason: r.Name, Port: want.value}
-					found = append(found, partCandidate{from: e.From, to: e.To, finding: f})
+					untold := !want.named && (s.numberLater || c.filledLater(want.value))
+					x := partCandidate{from: e.From, to: e.To, finding: f, untold: untold, unsure: s.mayBeExternal}
+					found = append(found, x)
 				}
 			}
 		}
@@ -168,7 +217,7 @@ func ingressPort(backend map[string]any) (port, bool) {
 	fields, _ := backend["port"].(map[string]any)
 	name, number := fields["name"], fields["number"]
 	if name == nil || name == "" {
-		value, ok := portNumber(number)
+		value, ok := askedNumber(number)
 		return port{value: value}, ok
 	}
 	s, ok := name.(string)
@@ -187,7 +236,7 @@ func routePort(ref map[string]any) (port, bool) {
 			return port{}, false
 		}
 	}
-	value, ok := portNumber(ref["port"])
+	value, ok := askedNumber(ref["port"])
 	return port{value: value}, ok
 }
 
@@ -197,8 +246,17 @@ func defaultedPort(service map[string]any) (port, bool) {
 	if service["port"] == nil {
 		return port{value: webhookPort}, true
 	}
-	value, ok := portNumber(service["port"])
+	value, ok := askedNumber(service["port"])
 	return port{value: value}, ok
+}
+
+// askedNumber is portNumber for a port that is asked for, whose number may be
+// filled in later.
+func askedNumber(v any) (string, bool) {
+	if text, _ := v.(string); isPlaceholder(text) {
+		return text, true
+	}
+	return portNumber(v)
 }
 
 // portNumber returns v as a port number is written.
@@ -221,7 +279,8 @@ func isPortName(s string) bool {
 // readService reads every declaration of a Service. ok is false when there is
 // none, or when one cannot be read and so its ports cannot be told.
 func readService(objs []*unstructured.Unstructured) (s servicePorts, ok bool) {
-	for _, obj := range objs {
+	declared := make([][]map[string]any, len(objs))
+	for i, obj := range objs {
 		spec, isMap := obj.Object["spec"].(map[string]any)
 		if !isMap && obj.Object["spec"] != nil {
 			return s, false
@@ -232,18 +291,28 @@ func readService(objs []*unstructured.Unstructured) (s servicePorts, ok bool) {
 		}
 		s.external = s.external || kind == "ExternalName"
 		s.headless = s.headless || spec["clusterIP"] == "None"
-		if !s.addPorts(spec["ports"]) {
+		ip, _ := spec["clusterIP"].(string)
+		s.mayBeExternal = s.mayBeExternal || dependency.CouldBecome(kind, "ExternalName")
+		s.mayBeHeadless = s.mayBeHeadless || dependency.CouldBecome(ip, "None")
+		ports, listed := entries(spec["ports"])
+		if !listed || !s.addPorts(ports) {
 			return s, false
 		}
+		declared[i] = ports
 	}
+	s.targets = namedTargets(declared)
 	return s, len(objs) > 0
 }
 
-// addPorts adds the "ports" of a Service, and is false if they cannot be read.
-func (s *servicePorts) addPorts(v any) bool {
-	ports, ok := entries(v)
+// addPorts adds the numbers and names of the "ports" of a Service, and is false
+// if they cannot be read.
+func (s *servicePorts) addPorts(ports []map[string]any) bool {
+	ok := true
 	for _, p := range ports {
-		if p["port"] != nil {
+		if text, _ := p["port"].(string); isPlaceholder(text) {
+			s.numberLater = true
+			s.listens = append(s.listens, port{value: text})
+		} else if p["port"] != nil {
 			number, isNumber := portNumber(p["port"])
 			ok = ok && isNumber
 			s.listens = append(s.listens, port{value: number})
@@ -253,11 +322,29 @@ func (s *servicePorts) addPorts(v any) bool {
 			ok = ok && isString
 			s.listens = append(s.listens, port{value: name, named: true})
 		}
-		if target, _ := p["targetPort"].(string); isPortName(target) {
-			s.targets = append(s.targets, target)
-		}
 	}
 	return ok
+}
+
+// namedTargets returns the targetPorts that are names, given the ports of each
+// declaration of a Service.
+func namedTargets(declared [][]map[string]any) []protocolPort {
+	key := func(p map[string]any) entryKey { return entryKey{number: mergeNumber(p["port"])} }
+	written := writtenProtocols{}
+	for i, ports := range declared {
+		for _, p := range ports {
+			written.note(key(p), i, p)
+		}
+	}
+	var targets []protocolPort
+	for i, ports := range declared {
+		for _, p := range ports {
+			if target, _ := p["targetPort"].(string); isPortName(target) {
+				targets = append(targets, protocolPort{name: target, protocol: written.of(key(p), i, p)})
+			}
+		}
+	}
+	return targets
 }
 
 // entries returns the mappings of an optional list. ok is false when v is
@@ -266,6 +353,45 @@ func entries(v any) (found []map[string]any, ok bool) {
 	list, isList := v.([]any)
 	found = mappings(v)
 	return found, v == nil || isList && len(found) == len(list)
+}
+
+// protocolOf returns the protocol of a port of a Service or of a container, and
+// "" where it cannot be told.
+func protocolOf(p map[string]any) string {
+	switch s := p["protocol"].(type) {
+	case nil:
+		return defaultProtocol
+	case string:
+		if s == "" {
+			return defaultProtocol
+		}
+		if !isPlaceholder(s) {
+			return s
+		}
+	}
+	return ""
+}
+
+func (w writtenProtocols) note(key entryKey, declaration int, p map[string]any) {
+	if protocolOf(p) != defaultProtocol {
+		w[key] = append(w[key], declaration)
+	}
+}
+
+// of is protocolOf for a port of one of the declarations. A patch leaves out
+// what it does not change, so a protocol that is not written cannot be told when
+// another declaration writes one other than TCP for the same port. A declaration
+// that writes such a protocol for the port itself has a second port beside it, so
+// there it is TCP, however often the object is declared. One that is written
+// stands: TCP in one declaration and UDP in another keep both ports, as Kustomize
+// merges those of a Service by port and protocol. kubectl's strategic merge goes
+// by the port alone and would keep one.
+func (w writtenProtocols) of(key entryKey, declaration int, p map[string]any) string {
+	unwritten := p["protocol"] == nil || p["protocol"] == ""
+	if unwritten && len(w[key]) > 0 && !slices.Contains(w[key], declaration) {
+		return ""
+	}
+	return protocolOf(p)
 }
 
 // missingTargetPorts returns the named targetPorts of a Service that no pod it
@@ -291,10 +417,23 @@ func (c *checker) missingTargetPorts(g *dependency.Graph) []partCandidate {
 		if !ok {
 			continue
 		}
-		for _, name := range s.targets {
-			for _, to := range sourcesWithout(sources, pods, name) {
-				f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: name}
-				found = append(found, partCandidate{from: n.Ref, to: to, finding: f})
+		every := slices.Concat(sources, c.maybeSelected(g, n.Ref))
+		others, readable := readSources(g, every, c.owners)
+		for _, want := range s.targets {
+			key := targetPortName{service: n.ID(), name: want.name}
+			c.asked[key] = append(c.asked[key], want.protocol)
+			lacks := func(p podPorts) bool { return !p.serves(want, c.matches) }
+			// When a pod has the name, only the protocol can be what is missing.
+			protocol := ""
+			if slices.ContainsFunc(pods, func(p podPorts) bool { return p.reaches(want.name, c.matches) }) {
+				protocol = want.protocol
+			}
+			// What may be selected as well may have the name.
+			unsure := s.mayBeExternal || s.mayBeHeadless || !readable || len(sourcesLacking(every, others, lacks)) == 0
+			for _, to := range sourcesLacking(sources, pods, lacks) {
+				f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: want.name, Protocol: protocol}
+				x := partCandidate{from: n.Ref, to: to, finding: f, unsure: unsure, orNumber: true}
+				found = append(found, x)
 			}
 		}
 	}
@@ -308,10 +447,8 @@ func readSources(
 ) ([]podPorts, bool) {
 	pods := make([]podPorts, len(sources))
 	for i, ref := range sources {
-		for _, obj := range g.Objects(ref) {
-			if !pods[i].add(obj) {
-				return nil, false
-			}
+		if !pods[i].add(g.Objects(ref)) {
+			return nil, false
 		}
 	}
 	// Only after every source is read, because that tells which can be blamed.
@@ -324,44 +461,125 @@ func readSources(
 	return pods, true
 }
 
-// add adds the ports of the containers of obj, and is false if they cannot be
-// read.
-func (p *podPorts) add(obj *unstructured.Unstructured) bool {
-	spec, err := dependency.PodSpec(obj)
-	fields, _ := spec.(map[string]any)
-	containers, ok := entries(fields["containers"])
-	inits, initsOK := entries(fields["initContainers"])
-	// A pod without containers is not one that was read whole.
-	if err != nil || !ok || !initsOK || len(containers) == 0 {
+// add adds the ports of the containers in the declarations of a source, and is
+// false if they cannot be read.
+func (p *podPorts) add(objs []*unstructured.Unstructured) bool {
+	containers, ok := sourceContainers(objs)
+	if !ok {
 		return false
 	}
-	for _, container := range slices.Concat(containers, inits) {
-		ports, ok := entries(container["ports"])
-		if !ok {
-			return false
+	written := writtenProtocols{}
+	// sidecars names the init containers that a declaration keeps running.
+	sidecars := make(map[string]bool)
+	for _, c := range containers {
+		sidecars[c.name] = sidecars[c.name] || c.init && mayAlwaysRestart(c.restartPolicy)
+		for _, entry := range c.ports {
+			written.note(c.key(entry), c.declaration, entry)
 		}
-		for _, entry := range ports {
+	}
+	for _, c := range containers {
+		// An init container that is not a sidecar has ended before a Service can
+		// reach the pod. A patch may leave out the restartPolicy of one.
+		reached := !c.init || mayAlwaysRestart(c.restartPolicy) || c.restartPolicy == nil && sidecars[c.name]
+		for _, entry := range c.ports {
 			name, isString := entry["name"].(string)
 			if !isString && entry["name"] != nil {
 				return false
 			}
 			p.declares = true
 			p.names = append(p.names, name)
+			if reached {
+				protocol := written.of(c.key(entry), c.declaration, entry)
+				p.ports = append(p.ports, protocolPort{name: name, protocol: protocol})
+			}
 		}
 	}
 	return true
 }
 
-// sourcesWithout returns the sources to report when none of them has the port
-// name: those of the highest blameRank above zero. One whose owner can be blamed
-// is not among them, because its ports are changed at its owner.
-func sourcesWithout(sources []dependency.Ref, pods []podPorts, name string) []dependency.Ref {
+// sourceContainers returns the containers of each declaration of a pod source. ok
+// is false when one cannot be read.
+func sourceContainers(objs []*unstructured.Unstructured) (found []sourceContainer, ok bool) {
+	for i, obj := range objs {
+		spec, err := dependency.PodSpec(obj)
+		fields, _ := spec.(map[string]any)
+		containers, ok := entries(fields["containers"])
+		inits, initsOK := entries(fields["initContainers"])
+		// A pod without containers is not one that was read whole.
+		if err != nil || !ok || !initsOK || len(containers) == 0 {
+			return nil, false
+		}
+		for j, container := range slices.Concat(containers, inits) {
+			ports, ok := entries(container["ports"])
+			if !ok {
+				return nil, false
+			}
+			name, _ := container["name"].(string)
+			found = append(found, sourceContainer{
+				declaration: i, init: j >= len(containers), name: name,
+				restartPolicy: container["restartPolicy"], ports: ports,
+			})
+		}
+	}
+	return found, true
+}
+
+// key is what a port of c is merged by.
+func (c sourceContainer) key(entry map[string]any) entryKey {
+	return entryKey{container: c.name, number: mergeNumber(entry["containerPort"])}
+}
+
+// mergeNumber returns the port number v as entries are merged by it. Numbers
+// that are filled in later are told apart by their text.
+func mergeNumber(v any) string {
+	if text, _ := v.(string); isPlaceholder(text) {
+		return text
+	}
+	number, _ := portNumber(v)
+	return number
+}
+
+// mayAlwaysRestart reports whether a restartPolicy is that of a sidecar, or one
+// that is filled in later and may be.
+func mayAlwaysRestart(policy any) bool {
+	s, _ := policy.(string)
+	return s == "Always" || isPlaceholder(s)
+}
+
+// serves reports whether a targetPort that asks for want may find a port of the
+// pod. A protocol that cannot be told may be any.
+func (p podPorts) serves(want protocolPort, matches func(declared, asked string) bool) bool {
+	return slices.ContainsFunc(p.ports, func(has protocolPort) bool {
+		same := has.protocol == want.protocol || has.protocol == "" || want.protocol == ""
+		return matches(has.name, want.name) && same
+	})
+}
+
+// reaches reports whether a Service can reach a port of the pod by name, under
+// some protocol.
+func (p podPorts) reaches(name string, matches func(declared, asked string) bool) bool {
+	return slices.ContainsFunc(p.ports, func(has protocolPort) bool { return matches(has.name, name) })
+}
+
+// sourcesWithout is sourcesLacking for a port that is asked for by its name
+// alone.
+func sourcesWithout(
+	sources []dependency.Ref, pods []podPorts, name string, matches func(declared, asked string) bool,
+) []dependency.Ref {
+	has := func(declared string) bool { return matches(declared, name) }
+	lacks := func(p podPorts) bool { return !slices.ContainsFunc(p.names, has) }
+	return sourcesLacking(sources, pods, lacks)
+}
+
+// sourcesLacking returns the sources to report when all of them lack a port:
+// those of the highest blameRank above zero. One whose owner can be blamed is
+// not among them, because its ports are changed at its owner.
+func sourcesLacking(sources []dependency.Ref, pods []podPorts, lacks func(podPorts) bool) []dependency.Ref {
 	var blamed []dependency.Ref
 	highest := 1
 	for i, p := range pods {
 		// The operator of a custom kind may add the port.
-		custom := !slices.Contains(workloadGroups, sources[i].Group)
-		if slices.Contains(p.names, name) || custom && !p.declares {
+		if !lacks(p) || isCustom(sources[i].GroupKind) && !p.declares {
 			return nil
 		}
 		if p.owned {

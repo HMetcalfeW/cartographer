@@ -147,7 +147,9 @@ data: {token: eA==}
 		want string
 	}{
 		{name: "without -n", code: exitOK},
-		{name: "-n of another namespace", args: []string{"-n", "shop"}, code: exitOK},
+		{name: "-n of another namespace", args: []string{"-n", "shop"}, code: exitFound,
+			want: "ERROR shop/Deployment/api -> shop/Secret/db-creds (env): not in input\n  at stdin:2\n" +
+				"1 broken reference\n"},
 		{name: "-n of the Secret", args: []string{"-n", "monitoring"}, code: exitFound,
 			want: "ERROR monitoring/Deployment/api -> monitoring/Secret/db-creds (env): key \"password\" not in input\n  at stdin:2\n" +
 				"1 broken reference\n"},

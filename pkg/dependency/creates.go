@@ -2,34 +2,45 @@ package dependency
 
 import (
 	"cmp"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// reasonCreates marks a link from an object to a Secret that an operator makes
-// for it.
-const reasonCreates = "creates"
+const (
+	// reasonCreates marks a link from an object to what the cluster makes for it.
+	reasonCreates = "creates"
+
+	issuerAnnotation        = "cert-manager.io/issuer"
+	clusterIssuerAnnotation = "cert-manager.io/cluster-issuer"
+)
 
 var (
 	certificateKind       = schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}
 	externalSecretKind    = schema.GroupKind{Group: "external-secrets.io", Kind: "ExternalSecret"}
+	sealedSecretKind      = schema.GroupKind{Group: "bitnami.com", Kind: "SealedSecret"}
 	networkingIngressKind = schema.GroupKind{Group: "networking.k8s.io", Kind: "Ingress"}
 	extensionsIngressKind = schema.GroupKind{Group: "extensions", Kind: "Ingress"}
 )
 
-// addCreated links src to each Secret that cert-manager or External Secrets
-// makes for obj.
+// addCreated links src to each Secret that cert-manager, External Secrets or
+// Sealed Secrets makes for obj.
 func (b *builder) addCreated(src source, obj *unstructured.Unstructured) {
 	switch obj.GroupVersionKind().GroupKind() {
 	case certificateKind:
 		b.addMadeSecret(src, text(obj.Object, "spec", "secretName"))
 	case externalSecretKind:
 		b.addExternalSecretTarget(src, obj)
+	case sealedSecretKind:
+		// Its template cannot name the Secret otherwise: unsealing sets the name
+		// and namespace of the SealedSecret.
+		b.addMadeSecret(src, obj.GetName())
 	case networkingIngressKind, extensionsIngressKind:
-		if namesIssuer(obj) {
+		if namesIssuer(obj) || asksForDefaultIssuer(obj) {
 			b.addIngressCertificates(src, obj)
 		}
 	case gatewayKind, listenerSetKind:
@@ -43,16 +54,21 @@ func (b *builder) addCreated(src source, obj *unstructured.Unstructured) {
 // certificates for its hosts. It rejects an object that has both, even when one
 // is empty, and one that says more about the issuer beside a cluster issuer.
 func namesIssuer(obj *unstructured.Unstructured) bool {
-	const (
-		issuer        = "cert-manager.io/issuer"
-		clusterIssuer = "cert-manager.io/cluster-issuer"
-	)
-	if !hasAnnotation(obj, clusterIssuer) {
-		return annotation(obj, issuer) != ""
+	if !hasAnnotation(obj, clusterIssuerAnnotation) {
+		return annotation(obj, issuerAnnotation) != ""
 	}
-	others := []string{issuer, "cert-manager.io/issuer-kind", "cert-manager.io/issuer-group"}
-	return annotation(obj, clusterIssuer) != "" &&
+	others := []string{issuerAnnotation, "cert-manager.io/issuer-kind", "cert-manager.io/issuer-group"}
+	return annotation(obj, clusterIssuerAnnotation) != "" &&
 		!slices.ContainsFunc(others, func(name string) bool { return hasAnnotation(obj, name) })
+}
+
+// asksForDefaultIssuer reports whether obj has cert-manager issue certificates
+// from the issuer that it is set up with. An issuer annotation, even an empty
+// one, takes the place of that issuer, and then namesIssuer decides.
+func asksForDefaultIssuer(obj *unstructured.Unstructured) bool {
+	// Read as cert-manager reads it, which takes "True" and "1" too.
+	acme, _ := strconv.ParseBool(annotation(obj, "kubernetes.io/tls-acme"))
+	return acme && !hasAnnotation(obj, issuerAnnotation) && !hasAnnotation(obj, clusterIssuerAnnotation)
 }
 
 // hasAnnotation reports whether obj has the annotation name, even an empty one.
@@ -146,4 +162,51 @@ func (b *builder) addListenerCertificates(src source, obj *unstructured.Unstruct
 			}
 		})
 	})
+}
+
+// claimStem is what the claims of one template of a StatefulSet share: their
+// namespace, and "<template>-<statefulset>" before the ordinal.
+type claimStem struct{ namespace, name string }
+
+// addStatefulSetClaims links each StatefulSet to the claims of its templates
+// that are referred to and not declared. A node for the claim of every replica
+// would be noise.
+func (b *builder) addStatefulSetClaims() {
+	makers := b.claimMakers()
+	for _, k := range slices.Collect(maps.Keys(b.edges)) {
+		if k.to.GroupKind != pvcKind || b.isDeclared(k.to) {
+			continue
+		}
+		stem, ok := cutOrdinal(k.to.Name)
+		if !ok {
+			continue
+		}
+		for _, set := range makers[claimStem{k.to.Namespace, stem}] {
+			b.link(set, k.to, Reason{Name: reasonCreates, Creates: true})
+		}
+	}
+}
+
+// claimMakers returns the StatefulSets by the stems of the claims they make.
+func (b *builder) claimMakers() map[claimStem][]Ref {
+	makers := make(map[claimStem][]Ref)
+	for _, d := range b.declarations {
+		if d.ref.GroupKind != statefulSetKind {
+			continue
+		}
+		path := []string{"spec", "volumeClaimTemplates", "metadata", "name"}
+		walk(d.obj.Object, path, func(_ map[string]any, template string) {
+			stem := claimStem{d.ref.Namespace, template + "-" + d.ref.Name}
+			makers[stem] = append(makers[stem], d.ref)
+		})
+	}
+	return makers
+}
+
+// cutOrdinal returns what comes before the ordinal that ends a claim name.
+// Kubernetes writes one without a sign or a leading zero.
+func cutOrdinal(name string) (string, bool) {
+	stem, ordinal, found := strings.CutLast(name, "-")
+	n, err := strconv.Atoi(ordinal)
+	return stem, found && err == nil && strconv.Itoa(n) == ordinal
 }
