@@ -655,3 +655,34 @@ func TestRun_PlaceholderLongPodName(t *testing.T) {
 		})
 	}
 }
+
+// Filling in may make a Service ExternalName, whose selector Kubernetes ignores.
+func TestRun_PlaceholderServiceTypeSelector(t *testing.T) {
+	typo := func(more string) string { return service("{selector: {app: api-v2}" + more + "}") }
+	const later = `, type: "${TYPE}"`
+
+	for _, tt := range []struct {
+		name      string
+		manifests []string
+		opts      check.Options
+		why       string
+	}{
+		{name: "a filled in type", manifests: []string{typo(later)}, why: "placeholder"},
+		{name: "a type that may be ExternalName", manifests: []string{typo(`, type: "External${KIND}"`)},
+			why: "placeholder"},
+		{name: "a type in another declaration", manifests: []string{typo(""), service("{type: \"${TYPE}\"}")},
+			why: "placeholder"},
+		{name: "a plain type", manifests: []string{typo(", type: ClusterIP")}},
+		{name: "a type that cannot be ExternalName", manifests: []string{typo(`, type: "Node${KIND}"`)}},
+		{name: "a filled in clusterIP, which leaves the selector", manifests: []string{typo(`, clusterIP: "${IP}"`)}},
+		{name: "as written", manifests: []string{typo(later)}, opts: check.Options{AsWritten: true}},
+		{name: "in a complete input", manifests: []string{typo(later)}, opts: check.Options{Complete: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.opts.Selectors = true
+			g := build(t, append(tt.manifests, labelled("{app: api}"))...)
+
+			assertOutcome(t, check.Run(g, tt.opts), typoFinding, tt.why)
+		})
+	}
+}
