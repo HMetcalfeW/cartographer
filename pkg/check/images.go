@@ -39,7 +39,8 @@ var (
 )
 
 // checkImages adds to report the images that have no fixed tag or digest, one
-// for each object and image, without those of copiedImages. It marks each in matched, so that its baseline
+// for each object and image, without those of copiedImages that the baseline
+// does not list. It marks each that it adds in matched, so that its baseline
 // entry is not reported as out of date.
 func (c *checker) checkImages(g *dependency.Graph, report *Report, matched map[Finding]bool) {
 	images := make(map[dependency.Ref][]string)
@@ -50,7 +51,9 @@ func (c *checker) checkImages(g *dependency.Graph, report *Report, matched map[F
 	for _, n := range g.Nodes {
 		for _, image := range images[n.Ref] {
 			f := imageFinding(n.Ref, image)
-			if copied[f] {
+			// A listed copy stays listed, as other copies do: a report written
+			// over the baseline would else drop its entry.
+			if copied[f] && !c.baseline[f] {
 				continue
 			}
 			matched[f] = true

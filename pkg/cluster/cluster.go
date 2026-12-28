@@ -491,12 +491,13 @@ func applyDefaultTimeout(config *rest.Config) {
 // A type that cannot be listed in full is left out, so that the rest of the
 // graph is still built, and is returned in Skipped, where Skipped.Forbidden
 // tells a refusal from a failure. A 404 is such a failure for a kind of the core
-// group, for a kind that discovery lists, after an answered page, and when
-// discovery fails other than by refusal on a server that has the aggregated
-// format. Any other 404 is of a type that the server does not serve, which is
-// left out without a Skipped. So is a refusal of a type that discovery, answering
-// in full, does not list at any version, and one of the first page of
-// ClusterRoleBindings with one namespace. An error is returned when the context ends, or when types failed and none could
+// group, for a kind that discovery lists or whose group has a stale version,
+// after an answered page, and when discovery fails other than by refusal on a
+// server that has the aggregated format. Any other 404 is of a type that the
+// server does not serve, which is left out without a Skipped. So is a refusal of
+// a type that discovery, answering in full, does not list at any version, and
+// one of the first page of ClusterRoleBindings with one namespace. An error is
+// returned when the context ends, or when types failed and none could
 // be listed. A failed or stale discovery is no error: the kinds of Options.Kinds
 // that it left unread are in NotLookedUp, and the cause is in Discovery. A kind
 // that was read and may be in a stale group too is named in Unsearched.
@@ -599,7 +600,8 @@ func listTypes(ctx context.Context, conn Connection, opts Options) ([]listOutcom
 // A 404 of a kind that discovery lists is a failure, unless the kind is listed
 // only at other versions than the one that was asked for: that type is listed
 // again, at the version that the server prefers. A 404 that a failed discovery
-// cannot confirm is a failure too. A refusal is dropped only when discovery
+// cannot confirm is a failure too, as is one of a kind that no version lists
+// while the group has a stale one. A refusal is dropped only when discovery
 // shows that the kind is not there.
 func settleUnserved(
 	ctx context.Context,
@@ -628,7 +630,9 @@ func settleUnserved(
 		served := servedTypes(found.groups, []schema.GroupKind{o.rt.groupKind()})
 		if len(served) == 0 {
 			// A stale group may hold what it does not list.
-			o.absent = refused && len(staleVersions(found.groups, o.rt.gvr.Group)) == 0
+			stale := len(staleVersions(found.groups, o.rt.gvr.Group)) > 0
+			o.served = notFound && stale
+			o.absent = refused && !stale
 			continue
 		}
 		if refused {

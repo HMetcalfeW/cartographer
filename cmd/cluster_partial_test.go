@@ -601,3 +601,64 @@ func TestBorrowLogger_Klog(t *testing.T) {
 		})
 	}
 }
+
+// A group with a stale version may hold what the server answers 404 for.
+func TestCluster_NotFoundKindAndStaleDiscovery(t *testing.T) {
+	const budgets = "/apis/policy/v1/poddisruptionbudgets"
+	groups := func(group, version string) http.HandlerFunc {
+		return answer(http.StatusOK, `{"kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":"`+group+
+			`"},"versions":[`+version+`]}]}`)
+	}
+	const (
+		stale   = `{"version":"v1beta1","freshness":"Stale"}`
+		current = `{"version":"v1beta1","freshness":"Current"}`
+		failed  = "\tpoddisruptionbudgets.policy: 404: not here\n"
+	)
+	serve := func(t *testing.T, apis http.HandlerFunc) {
+		t.Helper()
+		isolate(t)
+		serveCustom(t, map[string]string{"secrets": checkoutSecret}, map[string]http.HandlerFunc{
+			"/api":  answer(http.StatusOK, noDiscovery),
+			"/apis": apis,
+			budgets: answer(http.StatusNotFound,
+				`{"apiVersion":"v1","kind":"Status","status":"Failure","message":"not here","code":404}`),
+		})
+	}
+
+	for _, command := range clusterCommands() {
+		t.Run(strings.Join(command, " "), func(t *testing.T) {
+			serve(t, groups("policy", stale))
+
+			code, stdout, stderr := call("", append(command, "--cluster", "-A")...)
+
+			assert.Equal(t, 2, code)
+			assert.Empty(t, stdout)
+			assert.Equal(t, partialError+failed+excludeHint+"PodDisruptionBudget.policy\n", stderr)
+		})
+	}
+
+	t.Run("an excluded kind may fail", func(t *testing.T) {
+		serve(t, groups("policy", stale))
+
+		code, _, stderr := call("", "analyze", "--cluster", "-A", "--exclude", "PodDisruptionBudget")
+
+		require.Equal(t, 0, code, stderr)
+		assert.Contains(t, stderr, "warning: poddisruptionbudgets.policy: 404: not here\n")
+	})
+
+	for name, apis := range map[string]http.HandlerFunc{
+		"a group without a stale version": groups("policy", current),
+		"another group is stale":          groups("metrics.k8s.io", stale),
+	} {
+		for _, command := range []string{"analyze", "check"} {
+			t.Run(command+" leaves the kind out of "+name, func(t *testing.T) {
+				serve(t, apis)
+
+				code, _, stderr := call("", command, "--cluster", "-A")
+
+				require.Equal(t, 0, code, stderr)
+				assert.NotContains(t, stderr, "poddisruptionbudgets")
+			})
+		}
+	}
+}

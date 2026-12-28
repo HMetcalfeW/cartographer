@@ -16,6 +16,7 @@ const (
 	daemonSetsPath  = "/apis/apps/v1/namespaces/default/daemonsets"
 	ingressesPath   = "/apis/networking.k8s.io/v1/namespaces/default/ingresses"
 	hpaPath         = "/apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers"
+	pdbPath         = "/apis/policy/v1/namespaces/default/poddisruptionbudgets"
 )
 
 func notFound() http.HandlerFunc {
@@ -88,6 +89,52 @@ func TestFetch_NotFound(t *testing.T) {
 			replies: map[string]http.HandlerFunc{
 				ingressesPath: notFound(),
 				"/apis":       serving("example.com", "v1", "ingresses", "Ingress"),
+			},
+			discovery: asked,
+		},
+		{
+			name: "the group of the kind has only a stale version",
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: notFound(),
+				"/apis":       apiGroups([2]string{"networking.k8s.io", staleV1}),
+			},
+			skipped:   []string{"Ingress 404"},
+			discovery: asked,
+		},
+		{
+			name: "another version of the group is stale",
+			replies: map[string]http.HandlerFunc{
+				pdbPath: notFound(),
+				"/apis": apiGroups([2]string{"policy", `{"version":"v1beta1","freshness":"Stale"}`}),
+			},
+			skipped:   []string{"PodDisruptionBudget 404"},
+			discovery: asked,
+		},
+		{
+			name: "a current version lacks the kind and another is stale",
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: notFound(),
+				"/apis": apiGroups([2]string{"networking.k8s.io",
+					versionsOf("networkpolicies", "NetworkPolicy", `"list"`, "v1") +
+						`,{"version":"v1beta1","freshness":"Stale"}`}),
+			},
+			skipped:   []string{"Ingress 404"},
+			discovery: asked,
+		},
+		{
+			name: "a current version lacks the kind and none is stale",
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: notFound(),
+				"/apis": apiGroups([2]string{"networking.k8s.io",
+					versionsOf("networkpolicies", "NetworkPolicy", `"list"`, "v1", "v1beta1")}),
+			},
+			discovery: asked,
+		},
+		{
+			name: "only another group is stale",
+			replies: map[string]http.HandlerFunc{
+				ingressesPath: notFound(),
+				"/apis":       apiGroups([2]string{"metrics.k8s.io", staleV1}),
 			},
 			discovery: asked,
 		},
