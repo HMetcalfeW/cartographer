@@ -477,3 +477,142 @@ func TestRun_PlaceholderSameText(t *testing.T) {
 		}
 	}
 }
+
+// A source that is never blamed does not make the finding sure, when what lacks
+// the port may be left out.
+func TestRun_PlaceholderMonitorNeverBlamed(t *testing.T) {
+	monitor := monitorOf("PodMonitor", "shop", "{selector: {matchExpressions: "+
+		"[{key: tier, operator: NotIn, values: [batch]}]}, podMetricsEndpoints: [{port: metrics}]}")
+	source := func(apiVersion, kind, name, tier, spec string) string {
+		if kind != "Pod" {
+			spec = "{template: {metadata: {labels: {tier: " + tier + "}}, spec: " + spec + "}}"
+		}
+		return "apiVersion: " + apiVersion + "\nkind: " + kind + "\nmetadata: {name: " + name +
+			", namespace: shop, labels: {tier: " + tier + "}}\nspec: " + spec
+	}
+	const bare = "{containers: [{name: c}]}"
+	worker := func(tier string) string { return source("apps/v1", "Deployment", "worker", tier, listening("http")) }
+	pod := source("v1", "Pod", "smoke", "test", bare)
+	f := check.Finding{From: "shop/PodMonitor.monitoring.coreos.com/m", To: "shop/Deployment/worker",
+		Reason: "selector", Port: "metrics"}
+
+	for _, tt := range []struct {
+		name    string
+		sources []string
+		opts    check.Options
+		why     string
+	}{
+		{"a Pod without ports", []string{pod, worker(`"${TIER}"`)}, check.Options{}, "placeholder"},
+		{"a Job without ports", []string{source("batch/v1", "Job", "j", "test", bare), worker(`"${TIER}"`)},
+			check.Options{}, "placeholder"},
+		{"no filled in label", []string{pod, worker("web")}, check.Options{}, ""},
+		{"a Pod that can be blamed", []string{source("v1", "Pod", "smoke", "test", listening("http")),
+			worker(`"${TIER}"`)}, check.Options{}, ""},
+		{"a workload that is surely selected", []string{source("apps/v1", "StatefulSet", "db", "db", bare),
+			worker(`"${TIER}"`)}, check.Options{}, ""},
+		{"as written", []string{pod, worker(`"${TIER}"`)}, asWritten, ""},
+		{"in a complete input", []string{pod, worker(`"${TIER}"`)}, check.Options{Complete: true}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			report := check.Run(build(t, append(tt.sources, monitor)...), tt.opts)
+
+			assertOutcome(t, report, f, tt.why)
+		})
+	}
+}
+
+// A namespace that a monitor names may be filled in with that of any object.
+func TestRun_PlaceholderMonitorNamespace(t *testing.T) {
+	monitored := func(kind, field, names string) string {
+		return monitorOf(kind, "mon", "{selector: {matchLabels: {app: web}}, namespaceSelector: {matchNames: "+
+			names+"}, "+field+": [{port: http}]}")
+	}
+	service := func(namespace, app, port string) string {
+		return "apiVersion: v1\nkind: Service\nmetadata: {name: s, namespace: " + namespace +
+			", labels: {app: " + app + "}}\nspec: {ports: [{name: " + port + ", port: 80}]}"
+	}
+	deployment := func(namespace, app, port string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: s, namespace: " + namespace + "}\n" +
+			"spec: {template: {metadata: {labels: {app: " + app + "}}, spec: " + listening(port) + "}}"
+	}
+	for _, kind := range []struct {
+		name, field, kind string
+		target            func(namespace, app, port string) string
+	}{
+		{"ServiceMonitor", "endpoints", "Service", service},
+		{"PodMonitor", "podMetricsEndpoints", "Deployment", deployment},
+	} {
+		f := check.Finding{From: "mon/" + kind.name + ".monitoring.coreos.com/m", To: "a/" + kind.kind + "/s",
+			Reason: "selector", Port: "http"}
+		for _, tt := range []struct {
+			name, names, other string
+			opts               check.Options
+			why                string
+		}{
+			{name: "one there has it", names: `[a, "${NS}"]`, other: kind.target("prod", "web", "http"),
+				why: "placeholder"},
+			{name: "one there with a filled in label has it", names: `[a, "${NS}"]`,
+				other: kind.target("prod", `"${APP}"`, "http"), why: "placeholder"},
+			{name: "text around that fits", names: `[a, "p-${NS}"]`, other: kind.target("p-eu", "web", "http"),
+				why: "placeholder"},
+			{name: "one in a filled in namespace has it", names: "[a, prod]",
+				other: kind.target(`"${NS}"`, "web", "http"), why: "placeholder"},
+			{name: "one in a filled in namespace that fits has it", names: "[a, p-eu]",
+				other: kind.target(`"p-${NS}"`, "web", "http"), why: "placeholder"},
+			{name: "one in a filled in namespace lacks it", names: "[a, prod]",
+				other: kind.target(`"${NS}"`, "web", "other")},
+			{name: "one in a filled in namespace that does not fit", names: "[a, prod]",
+				other: kind.target(`"x-${NS}"`, "web", "http")},
+			{name: "no filled in namespace", names: "[a]", other: kind.target("prod", "web", "http")},
+			{name: "text around that does not fit", names: `[a, "p-${NS}"]`,
+				other: kind.target("prod", "web", "http")},
+			{name: "one there lacks it", names: `[a, "${NS}"]`, other: kind.target("prod", "web", "other")},
+			{name: "one there that is not selected", names: `[a, "${NS}"]`,
+				other: kind.target("prod", "db", "http")},
+			{name: "as written", names: `[a, "${NS}"]`, other: kind.target("prod", "web", "http"), opts: asWritten},
+			{name: "in a complete input", names: `[a, "${NS}"]`, other: kind.target("prod", "web", "http"),
+				opts: check.Options{Complete: true}},
+		} {
+			t.Run(kind.name+" "+tt.name, func(t *testing.T) {
+				g := build(t, monitored(kind.name, kind.field, tt.names), kind.target("a", "web", "other"), tt.other)
+
+				report := check.Run(g, tt.opts)
+
+				assertOutcome(t, report, f, tt.why)
+			})
+		}
+	}
+}
+
+// A StatefulSet name with a "${...}" may leave no room for a stand-in in the name
+// of its pod, which is still selected by that name.
+func TestRun_PlaceholderLongPodName(t *testing.T) {
+	prefix := strings.Repeat("n", 52)
+	for _, tt := range []struct {
+		name, set, ordinal, port string
+		missing                  bool
+	}{
+		{"a long name", prefix + "${X}", "0", "http", true},
+		{"another ordinal", prefix + "${X}", "2", "http", true},
+		{"a long name whose pod has the port", prefix + "${X}", "0", "web", false},
+		{"the same without the placeholder", prefix, "0", "http", true},
+		{"a short name", "n${X}", "0", "http", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := portService(`{selector: {statefulset.kubernetes.io/pod-name: "` + tt.set + "-" + tt.ordinal +
+				`"}, ports: [{port: 80, targetPort: ` + tt.port + `}]}`)
+			set := "apiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: \"" + tt.set + "\", namespace: shop}\n" +
+				"spec: {template: {metadata: {labels: {a: b}}, spec: " + listening("web") + "}}"
+
+			report := check.Run(build(t, svc, set), check.Options{Selectors: true})
+
+			assertSkips(t, report)
+			if !tt.missing {
+				assertFindings(t, report)
+				return
+			}
+			assertFindings(t, report, check.Finding{From: "shop/Service/web", To: "shop/StatefulSet/" + tt.set,
+				Reason: "selector", Port: tt.port})
+		})
+	}
+}

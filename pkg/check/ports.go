@@ -309,10 +309,7 @@ func (s *servicePorts) addPorts(ports []map[string]any) bool {
 // namedTargets returns the targetPorts that are names, given the ports of each
 // declaration of a Service.
 func namedTargets(declared [][]map[string]any) []protocolPort {
-	key := func(p map[string]any) entryKey {
-		number, _ := portNumber(p["port"])
-		return entryKey{number: number}
-	}
+	key := func(p map[string]any) entryKey { return entryKey{number: mergeNumber(p["port"])} }
 	written := writtenProtocols{}
 	for i, ports := range declared {
 		for _, p := range ports {
@@ -509,8 +506,17 @@ func sourceContainers(objs []*unstructured.Unstructured) (found []sourceContaine
 
 // key is what a port of c is merged by.
 func (c sourceContainer) key(entry map[string]any) entryKey {
-	number, _ := portNumber(entry["containerPort"])
-	return entryKey{container: c.name, number: number}
+	return entryKey{container: c.name, number: mergeNumber(entry["containerPort"])}
+}
+
+// mergeNumber returns the port number v as entries are merged by it. Numbers
+// that are filled in later are told apart by their text.
+func mergeNumber(v any) string {
+	if text, _ := v.(string); isPlaceholder(text) {
+		return text
+	}
+	number, _ := portNumber(v)
+	return number
 }
 
 // mayAlwaysRestart reports whether a restartPolicy is that of a sidecar, or one

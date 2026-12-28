@@ -44,8 +44,13 @@ func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
 		blame := blamer(g, linked)
 		// What may be selected as well may have the name.
 		every := blamer(g, slices.Concat(linked, c.maybeSelected(g, n.Ref)))
-		surely := func(to dependency.Ref) bool { return g.SurelySelects(n.Ref, to) }
-		unsure := c.namesFilledLater() && !slices.ContainsFunc(linked, surely)
+		// What is left when filling in deselects all that it may.
+		left := linked
+		if c.namesFilledLater() {
+			unsurely := func(to dependency.Ref) bool { return !g.SurelySelects(n.Ref, to) }
+			left = slices.DeleteFunc(slices.Clone(linked), unsurely)
+		}
+		blameLeft := blamer(g, left)
 		for _, name := range scrapedPorts(objs, field) {
 			at := blame(name)
 			if len(at) == 0 {
@@ -55,7 +60,8 @@ func (c *checker) missingMonitorPorts(g *dependency.Graph) []partCandidate {
 			// a finding for each.
 			to := at[max(0, slices.IndexFunc(at, included))]
 			f := Finding{From: n.ID(), To: to.ID(), Reason: reasonSelector, Port: name}
-			x := partCandidate{from: n.Ref, to: to, finding: f, unread: unread, unsure: unsure || len(every(name)) == 0}
+			unsure := len(blameLeft(name)) == 0 || len(every(name)) == 0
+			x := partCandidate{from: n.Ref, to: to, finding: f, unread: unread, unsure: unsure}
 			found = append(found, x)
 		}
 	}
