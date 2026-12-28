@@ -417,3 +417,34 @@ func TestCheckCommand_PlaceholderLongPodName(t *testing.T) {
 	assert.Equal(t, exitFound, code, stderr)
 	assert.Contains(t, stdout, "port http not in input")
 }
+
+// -n says where an object without a namespace is, so a selector with a "${...}"
+// cannot turn out to choose a pod of another one.
+func TestCheckCommand_PlaceholderSelectorNamespaceGiven(t *testing.T) {
+	const (
+		manifests = `apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec: {selector: {app: "${APP}"}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bystander, labels: {tier: db}}
+spec: {containers: [{name: c}]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: p, namespace: shop, labels: {app: web}}
+spec: {containers: [{name: c}]}
+`
+		found = "/Service/web -> app=${APP} (emptySelector)"
+	)
+
+	code, stdout, stderr := run(t, manifests, "check", "--selectors", "-o", formatJSON)
+	assert.Equal(t, exitOK, code, stderr)
+	assertJSONReport(t, []byte(stdout), wantReport{skipped: []string{"default" + found + " placeholder"}})
+
+	code, stdout, stderr = run(t, manifests, "check", "--selectors", "-n", "prod", "-o", formatJSON)
+	assert.Equal(t, exitFound, code, stderr)
+	assertJSONReport(t, []byte(stdout), wantReport{found: []string{"prod" + found}})
+}
