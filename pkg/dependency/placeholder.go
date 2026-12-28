@@ -207,6 +207,13 @@ func MatchFilled(selector labels.Selector, set labels.Set, same func(asked, has 
 	written := writtenValues(selector)
 	// A selector that is not selectable matches nothing, whatever fills it in.
 	requirements, selectable := selector.Requirements()
+	// Nearly every selector and pod differ in a label that nothing fills in.
+	// Those are told apart first, because the rest costs far more.
+	for i := range requirements {
+		if rulesOut(&requirements[i], set, written) {
+			return false, false
+		}
+	}
 	may, surely = selectable, selectable
 	for _, r := range requirements {
 		value, ok := set[r.Key()]
@@ -224,4 +231,16 @@ func MatchFilled(selector labels.Selector, set labels.Set, same func(asked, has 
 		surely = surely && holds && !turns
 	}
 	return may, surely
+}
+
+// rulesOut reports whether r does not match set, and no filling in can make it.
+func rulesOut(r *labels.Requirement, set labels.Set, written func(string) string) bool {
+	value, ok := set[r.Key()]
+	if strings.Contains(value, "${") || r.Matches(set) {
+		return false
+	}
+	// A label that is not there stays so, whatever the values that r names.
+	return !ok || !slices.ContainsFunc(r.ValuesUnsorted(), func(asked string) bool {
+		return strings.Contains(written(asked), "${")
+	})
 }
