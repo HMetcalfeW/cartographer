@@ -83,6 +83,7 @@ When adding support for a new Kubernetes resource type (references of custom res
 
 - **Commit messages**: Use conventional commits (`feat`, `fix`, `test`, `ci`, `docs`, `refactor`). Include a scope in parentheses (e.g., `feat(dependency): add RBAC handler`).
 - **Commit body**: Explain the **why**, not just the what. Keep the first line under 72 characters.
+- **Merging**: Agents merge here. Only the session the maintainer is talking to, never a subagent, squash-merges its own scored PR with `gh pr merge <n> --squash --match-head-commit <scored sha>`, under the merge conditions in the `HMetcalfeW/agentic-workflows` playbook. The minimum score is the default in that repository's `implement` skill. Required checks: `build` and `integration`. These stay with the maintainer: tags, releases, PRs opened by anyone else (Dependabot included), and PRs that change merge rules, permissions, hooks, guards, `CODEOWNERS` or a release or publish workflow.
 - **Releases**: Versioned via git tags. GoReleaser handles binary builds and Homebrew tap updates automatically on tag push.
 - **Tag messages**: Include a one-line summary and a brief list of highlights.
 - All tests must pass and lint must be clean before tagging a release.
