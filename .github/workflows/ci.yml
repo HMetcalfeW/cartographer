@@ -57,6 +57,10 @@ jobs:
       - name: Test the pin checker
         run: ./tests/ci/pins_test.sh
 
+      # With a stub of golangci-lint; the Lint step runs the real linter.
+      - name: Test the lint target
+        run: ./tests/ci/lint_test.sh
+
       # With stubs of kind and kubectl; the integration job runs the real targets.
       - name: Test the integration targets
         run: ./tests/integration/harness_test.sh

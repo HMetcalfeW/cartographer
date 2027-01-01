@@ -2,10 +2,19 @@ version: "2"
 linters:
   enable:
     - modernize
+    - nilguard
     - testifylint
     - thelper
     - usetesting
   settings:
+    custom:
+      nilguard:
+        type: module
+        description: "Enforces defensive nil-check policy before pointer dereferences"
+        original-url: "https://github.com/HMetcalfeW/nilguard"
+        settings:
+          strict: false
+          exclude-tests: true
     testifylint:
       disable:
         # The tests pin JSON output byte for byte. assert.JSONEq would ignore

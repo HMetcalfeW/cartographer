@@ -1,0 +1,6 @@
+version: v2.16.0
+destination: ./build
+plugins:
+  - module: github.com/HMetcalfeW/nilguard
+    import: github.com/HMetcalfeW/nilguard/golangci
+    version: v0.2.0

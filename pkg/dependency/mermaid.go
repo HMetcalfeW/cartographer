@@ -47,6 +47,9 @@ func mermaidText(s string) string { return mermaidEscaper.Replace(printable.Text
 // names may contain both "-" and "."; the readable name goes in the quoted
 // label.
 func GenerateMermaid(g *Graph) string {
+	if g == nil {
+		g = &Graph{}
+	}
 	var sb strings.Builder
 	sb.WriteString("flowchart LR\n")
 

@@ -38,8 +38,26 @@ clean:
 	@rm -rf $(BUILD_DIR)
 	@echo "Cleaned build artifacts."
 
-lint:
-	@golangci-lint run
+# Build into a temporary directory under $(BUILD_DIR) so a failed or truncated
+# build never leaves an empty or partial binary at $@, and mv stays atomic.
+$(BUILD_DIR)/custom-gcl: .custom-gcl.yml
+	@command -v golangci-lint >/dev/null 2>&1 || { echo "lint: golangci-lint is required on PATH." >&2; exit 1; }
+	@mkdir -p $(BUILD_DIR)
+	@set -eu; \
+	tmp=$$(mktemp -d "$(BUILD_DIR)/custom-gcl.XXXXXX"); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	trap 'exit 130' INT; \
+	trap 'exit 143' TERM; \
+	golangci-lint custom --destination "$$tmp"; \
+	if [ ! -f "$$tmp/custom-gcl" ] || [ ! -s "$$tmp/custom-gcl" ] || [ ! -x "$$tmp/custom-gcl" ]; then \
+		echo "lint: golangci-lint custom did not produce a non-empty executable binary." >&2; \
+		exit 1; \
+	fi; \
+	mv -f "$$tmp/custom-gcl" "$@"
+
+lint: $(BUILD_DIR)/custom-gcl
+	@test -s ./$(BUILD_DIR)/custom-gcl || { echo "lint: $(BUILD_DIR)/custom-gcl is empty; run 'make clean' and retry." >&2; exit 1; }
+	@./$(BUILD_DIR)/custom-gcl run
 	@echo "Linting complete."
 
 # The workflows, the tracked shell scripts and the tool pins that two workflows share.

@@ -64,6 +64,9 @@ type treeWalk struct {
 // first node in ID order. opts.Invert reads every edge backwards, for the roots
 // too.
 func GenerateTree(g *Graph, opts TreeOptions) string {
+	if g == nil {
+		g = &Graph{}
+	}
 	w := newTreeWalk(g, opts.Invert)
 	linked := g.Connected()
 	if len(opts.Roots) == 0 {

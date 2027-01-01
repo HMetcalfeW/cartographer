@@ -108,6 +108,13 @@ func TestPodLabels(t *testing.T) {
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "1.2")
 	})
+
+	t.Run("nil object", func(t *testing.T) {
+		podLabels, ok, err := dependency.PodLabels(nil)
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Nil(t, podLabels)
+	})
 }
 
 // controllerWorkload is an object named name whose template has the labels.

@@ -295,6 +295,9 @@ func podSpecPath(obj *unstructured.Unstructured) ([]string, bool) {
 // PodSpec returns what obj holds where it keeps a pod spec, and nil if there is
 // nothing there or it has none. The error quotes no value.
 func PodSpec(obj *unstructured.Unstructured) (any, error) {
+	if obj == nil {
+		return nil, nil
+	}
 	path, ok := podSpecPath(obj)
 	if !ok {
 		return nil, nil

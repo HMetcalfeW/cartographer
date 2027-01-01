@@ -146,19 +146,20 @@ func TestGenerateJSON_UnprintableRunes(t *testing.T) {
 	}
 }
 
-// TestGenerateJSON_EmptyDeps verifies empty input yields empty arrays, never null.
+// TestGenerateJSON_EmptyDeps verifies empty or nil input yields empty arrays, never null.
 func TestGenerateJSON_EmptyDeps(t *testing.T) {
 	tests := []struct {
-		name string
-		deps map[string][]dep
+		name  string
+		graph *dependency.Graph
 	}{
-		{"empty map", map[string][]dep{}},
-		{"nil map", nil},
-		{"only orphans", map[string][]dep{"ConfigMap/standalone": {}}},
+		{"empty map", graphOf(map[string][]dep{})},
+		{"nil map", graphOf(nil)},
+		{"nil graph", nil},
+		{"only orphans", graphOf(map[string][]dep{"ConfigMap/standalone": {}})},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			jsonStr := dependency.GenerateJSON(graphOf(tt.deps))
+			jsonStr := dependency.GenerateJSON(tt.graph)
 			assert.Equal(t, emptyGraphJSON, jsonStr)
 			assert.Contains(t, jsonStr, `"schemaVersion": 1`)
 			assert.Contains(t, jsonStr, `"edges": []`)

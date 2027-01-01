@@ -31,13 +31,26 @@ func TestGenerateDOT(t *testing.T) {
 	}
 }
 
-// TestGenerateDOT_EmptyDeps verifies DOT output for an empty dependency map.
+// TestGenerateDOT_EmptyDeps verifies DOT output for an empty or nil graph.
 func TestGenerateDOT_EmptyDeps(t *testing.T) {
-	dot := dependency.GenerateDOT(graphOf(map[string][]dep{}))
-	assert.Contains(t, dot, "digraph G {")
-	assert.Contains(t, dot, "}")
-	// No edges should be present
-	assert.NotContains(t, dot, "->")
+	emptyDOT := dependency.GenerateDOT(&dependency.Graph{})
+	tests := []struct {
+		name  string
+		graph *dependency.Graph
+	}{
+		{"empty map", graphOf(map[string][]dep{})},
+		{"nil graph", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dot := dependency.GenerateDOT(tt.graph)
+			assert.Equal(t, emptyDOT, dot)
+			assert.Contains(t, dot, "digraph G {")
+			assert.Contains(t, dot, "}")
+			// No edges should be present
+			assert.NotContains(t, dot, "->")
+		})
+	}
 }
 
 // TestGenerateDOT_OrphansOmitted verifies that resources with no edges
