@@ -44,6 +44,9 @@ type JSONEdge struct {
 // Both arrays are always present (empty, never null), and only the nodes that
 // Connected returns are listed, matching the DOT and Mermaid output.
 func GenerateJSON(g *Graph) string {
+	if g == nil {
+		g = &Graph{}
+	}
 	connected := g.Connected()
 	nodes := make([]JSONNode, len(connected))
 	for i, n := range connected {

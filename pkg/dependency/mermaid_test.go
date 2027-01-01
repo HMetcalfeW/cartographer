@@ -24,11 +24,24 @@ func TestGenerateMermaid(t *testing.T) {
 	assert.Contains(t, mermaid, `"Secret<br/>my-secret"`)
 }
 
-// TestGenerateMermaid_EmptyDeps verifies Mermaid output for an empty dependency map.
+// TestGenerateMermaid_EmptyDeps verifies Mermaid output for an empty or nil graph.
 func TestGenerateMermaid_EmptyDeps(t *testing.T) {
-	mermaid := dependency.GenerateMermaid(graphOf(map[string][]dep{}))
-	assert.Contains(t, mermaid, "flowchart LR")
-	assert.NotContains(t, mermaid, "-->")
+	emptyMermaid := dependency.GenerateMermaid(&dependency.Graph{})
+	tests := []struct {
+		name  string
+		graph *dependency.Graph
+	}{
+		{"empty map", graphOf(map[string][]dep{})},
+		{"nil graph", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mermaid := dependency.GenerateMermaid(tt.graph)
+			assert.Equal(t, emptyMermaid, mermaid)
+			assert.Contains(t, mermaid, "flowchart LR")
+			assert.NotContains(t, mermaid, "-->")
+		})
+	}
 }
 
 const (

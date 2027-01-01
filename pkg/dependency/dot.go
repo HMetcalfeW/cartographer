@@ -38,6 +38,9 @@ func dotID(r Ref) string {
 // kind of link it is, and its tooltip lists the reasons.
 // Only the nodes that Connected returns are emitted.
 func GenerateDOT(g *Graph) string {
+	if g == nil {
+		g = &Graph{}
+	}
 	var sb strings.Builder
 	sb.WriteString("digraph G {\n")
 	sb.WriteString("  rankdir=\"LR\";\n")

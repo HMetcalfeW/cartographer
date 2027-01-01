@@ -108,7 +108,7 @@ func runTree(root *cobra.Command, opts *globalOptions) int {
 	}
 	_, _ = fmt.Fprintf(stderr, "Error: %s\n", message)
 	var usage usageError
-	if !opts.parsed || errors.As(err, &usage) {
+	if ran != nil && (!opts.parsed || errors.As(err, &usage)) {
 		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", ran.CommandPath())
 	}
 	return exitError

@@ -28,6 +28,9 @@ type Ref struct {
 // apart objects that share a generateName, and it knows the scope of built-in
 // kinds only, not what a CustomResourceDefinition says.
 func RefOf(obj *unstructured.Unstructured, namespace string) Ref {
+	if obj == nil {
+		return Ref{}
+	}
 	namespace = cmp.Or(obj.GetNamespace(), namespace, defaultNamespace)
 	return newRef(obj.GroupVersionKind().GroupKind(), namespace, obj.GetName())
 }

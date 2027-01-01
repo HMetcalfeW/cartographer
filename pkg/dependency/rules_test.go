@@ -1359,4 +1359,10 @@ func TestPodSpec(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+
+	t.Run("nil object", func(t *testing.T) {
+		got, err := dependency.PodSpec(nil)
+		require.NoError(t, err)
+		assert.Nil(t, got)
+	})
 }

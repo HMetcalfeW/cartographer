@@ -52,6 +52,11 @@ func TestRefOf(t *testing.T) {
 			assert.Equal(t, tt.want, dependency.RefOf(obj, tt.namespace).ID())
 		})
 	}
+
+	t.Run("nil object", func(t *testing.T) {
+		assert.Equal(t, dependency.Ref{}, dependency.RefOf(nil, ""))
+		assert.Equal(t, dependency.Ref{}, dependency.RefOf(nil, "prod"))
+	})
 }
 
 func TestBuild_DefaultNamespace(t *testing.T) {

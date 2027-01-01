@@ -79,6 +79,9 @@ func isBuiltIn(obj *unstructured.Unstructured) bool {
 // selectors cannot select obj, which then runs no pods. An error says that obj
 // runs pods whose labels cannot be read, and quotes no value.
 func PodLabels(obj *unstructured.Unstructured) (podLabels labels.Set, ok bool, err error) {
+	if obj == nil {
+		return nil, false, nil
+	}
 	specPath, ok := podSpecPath(obj)
 	if !ok {
 		return nil, false, nil

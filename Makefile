@@ -38,8 +38,13 @@ clean:
 	@rm -rf $(BUILD_DIR)
 	@echo "Cleaned build artifacts."
 
-lint:
-	@golangci-lint run
+$(BUILD_DIR)/custom-gcl: .custom-gcl.yml
+	@command -v golangci-lint >/dev/null 2>&1 || { echo "lint: golangci-lint is required on PATH." >&2; exit 1; }
+	@mkdir -p $(BUILD_DIR)
+	golangci-lint custom
+
+lint: $(BUILD_DIR)/custom-gcl
+	@./$(BUILD_DIR)/custom-gcl run
 	@echo "Linting complete."
 
 # The workflows, the tracked shell scripts and the tool pins that two workflows share.

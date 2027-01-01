@@ -54,12 +54,25 @@ func TestRenderImage_SVG(t *testing.T) {
 	assert.Contains(t, svgStr, "</svg>")
 }
 
-// TestRenderImage_EmptyDeps verifies rendering works with no edges.
+// TestRenderImage_EmptyDeps verifies rendering works with an empty or nil graph.
 func TestRenderImage_EmptyDeps(t *testing.T) {
 	requireGraphviz(t)
-	data, err := dependency.RenderImage(t.Context(), &dependency.Graph{}, "png")
-	require.NoError(t, err)
-	assert.NotEmpty(t, data, "even empty graph should produce valid PNG")
+	tests := []struct {
+		name  string
+		graph *dependency.Graph
+	}{
+		{"empty graph", &dependency.Graph{}},
+		{"nil graph", nil},
+	}
+	for _, tt := range tests {
+		for _, format := range []string{"png", "svg"} {
+			t.Run(tt.name+" "+format, func(t *testing.T) {
+				data, err := dependency.RenderImage(t.Context(), tt.graph, format)
+				require.NoError(t, err)
+				assert.NotEmpty(t, data, "empty or nil graph should produce valid %s", format)
+			})
+		}
+	}
 }
 
 // stubDot puts a "dot" that runs script ahead of any other on PATH.

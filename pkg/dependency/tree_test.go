@@ -563,6 +563,9 @@ func TestGenerateTree_WithoutEdges(t *testing.T) {
 		},
 		{name: "bare prints nothing", graph: unlinked, opts: dependency.TreeOptions{Bare: true}, want: ""},
 		{name: "empty graph", graph: &dependency.Graph{}, want: "0 resources · 0 links\n"},
+		{name: "nil graph", graph: nil, want: "0 resources · 0 links\n"},
+		{name: "nil graph with title", graph: nil, opts: dependency.TreeOptions{Title: "shop"}, want: "shop · 0 resources · 0 links\n"},
+		{name: "nil graph bare", graph: nil, opts: dependency.TreeOptions{Bare: true}, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
